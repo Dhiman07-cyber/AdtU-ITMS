@@ -1,7 +1,6 @@
 "use client";
 
 import ErrorBoundary from "@/components/ErrorBoundary";
-import LocationPermissionGate from "@/components/LocationPermissionGate";
 import LocationPermissionModal from "@/components/LocationPermissionModal";
 import TransportEntitlementGuard from "@/components/transport/TransportEntitlementGuard";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +12,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useFCMToken } from "@/hooks/useFCMToken";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import { authApiFetch } from "@/lib/secure-api-client";
+import { getWaitingFlagLocation } from "@/lib/client/waiting-flag-location";
 import { getCachedStudentDashboard, setCachedStudentDashboard } from "@/lib/student-cache";
 import {
 	AlertCircle,
@@ -158,6 +158,7 @@ function StudentBusLive() {
 
     try {
       const token = await currentUser.getIdToken();
+      const location = await getWaitingFlagLocation();
 
       // Find stop details
       const stop = stops.find(s => s.stop_name === stop_name);
@@ -174,7 +175,8 @@ function StudentBusLive() {
           idToken: token,
           busId: studentData.busId,
           routeId: studentData.routeId,
-          stop_name: stop_name
+          stop_name,
+          ...location,
         })
       });
 
@@ -589,9 +591,7 @@ function StudentBusLive() {
 export default function StudentBusPage() {
   return (
     <TransportEntitlementGuard>
-      <LocationPermissionGate role="student">
         <StudentBusLive />
-      </LocationPermissionGate>
     </TransportEntitlementGuard>
   );
 }

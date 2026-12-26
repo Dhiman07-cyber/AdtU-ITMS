@@ -13,6 +13,7 @@ interface ProfileImageAddModalProps {
     onConfirm: (newImageUrl: string, file?: File) => void | Promise<void>;
     maxSizeMB?: number;
     immediateUpload?: boolean;
+    initialImageUrl?: string | null;
 }
 
 const revokeObjectUrl = (url?: string | null) => {
@@ -25,12 +26,15 @@ export default function ProfileImageAddModal({
     isOpen,
     onClose,
     onConfirm,
-    maxSizeMB = 5,
+    maxSizeMB = 2,
     immediateUpload = true,
+    initialImageUrl = null,
 }: ProfileImageAddModalProps) {
-    const [step, setStep] = useState<'select' | 'crop' | 'uploading' | 'success' | 'error'>('select');
+    const [step, setStep] = useState<'select' | 'crop' | 'uploading' | 'success' | 'error'>(
+        initialImageUrl ? 'crop' : 'select'
+    );
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
-    const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    const [previewUrl, setPreviewUrl] = useState<string | null>(initialImageUrl || null);
     const [zoom, setZoom] = useState(1);
     const [position, setPosition] = useState({ x: 0, y: 0 });
     const [isDragging, setIsDragging] = useState(false);
@@ -42,13 +46,32 @@ export default function ProfileImageAddModal({
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const imageRef = useRef<HTMLImageElement | null>(null);
     const containerRef = useRef<HTMLDivElement>(null);
+    const pinchStartDistRef = useRef<number | null>(null);
+    const pinchStartZoomRef = useRef<number>(1);
+    const positionRef = useRef(position);
+    const dragStartRef = useRef(dragStart);
+    const zoomRef = useRef(zoom);
+    positionRef.current = position;
+    dragStartRef.current = dragStart;
+    zoomRef.current = zoom;
 
-    // Reset state when modal closes
     useEffect(() => {
-        if (!isOpen) {
-            // Cleanup blob URLs to prevent memory leaks
+        if (isOpen) {
+            if (initialImageUrl) {
+                setPreviewUrl(initialImageUrl);
+                setStep('crop');
+            } else {
+                setPreviewUrl(null);
+                setStep('select');
+            }
+            setSelectedFile(null);
+            setZoom(1);
+            setPosition({ x: 0, y: 0 });
+            setError(null);
+            setImgAspect(1);
+            pinchStartDistRef.current = null;
+        } else {
             revokeObjectUrl(previewUrl);
-            
             setStep('select');
             setSelectedFile(null);
             setPreviewUrl(null);
@@ -56,12 +79,12 @@ export default function ProfileImageAddModal({
             setPosition({ x: 0, y: 0 });
             setError(null);
             setImgAspect(1);
-            // Reset file input
+            pinchStartDistRef.current = null;
             if (fileInputRef.current) {
                 fileInputRef.current.value = '';
             }
         }
-    }, [isOpen, previewUrl]);
+    }, [isOpen, initialImageUrl]);
 
     const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -84,56 +107,112 @@ export default function ProfileImageAddModal({
 
         revokeObjectUrl(previewUrl);
 
-        setPreviewUrl(URL.createObjectURL(file));
-        setZoom(1);
-        setPosition({ x: 0, y: 0 });
-        setStep('crop');
+        const reader = new FileReader();
+        reader.onload = () => {
+            const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+            if (!dataUrl) {
+                setError('Unable to read the selected image. Please try again.');
+                return;
+            }
+            setPreviewUrl(dataUrl);
+            setZoom(1);
+            setPosition({ x: 0, y: 0 });
+            setImgAspect(1);
+            setStep('crop');
+        };
+        reader.onerror = () => {
+            setError('Unable to read the selected image. Please try again.');
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const getTouchDistance = (touches: TouchList | React.TouchList) => {
+        const dx = touches[0].clientX - touches[1].clientX;
+        const dy = touches[0].clientY - touches[1].clientY;
+        return Math.hypot(dx, dy);
     };
 
     const handleDragStart = (e: React.MouseEvent | React.TouchEvent) => {
-        // Prevent default browser behavior (e.g. image dragging, page scroll)
         if (e.cancelable) {
             e.preventDefault();
         }
+        if ('touches' in e && e.touches.length === 2) {
+            setIsDragging(false);
+            pinchStartDistRef.current = getTouchDistance(e.touches);
+            pinchStartZoomRef.current = zoomRef.current;
+            return;
+        }
+        pinchStartDistRef.current = null;
         setIsDragging(true);
         const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
         const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
-        setDragStart({ x: clientX - position.x, y: clientY - position.y });
+        const start = { x: clientX - positionRef.current.x, y: clientY - positionRef.current.y };
+        dragStartRef.current = start;
+        setDragStart(start);
     };
 
     const handleDragMove = (e: MouseEvent | TouchEvent) => {
-        if (!isDragging) return;
-        if ('touches' in e) {
-            if (e.cancelable) {
-                e.preventDefault();
+        if ('touches' in e && e.touches.length === 2) {
+            if (e.cancelable) e.preventDefault();
+            if (pinchStartDistRef.current === null) {
+                pinchStartDistRef.current = getTouchDistance(e.touches);
+                pinchStartZoomRef.current = zoomRef.current;
+                return;
             }
+            const currentDist = getTouchDistance(e.touches);
+            const scaleFactor = currentDist / pinchStartDistRef.current;
+            const nextZoom = Math.min(3, Math.max(0.5, Number((pinchStartZoomRef.current * scaleFactor).toFixed(2))));
+            setZoom(nextZoom);
+            return;
+        }
+        if (!isDragging) return;
+        if ('touches' in e && e.cancelable) {
+            e.preventDefault();
         }
         const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
         const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
         setPosition({
-            x: clientX - dragStart.x,
-            y: clientY - dragStart.y,
+            x: clientX - dragStartRef.current.x,
+            y: clientY - dragStartRef.current.y,
         });
     };
 
-    const handleDragEnd = () => {
+    const handleDragEnd = (e?: TouchEvent | MouseEvent) => {
+        if (e && 'touches' in e && e.touches.length === 1) {
+            pinchStartDistRef.current = null;
+            const start = {
+                x: e.touches[0].clientX - positionRef.current.x,
+                y: e.touches[0].clientY - positionRef.current.y,
+            };
+            dragStartRef.current = start;
+            setDragStart(start);
+            setIsDragging(true);
+            return;
+        }
+        pinchStartDistRef.current = null;
         setIsDragging(false);
     };
 
     useEffect(() => {
-        if (isDragging) {
-            window.addEventListener('mousemove', handleDragMove);
-            window.addEventListener('mouseup', handleDragEnd);
-            window.addEventListener('touchmove', handleDragMove, { passive: false });
-            window.addEventListener('touchend', handleDragEnd);
+        const el = containerRef.current;
+        if (!el && !isDragging) return;
+        const onWindowMove = (ev: MouseEvent | TouchEvent) => handleDragMove(ev);
+        const onWindowEnd = (ev: MouseEvent | TouchEvent) => handleDragEnd(ev);
+        if (isDragging || step === 'crop') {
+            window.addEventListener('mousemove', onWindowMove);
+            window.addEventListener('mouseup', onWindowEnd);
+            el?.addEventListener('touchmove', onWindowMove, { passive: false });
+            el?.addEventListener('touchend', onWindowEnd);
+            el?.addEventListener('touchcancel', onWindowEnd);
         }
         return () => {
-            window.removeEventListener('mousemove', handleDragMove);
-            window.removeEventListener('mouseup', handleDragEnd);
-            window.removeEventListener('touchmove', handleDragMove);
-            window.removeEventListener('touchend', handleDragEnd);
+            window.removeEventListener('mousemove', onWindowMove);
+            window.removeEventListener('mouseup', onWindowEnd);
+            el?.removeEventListener('touchmove', onWindowMove);
+            el?.removeEventListener('touchend', onWindowEnd);
+            el?.removeEventListener('touchcancel', onWindowEnd);
         };
-    }, [isDragging]);
+    }, [isDragging, step]);
 
     const cropImage = async (): Promise<Blob | null> => {
         if (!canvasRef.current || !imageRef.current || !previewUrl) return null;
@@ -209,7 +288,7 @@ export default function ProfileImageAddModal({
     };
 
     const handleCropConfirm = async () => {
-        if (!selectedFile) return;
+        if (!previewUrl) return;
 
         setStep('uploading');
         setError(null);
@@ -220,7 +299,8 @@ export default function ProfileImageAddModal({
                 throw new Error('Failed to crop image');
             }
 
-            const croppedFile = new File([croppedBlob], selectedFile.name.replace(/\.[^/.]+$/, '.jpg'), { type: 'image/jpeg' });
+            const baseName = selectedFile ? selectedFile.name.replace(/\.[^/.]+$/, '.jpg') : 'profile-photo.jpg';
+            const croppedFile = new File([croppedBlob], baseName, { type: 'image/jpeg' });
 
             if (immediateUpload) {
                 // Upload to Cloudinary
@@ -233,11 +313,16 @@ export default function ProfileImageAddModal({
                 // Call the confirm callback with the new URL
                 await onConfirm(uploadedUrl);
             } else {
-                // Local handling - Create a persistent local URL
-                const localUrl = URL.createObjectURL(croppedFile);
+                // Local handling - Convert cropped 400x400 JPEG to a persistent data URL
+                // so it survives page refresh/re-login in localStorage without uploading to Cloudinary yet.
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onloadend = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(new Error('Failed to read cropped image'));
+                    reader.readAsDataURL(croppedBlob);
+                });
 
-                // Call confirm with local URL and file
-                await onConfirm(localUrl, croppedFile);
+                await onConfirm(dataUrl, croppedFile);
             }
 
             setStep('success');
@@ -258,19 +343,21 @@ export default function ProfileImageAddModal({
 
     return (
         <Dialog open={isOpen} onOpenChange={onClose}>
-            <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto bg-gray-900 border-gray-800">
-                <DialogHeader>
-                    <DialogTitle className="text-white flex items-center gap-2">
-                        <Camera className="h-5 w-5 text-blue-400" />
-                        {step === 'select' && 'Add Profile Photo'}
-                        {step === 'crop' && 'Adjust Photo'}
-                        {step === 'uploading' && 'Uploading...'}
-                        {step === 'success' && 'Success!'}
-                        {step === 'error' && 'Upload Failed'}
+            <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0c0e1a] border border-rose-200/70 dark:border-gray-800 text-slate-900 dark:text-white">
+                <DialogHeader className="text-left space-y-1">
+                    <DialogTitle className="text-slate-900 dark:text-white flex items-center gap-2">
+                        <Camera className="h-5 w-5 text-rose-600 dark:text-blue-400 shrink-0" />
+                        <span>
+                            {step === 'select' && 'Add Profile Photo'}
+                            {step === 'crop' && (initialImageUrl && !selectedFile ? 'Edit Profile Photo' : 'Adjust Photo')}
+                            {step === 'uploading' && 'Uploading...'}
+                            {step === 'success' && 'Success!'}
+                            {step === 'error' && 'Upload Failed'}
+                        </span>
                     </DialogTitle>
-                    <DialogDescription className="text-gray-400">
-                        {step === 'select' && 'Select a profile photo for the new user (max 5MB)'}
-                        {step === 'crop' && 'Drag to position and zoom to fit'}
+                    <DialogDescription className="text-slate-600 dark:text-gray-400 text-left">
+                        {step === 'select' && `Select a profile photo (max ${maxSizeMB}MB)`}
+                        {step === 'crop' && 'Drag to position and pinch or slide to zoom'}
                         {step === 'uploading' && (immediateUpload ? 'Please wait while we upload the photo...' : 'Processing image...')}
                         {step === 'success' && 'Profile photo ready!'}
                         {step === 'error' && 'Something went wrong. Please try again.'}
@@ -283,11 +370,11 @@ export default function ProfileImageAddModal({
                         <div className="space-y-4">
                             <div
                                 onClick={() => fileInputRef.current?.click()}
-                                className="border-2 border-dashed border-gray-600 rounded-xl p-8 text-center cursor-pointer hover:cursor-pointer hover:border-blue-500 hover:bg-blue-500/5 transition-colors"
+                                className="border-2 border-dashed border-rose-200 dark:border-gray-600 rounded-xl p-8 text-center cursor-pointer hover:border-rose-400 dark:hover:border-blue-500 hover:bg-rose-50/60 dark:hover:bg-blue-500/5 transition-colors"
                             >
-                                <Plus className="h-12 w-12 text-gray-400 mx-auto mb-3" />
-                                <p className="text-gray-300 font-medium">Click to select image</p>
-                                <p className="text-gray-500 text-sm mt-1">PNG, JPG, WEBP up to {maxSizeMB}MB</p>
+                                <Plus className="h-12 w-12 text-rose-500 dark:text-gray-400 mx-auto mb-3" />
+                                <p className="text-slate-800 dark:text-gray-300 font-medium">Click to select image</p>
+                                <p className="text-slate-500 dark:text-gray-500 text-sm mt-1">PNG, JPG, WEBP up to {maxSizeMB}MB</p>
                             </div>
 
                             <input
@@ -312,15 +399,22 @@ export default function ProfileImageAddModal({
                         <div className="space-y-4">
                             <div
                                 ref={containerRef}
-                                className="relative w-64 h-64 mx-auto rounded-full overflow-hidden bg-gray-800 border-4 border-gray-700 cursor-move flex items-center justify-center touch-none select-none"
+                                className="relative w-64 h-64 mx-auto rounded-full overflow-hidden bg-rose-50 dark:bg-gray-800 border-4 border-rose-200 dark:border-gray-700 cursor-move flex items-center justify-center touch-none select-none"
                                 onMouseDown={handleDragStart}
                                 onTouchStart={handleDragStart}
                             >
                                 <img
+                                    key={previewUrl}
                                     ref={imageRef}
                                     src={previewUrl}
                                     alt="Preview"
-                                    onLoad={(e) => setImgAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+                                    crossOrigin={previewUrl.startsWith('blob:') || previewUrl.startsWith('data:') ? undefined : 'anonymous'}
+                                    onLoad={(e) => {
+                                        const { naturalWidth, naturalHeight } = e.currentTarget;
+                                        if (naturalWidth > 0 && naturalHeight > 0) {
+                                            setImgAspect(naturalWidth / naturalHeight);
+                                        }
+                                    }}
                                     style={{
                                         transform: `translate(${position.x}px, ${position.y}px) scale(${zoom})`,
                                         transformOrigin: 'center',
@@ -339,7 +433,7 @@ export default function ProfileImageAddModal({
 
                             {/* Zoom Controls */}
                             <div className="flex items-center gap-3 px-4">
-                                <ZoomOut className="h-4 w-4 text-gray-400" />
+                                <ZoomOut className="h-4 w-4 text-slate-600 dark:text-gray-400" />
                                 <Slider
                                     value={[zoom]}
                                     min={0.5}
@@ -348,7 +442,7 @@ export default function ProfileImageAddModal({
                                     onValueChange={(value) => setZoom(value[0])}
                                     className="flex-1"
                                 />
-                                <ZoomIn className="h-4 w-4 text-gray-400" />
+                                <ZoomIn className="h-4 w-4 text-slate-600 dark:text-gray-400" />
                             </div>
 
                             <div className="flex justify-center gap-2">
@@ -356,7 +450,7 @@ export default function ProfileImageAddModal({
                                     variant="outline"
                                     size="sm"
                                     onClick={resetCrop}
-                                    className="border-gray-600 text-gray-300 hover:bg-gray-800"
+                                    className="border-rose-200 dark:border-gray-600 text-slate-700 dark:text-gray-300 hover:bg-rose-50 dark:hover:bg-gray-800"
                                 >
                                     <RotateCcw className="h-4 w-4 mr-1" />
                                     Reset
@@ -367,13 +461,13 @@ export default function ProfileImageAddModal({
                                 <Button
                                     variant="outline"
                                     onClick={() => setStep('select')}
-                                    className="flex-1 border-gray-600 text-gray-300 hover:bg-gray-800"
+                                    className="flex-1 border-rose-200 dark:border-gray-600 text-slate-700 dark:text-gray-300 hover:bg-rose-50 dark:hover:bg-gray-800"
                                 >
                                     Back
                                 </Button>
                                 <Button
                                     onClick={handleCropConfirm}
-                                    className="flex-1 bg-blue-600 hover:bg-blue-700 text-white"
+                                    className="flex-1 bg-rose-600 hover:bg-rose-700 dark:bg-blue-600 dark:hover:bg-blue-700 text-white"
                                 >
                                     Confirm
                                 </Button>

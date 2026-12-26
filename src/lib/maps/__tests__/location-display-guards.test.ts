@@ -1,15 +1,25 @@
 import { describe,expect,it } from 'vitest';
 import {
+	getDriverGpsStatus,
 	haversineMeters,
 	isImpossibleJump,
 	isNewerTimestamp,
 	isValidLatLng,
     isFreshBusFix,
+    isWithinGuwahatiBounds,
 	shouldEmitDisplayUpdate,
 } from '../location-display-guards';
 import { engineFromMapProvider } from '../map-provider-types';
 
 describe('location-display-guards', () => {
+    it('marks driver GPS live only with an accepted, fresh fix and no current failure', () => {
+        const accepted = Date.parse('2026-12-21T07:15:00Z');
+        expect(getDriverGpsStatus(undefined, null, accepted)).toBe('waiting');
+        expect(getDriverGpsStatus(accepted, 'rejected', accepted)).toBe('rejected');
+        expect(getDriverGpsStatus(accepted, 'offline', accepted)).toBe('offline');
+        expect(getDriverGpsStatus(accepted, null, accepted + 29_999)).toBe('live');
+        expect(getDriverGpsStatus(accepted, null, accepted + 30_000)).toBe('stale');
+    });
     it('expires a silent driver fix even while the student remains connected', () => {
         const captured = Date.parse('2026-10-18T07:15:00Z');
         expect(isFreshBusFix(captured, captured + 29_999)).toBe(true);
@@ -22,6 +32,16 @@ describe('location-display-guards', () => {
         expect(isValidLatLng(91, 0)).toBe(false);
         expect(isValidLatLng(26, 190)).toBe(false);
         expect(isValidLatLng(26.14, 91.73)).toBe(true);
+    });
+
+    it('isWithinGuwahatiBounds enforces Guwahati PMTiles boundary', () => {
+        expect(isWithinGuwahatiBounds(26.2019, 91.8615)).toBe(true); // ADTU Campus
+        expect(isWithinGuwahatiBounds(26.00, 91.45)).toBe(true); // SW corner
+        expect(isWithinGuwahatiBounds(26.35, 92.05)).toBe(true); // NE corner
+        expect(isWithinGuwahatiBounds(26.44, 91.43)).toBe(false); // Nalbari (outside)
+        expect(isWithinGuwahatiBounds(25.57, 91.89)).toBe(false); // Shillong (outside)
+        expect(isWithinGuwahatiBounds(0, 0)).toBe(false);
+        expect(isWithinGuwahatiBounds(NaN, 91.86)).toBe(false);
     });
 
     it('haversineMeters is small for nearby points', () => {

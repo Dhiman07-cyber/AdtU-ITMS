@@ -21,22 +21,29 @@ export function clearTripBreadcrumbCache(tripId: string): void {
   breadcrumbWriteCache.delete(tripId);
 }
 
-// Heartbeat throttle: caps active_trips.last_heartbeat writes to 1 per bus per 30s.
-const MIN_HEARTBEAT_INTERVAL_MS = 30 * 1000;
-const heartbeatWriteCache = new Map<string, number>();
+// A local hint avoids repeated RPCs on this worker. The SQL row lock enforces the
+// 45-second write budget across workers, including simultaneous cold requests.
+const heartbeatLastSuccess = new Map<string, number>();
+const heartbeatInFlight = new Set<string>();
 
-export function shouldWriteHeartbeat(busId: string, nowMs: number): boolean {
-  const last = heartbeatWriteCache.get(busId) || 0;
-  if (nowMs - last < MIN_HEARTBEAT_INTERVAL_MS) return false;
-  heartbeatWriteCache.set(busId, nowMs);
-  if (heartbeatWriteCache.size > 1000) {
-    const first = heartbeatWriteCache.keys().next().value;
-    if (first) heartbeatWriteCache.delete(first);
+export async function runTripHeartbeatIfDue(
+  tripId: string,
+  write: () => Promise<string | undefined>,
+): Promise<void> {
+  if (heartbeatInFlight.has(tripId) ||
+      Date.now() - (heartbeatLastSuccess.get(tripId) ?? 0) < 45_000) return;
+  heartbeatInFlight.add(tripId);
+  try {
+    const lastHeartbeat = await write();
+    const lastHeartbeatMs = lastHeartbeat ? Date.parse(lastHeartbeat) : NaN;
+    if (Number.isFinite(lastHeartbeatMs)) {
+      heartbeatLastSuccess.set(tripId, Math.min(lastHeartbeatMs, Date.now()));
+      if (heartbeatLastSuccess.size > 1000) {
+        const oldest = heartbeatLastSuccess.keys().next().value;
+        if (oldest) heartbeatLastSuccess.delete(oldest);
+      }
+    }
+  } finally {
+    heartbeatInFlight.delete(tripId);
   }
-  return true;
 }
-
-export function clearHeartbeatCache(busId: string): void {
-  heartbeatWriteCache.delete(busId);
-}
-

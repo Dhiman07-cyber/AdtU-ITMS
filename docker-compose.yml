@@ -37,15 +37,13 @@ services:
       - HEALTH_PORT=9090
       - LOG_LEVEL=info
       - REDIS_URL=redis://redis:6379
-      - RATE_LIMIT_PER_IP=100000
-      - STAGING_MODE=true
     env_file:
       - .env
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/health/live || exit 1"]
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:9090/health/live || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -81,7 +79,7 @@ services:
         NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME: ${NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME}
         NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET: ${NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET}
         NEXT_PUBLIC_CLOUDINARY_UPLOAD_ASSET_FOLDER: ${NEXT_PUBLIC_CLOUDINARY_UPLOAD_ASSET_FOLDER}
-        NEXT_PUBLIC_E2E_STAGING: "true"
+        NEXT_PUBLIC_E2E_STAGING: ${NEXT_PUBLIC_E2E_STAGING:-false}
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -96,14 +94,6 @@ services:
       - WS_HOST=ws1
       - WS_PORT=3001
       - WS_SERVER_URL=ws://ws1:3001/ws
-      # Staging load-test harness (scripts/staging/master-simulation.ts):
-      # STAGING_MODE + LOAD_TEST_SECRET enable the proxy-level IP rate-limit
-      # bypass (x-load-test-bypass header) so high-volume simulated users are
-      # NOT throttled by the global per-IP DDoS guard. The per-user route-level
-      # rate limits (api-security.ts) remain ACTIVE — the harness never bypasses
-      # per-user auth/RBAC/business rules.
-      - STAGING_MODE=true
-      - LOAD_TEST_SECRET=${LOAD_TEST_SECRET:-itms-staging-sim-secret}
     env_file:
       - .env
     healthcheck:

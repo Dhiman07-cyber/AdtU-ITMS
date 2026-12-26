@@ -18,6 +18,20 @@ vi.mock('@/lib/services/payments-supabase', () => ({
   paymentsSupabaseService: {
     getPaymentById: vi.fn(),
     getPaymentByRazorpayId: vi.fn(),
+    getPaymentByRazorpayOrderId: vi.fn().mockResolvedValue({
+      status: 'Pending',
+      metadata: {
+        academic_policy_revision_id: 'policy-2026',
+        academic_policy_snapshot: {
+          academicSessionStart: { month: 6, day: 1 },
+          academicYear: { anchorMonth: 5, anchorDay: 30 },
+          renewalDeadline: { month: 5, day: 15 },
+          softBlock: { month: 6, day: 15 },
+          hardDelete: { month: 7, day: 1 },
+          urgentWarningThreshold: { days: 14 },
+        },
+      },
+    }),
     createPayment: vi.fn(),
     createDuplicatePaymentRecord: vi.fn(),
     updatePaymentStatus: vi.fn(),
@@ -49,6 +63,20 @@ vi.mock('@/domains/student', () => ({
   getByEnrollmentId: vi.fn().mockResolvedValue(null),
   applyPaymentValidity: (...args: any[]) => mockApplyPaymentValidity(...args),
   SeatReclaimRequiredError: class extends Error {},
+}));
+
+vi.mock('@/domains/calendar/services/academic-policy.service', () => ({
+  resolveAcademicPolicyRevision: vi.fn().mockResolvedValue({
+    id: 'policy-2026', academic_cycle_start_year: 2026, revision: 1,
+    policy: {
+      academicSessionStart: { month: 6, day: 1 },
+      academicYear: { anchorMonth: 5, anchorDay: 30 },
+      renewalDeadline: { month: 5, day: 15 },
+      softBlock: { month: 6, day: 15 },
+      hardDelete: { month: 7, day: 1 },
+      urgentWarningThreshold: { days: 14 },
+    },
+  }),
 }));
 
 // Mock identity domain
@@ -111,8 +139,7 @@ describe('Session Metadata Trust, Reconciliation State Machine & Refund Audit Su
         expect.objectContaining({
           paymentId: 'pay_unresolved_1',
           status: 'Captured_Pending_Review',
-          sessionStartYear: undefined,
-          sessionEndYear: undefined,
+          metadata: expect.objectContaining({ unresolved_academic_session: true }),
         })
       );
       // Transit validity must NOT be activated for unresolved captures
@@ -143,8 +170,10 @@ describe('Session Metadata Trust, Reconciliation State Machine & Refund Audit Su
       expect(paymentsSupabaseService.createDuplicatePaymentRecord).toHaveBeenCalledWith(
         expect.objectContaining({
           status: 'Captured_Pending_Review',
-          sessionStartYear: undefined,
-          sessionEndYear: undefined,
+          metadata: expect.objectContaining({
+            unresolved_academic_session: true,
+            invalid_capture_session: expect.any(Object),
+          }),
         })
       );
     });

@@ -85,7 +85,13 @@ export async function POST(request: NextRequest) {
       // Amount binding (mirrors verify-payment): the captured amount must
       // match the trusted order amount before any ledger write. A mismatch is
       // deterministic (integer paise), so 400 stops Razorpay retries.
-      if (Number(orderDetails.amount || 0) !== Number(paymentEntity.amount || 0)) {
+      const orderAmountPaise = Number(orderDetails.amount);
+      const paymentAmountPaise = Number(paymentEntity.amount);
+      if (
+        !Number.isSafeInteger(orderAmountPaise) || orderAmountPaise <= 0 ||
+        !Number.isSafeInteger(paymentAmountPaise) || paymentAmountPaise <= 0 ||
+        orderAmountPaise !== paymentAmountPaise
+      ) {
         console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] Webhook: amount mismatch, rejecting`);
         return NextResponse.json({ error: 'Amount mismatch' }, { status: 400 });
       }
@@ -131,6 +137,12 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Missing refund entity identifiers' }, { status: 400 });
       }
 
+      const refundAmountPaise = Number(refundEntity.amount);
+      if (!Number.isSafeInteger(refundAmountPaise) || refundAmountPaise <= 0) {
+        console.warn(`[webhook] refund.processed: invalid refund amount ${refundEntity.amount}`);
+        return NextResponse.json({ error: 'Invalid refund amount' }, { status: 400 });
+      }
+
       console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] Webhook: refund.processed received for payment ${refundEntity.payment_id}, refund ${refundEntity.id}, amount ${refundEntity.amount}`);
       
       const paymentRec = await paymentsSupabaseService.getPaymentByRazorpayId(refundEntity.payment_id)
@@ -141,11 +153,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Payment record not found for refund' }, { status: 404 });
       }
 
-      const refundAmountRupees = (Number(refundEntity.amount) || 0) / 100;
-      if (refundAmountRupees <= 0) {
-        console.warn(`[webhook] refund.processed: invalid refund amount ${refundEntity.amount}`);
-        return NextResponse.json({ error: 'Invalid refund amount' }, { status: 400 });
-      }
+      const refundAmountRupees = refundAmountPaise / 100;
 
       // Execute atomic refund recording across Completed, Duplicate_Pending_Refund, and Captured_Pending_Review
       const refundResult = await paymentsSupabaseService.confirmManualRefundRecord({
@@ -210,13 +218,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Missing refund entity identifiers' }, { status: 400 });
       }
 
+      const refundAmountPaise = Number(refundEntity.amount);
+      if (!Number.isSafeInteger(refundAmountPaise) || refundAmountPaise <= 0) {
+        return NextResponse.json({ error: 'Invalid refund amount' }, { status: 400 });
+      }
+
       console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] Webhook: refund.created received for payment ${refundEntity.payment_id}, refund ${refundEntity.id}`);
 
       const paymentRec = await paymentsSupabaseService.getPaymentByRazorpayId(refundEntity.payment_id)
         || await paymentsSupabaseService.getPaymentById(refundEntity.payment_id);
 
       if (paymentRec) {
-        const refundAmountRupees = (Number(refundEntity.amount) || 0) / 100;
+        const refundAmountRupees = refundAmountPaise / 100;
         const currentRefunds = Array.isArray(paymentRec.metadata?.refund_history) ? [...paymentRec.metadata.refund_history] : [];
         const trimmedRef = refundEntity.id.trim();
         const existingIdx = currentRefunds.findIndex((r: any) => r.refund_id === trimmedRef);
@@ -265,12 +278,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Missing refund entity identifiers' }, { status: 400 });
       }
 
+      const refundAmountPaise = Number(refundEntity.amount);
+      if (!Number.isSafeInteger(refundAmountPaise) || refundAmountPaise <= 0) {
+        return NextResponse.json({ error: 'Invalid refund amount' }, { status: 400 });
+      }
+
       console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] Webhook: refund.failed received for payment ${refundEntity.payment_id}, refund ${refundEntity.id}`);
 
       const paymentRec = await paymentsSupabaseService.getPaymentByRazorpayId(refundEntity.payment_id)
         || await paymentsSupabaseService.getPaymentById(refundEntity.payment_id);
 
       if (paymentRec) {
+        const refundAmountRupees = refundAmountPaise / 100;
         const currentRefunds = Array.isArray(paymentRec.metadata?.refund_history) ? [...paymentRec.metadata.refund_history] : [];
         const trimmedRef = refundEntity.id.trim();
         const existingIdx = currentRefunds.findIndex((r: any) => r.refund_id === trimmedRef);
@@ -295,7 +314,7 @@ export async function POST(request: NextRequest) {
         } else {
           currentRefunds.push({
             refund_id: trimmedRef,
-            amount: (Number(refundEntity.amount) || 0) / 100,
+            amount: refundAmountRupees,
             status: 'failed',
             error: errorInfo,
             failed_at: now,

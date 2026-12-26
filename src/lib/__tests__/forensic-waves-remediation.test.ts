@@ -12,25 +12,20 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
   // ── Wave 1: Static SQL & Firestore Invariant Assertions ─────────────────────
   describe('Wave 1: Database Security, Schema, RLS & RPC SQL Contracts', () => {
     const completeSchema = readFileSync(join(ROOT, 'supabase/COMPLETE_SCHEMA.sql'), 'utf8');
-    const prodSync = readFileSync(join(ROOT, 'supabase/PRODUCTION_SYNC.sql'), 'utf8');
-    const migration = readFileSync(join(ROOT, 'supabase/migrations/20261214_forensic_audit_remediation.sql'), 'utf8');
     const firestoreRules = readFileSync(join(ROOT, 'firestore.rules'), 'utf8');
 
-    it('F-DB-01: PRODUCTION_SYNC.sql and migration enforce SECURITY DEFINER service_role-only ACL lockdown', () => {
-      expect(prodSync).toContain('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated');
-      expect(prodSync).toContain('GRANT EXECUTE ON FUNCTION %s TO service_role');
-      expect(migration).toContain('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated');
+    it('F-DB-01: COMPLETE_SCHEMA.sql enforces SECURITY DEFINER service_role-only ACL lockdown', () => {
+      expect(completeSchema).toContain('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated');
+      expect(completeSchema).toContain('GRANT EXECUTE ON FUNCTION %s TO service_role');
     });
 
     it('F-DB-02: notifications_select_own is restricted TO authenticated and is_faculty() is granted', () => {
       expect(completeSchema).toContain('CREATE POLICY "notifications_select_own" ON public.notifications FOR SELECT TO authenticated');
-      expect(prodSync).toContain('CREATE POLICY "notifications_select_own" ON public.notifications FOR SELECT TO authenticated');
       expect(completeSchema).toContain('GRANT EXECUTE ON FUNCTION public.is_faculty() TO authenticated, service_role');
     });
 
     it('F-DB-03: notifications.id defines DEFAULT gen_random_uuid()::text', () => {
       expect(completeSchema).toContain('id                          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text');
-      expect(migration).toContain('ALTER COLUMN id SET DEFAULT gen_random_uuid()::text');
     });
 
     it('F-DB-04: reassign_students_atomically does not combine FOR UPDATE with ARRAY_AGG', () => {
@@ -49,7 +44,6 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
     it('F-DB-06: active_trips defines fcm_start_sent and fcm_end_sent columns', () => {
       expect(completeSchema).toContain('fcm_start_sent BOOLEAN NOT NULL DEFAULT false');
       expect(completeSchema).toContain('fcm_end_sent BOOLEAN NOT NULL DEFAULT false');
-      expect(migration).toContain('ADD COLUMN IF NOT EXISTS fcm_start_sent BOOLEAN NOT NULL DEFAULT false');
     });
 
     it('F-DB-07 & F-DB-10: get_payment_analytics_aggregates & mark_notification_read revoked from authenticated; user_has_role enforces self-check', () => {
@@ -66,12 +60,10 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
 
     it('F-TRP-01: end_trip_atomically matches strictly by trip_id when provided and validates p_driver_id', () => {
       expect(completeSchema).toContain("IF p_driver_id IS NOT NULL AND p_driver_id <> '' AND v_trip.driver_id <> p_driver_id THEN");
-      expect(prodSync).toContain("IF p_driver_id IS NOT NULL AND p_driver_id <> '' AND v_trip.driver_id <> p_driver_id THEN");
     });
 
     it('F-FLT-01: release_trip_lock guards pointer cleanup on IF v_updated > 0', () => {
       expect(completeSchema).toContain('IF v_updated > 0 THEN');
-      expect(migration).toContain('IF v_updated > 0 THEN');
     });
   });
 

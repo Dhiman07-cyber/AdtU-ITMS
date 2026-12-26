@@ -27,6 +27,7 @@ export class WebSocketTransport {
 
   private ws: any | null = null;
   private connected = false;
+  private connecting: Promise<void> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private sendQueue: string[] = [];
   // GPS coalescing lane: only the latest bus_location_update frame per channel
@@ -43,59 +44,61 @@ export class WebSocketTransport {
       return;
     }
     if (this.connected) return;
+    if (!this.connecting) this.connecting = this.open().finally(() => { this.connecting = null; });
+    await this.connecting;
+  }
 
-    if (this.ws) {
-      this.ws.removeAllListeners();
-      this.ws = null;
-    }
-
+  private async open(): Promise<void> {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     try {
-      const endpoint = getServerWsUrl();
       const { default: WebSocket } = await import('ws');
-      this.ws = new WebSocket(endpoint);
-
-      this.ws.on('open', () => {
-        // Path B: authenticate as first frame over the wire — never expose secret in URL
-        const token = getPrivilegedToken();
-        if (token) {
-          this.unsafeSend(JSON.stringify({ type: 'auth', token }));
-        }
-        this.connected = true;
-        this.sendPresence();
-        // Drain synchronously first so callers see an empty queue immediately.
-        // The batched path handles any messages queued during the drain itself.
-        this.drainQueueSync();
-        this.drainQueue();
-      });
-
-      this.ws.on('message', (data: any) => {
-        try {
-          const msg = JSON.parse(data.toString());
-          if (msg.type === 'auth_required' || (msg.type === 'error' && String(msg.message).toLowerCase().includes('auth'))) {
-            console.warn('[WebSocketTransport] Server rejected internal auth:', msg.message);
-          }
-        } catch {}
-      });
-
-      this.ws.on('close', () => {
-        this.connected = false;
-        this.scheduleReconnect();
-      });
-
-      this.ws.on('error', () => {
-        this.connected = false;
-        this.scheduleReconnect();
-      });
+      this.ws?.terminate?.();
+      const socket = new WebSocket(getServerWsUrl());
+      this.ws = socket;
 
       await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('WS connect timeout')), 5000);
-        this.ws!.on('open', () => { clearTimeout(timeout); resolve(); });
-        this.ws!.on('error', (err: any) => { clearTimeout(timeout); reject(err); });
+        const fail = (error: Error) => {
+          clearTimeout(timeout);
+          reject(error);
+        };
+        const timeout = setTimeout(() => fail(new Error('WS authentication timeout')), 5000);
+        const disconnected = (error?: Error) => {
+          if (this.ws !== socket) return;
+          this.connected = false;
+          fail(error || new Error('WS disconnected before authentication completed'));
+          this.scheduleReconnect();
+        };
+
+        socket.on('open', () => {
+          if (this.ws === socket) this.unsafeSend(JSON.stringify({ type: 'auth', token: getPrivilegedToken() }));
+        });
+        socket.on('message', data => {
+          if (this.ws !== socket || this.connected) return;
+          try {
+            const msg = JSON.parse(data.toString());
+            if (msg.type === 'auth_ok' && msg.data?.role === 'server') {
+              clearTimeout(timeout);
+              this.connected = true;
+              this.sendPresence();
+              this.drainQueueSync();
+              this.drainQueue();
+              resolve();
+            } else if (msg.type === 'auth_required' || msg.type === 'error') {
+              fail(new Error('WS internal authentication rejected'));
+            }
+          } catch {
+            fail(new Error('Invalid WS authentication response'));
+          }
+        });
+        socket.on('close', () => disconnected());
+        socket.on('error', disconnected);
       });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'unknown';
       console.warn(`[WebSocketTransport] Connect failed: ${msg}. Events will queue.`);
-      this.scheduleReconnect();
+      this.ws?.terminate?.();
+      if (this.ws) this.scheduleReconnect();
     }
   }
 
@@ -104,7 +107,7 @@ export class WebSocketTransport {
     // Queue unless the socket is genuinely OPEN. Critical: when the socket is
     // CONNECTING or CLOSING, `connected` is still true but unsafeSend() would
     // silently drop the frame (readyState !== OPEN). Queuing here gives the
-    // message a retry path on reconnect (drainQueueSync on 'open').
+    // message a retry path on reconnect (drainQueueSync after authentication).
     const socketOpen = this.ws?.readyState === 1;
     const saturated = this.ws?.bufferedAmount !== undefined && this.ws.bufferedAmount > BACKPRESSURE_BYTES;
     if (!this.connected || !this.ws || !socketOpen || saturated) {
@@ -129,8 +132,9 @@ export class WebSocketTransport {
   async disconnect(): Promise<void> {
     this.connected = false;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.ws?.close();
+    const socket = this.ws;
     this.ws = null;
+    socket?.close();
     this.sendQueue = [];
     this.gpsLatest.clear();
   }
@@ -168,6 +172,7 @@ export class WebSocketTransport {
   private drainQueue(): void {
     // ponytail: batch drain — 20 frames per tick avoids saturating server on reconnect
     const sendBatch = () => {
+      if (!this.connected || this.ws?.readyState !== 1) return;
       let n = 0;
       while (this.sendQueue.length > 0 && n < 20) {
         const msg = this.sendQueue.shift();

@@ -164,6 +164,41 @@ describe('Trip end — atomicity and idempotency', () => {
     expect(attempt2.tripId).toBe('t-123');
   });
 
+  it('preserves an authoritative rejection without cleanup or publication', async () => {
+    mockRpc.mockResolvedValue({
+      data: { success: false, status: 409, error: 'Trip mismatch for this bus' },
+      error: null,
+    });
+
+    await expect(endTrip({ driverId: 'd-1', busId: 'b-1', tripId: 't-123' })).resolves.toEqual({
+      success: false,
+      reason: 'Trip mismatch for this bus',
+      status: 409,
+    });
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(cleanupTrip).not.toHaveBeenCalled();
+    expect(broadcastTripEvent).not.toHaveBeenCalled();
+  });
+
+  it('uses a single RPC when the deployed schema is missing the atomic end function', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'RPC unavailable' } });
+
+    await expect(tripLockService.endTrip('t-123', 'd-1', 'b-1')).resolves.toMatchObject({
+      success: false,
+      status: 503,
+    });
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit success result before reporting a completed transition', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: null });
+    await expect(tripLockService.endTrip('t-123', 'd-1', 'b-1')).resolves.toMatchObject({
+      success: false,
+      status: 503,
+    });
+  });
+
   it('6. Stale-lock cleanup compatibility — tripLockService.endTrip operates atomically', async () => {
     mockRpc.mockResolvedValue({
       data: { success: true, tripId: 't-123', alreadyEnded: true },

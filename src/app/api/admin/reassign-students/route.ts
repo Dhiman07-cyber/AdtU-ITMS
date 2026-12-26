@@ -226,7 +226,7 @@ export const POST = withSecurity<ReassignStudentsBody>(
                 console.warn('[reassign-students] Bus snapshot invalidation warning:', tripSnapErr);
             }
             try {
-                const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+                const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
                 invalidateCapacityRouteCache();
             } catch (capErr) {
                 console.warn('[reassign-students] Capacity cache invalidation warning:', capErr);

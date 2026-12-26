@@ -37,17 +37,9 @@ function getSystemTheme(): Theme {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const storedTheme = localStorage.getItem(THEME_STORAGE_KEY) as Theme | null;
-        if (storedTheme === "light" || storedTheme === "dark") return storedTheme;
-        if (document.documentElement.classList.contains("light")) return "light";
-        return getSystemTheme();
-      } catch {}
-    }
-    return "dark";
-  });
+  // Initialize deterministically to match SSR; inline head script prevents FOUC,
+  // and useEffect below syncs React state with localStorage/system preference after hydration.
+  const [theme, setThemeState] = useState<Theme>("dark");
   const [isMounted, setIsMounted] = useState(false);
 
   useEffect(() => {

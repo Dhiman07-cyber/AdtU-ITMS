@@ -147,7 +147,8 @@ describe('PaymentsSupabaseService Durability & Concurrency Ledger Invariants', (
         amount: 15000,
         method: 'Online',
         status: 'Pending',
-        purpose: 'Order created for renewal. Awaiting checkout capture.',
+        purpose: 'renewal',
+        notes: 'Order created for renewal. Awaiting checkout capture.',
         metadata: {
           order_type: 'renewal',
           receipt_id: 'rec_123',
@@ -158,7 +159,8 @@ describe('PaymentsSupabaseService Durability & Concurrency Ledger Invariants', (
       expect(paymentId).toBe('order_test_1');
       const persisted = paymentsStore.find((p) => p.payment_id === 'order_test_1');
       expect(persisted).toBeDefined();
-      expect(persisted.purpose).toBe('Order created for renewal. Awaiting checkout capture.');
+      expect(persisted.purpose).toBe('renewal');
+      expect(persisted.notes).toBe('Order created for renewal. Awaiting checkout capture.');
       expect(persisted.metadata).toEqual({
         order_type: 'renewal',
         receipt_id: 'rec_123',

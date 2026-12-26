@@ -70,6 +70,12 @@ export const POST = withSecurity(
         }
 
         const settled = await Promise.allSettled(pendingUpdates.map(p => p.promise));
+        if (pendingUpdates.length > 0) {
+            const { invalidateBusCache } = await import('@/domains/fleet');
+            const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
+            invalidateBusCache();
+            invalidateCapacityCache();
+        }
         settled.forEach((res, i) => {
             const p = pendingUpdates[i];
             if (res.status === 'fulfilled') {

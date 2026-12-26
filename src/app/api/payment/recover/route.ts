@@ -1,5 +1,6 @@
 import { getByApplicantUid } from '@/domains/application';
 import { processCapturedPayment } from '@/lib/payment/payment.service';
+import { normalizeRazorpayOrderNotes } from '@/lib/payment/razorpay-order-notes';
 import { fetchOrderDetails, fetchOrderPayments, fetchPaymentDetails } from '@/lib/payment/razorpay.service';
 import { isOriginAllowed, withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
@@ -12,8 +13,21 @@ const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
 const RECOVERY_THROTTLE_SECONDS = Number(process.env.RECOVERY_THROTTLE_SECONDS || 15);
 const RAZORPAY_TIMEOUT_MS = Number(process.env.RAZORPAY_TIMEOUT_MS || 6000);
 
-// In-memory fallback for local development without Upstash Redis
+// In-memory fallback for local development without Upstash Redis (bounded + pruned)
 const localCache = new Map<string, number>();
+const MAX_LOCAL_CACHE_SIZE = 2000;
+
+function pruneLocalCache(now: number, windowMs: number): void {
+    if (localCache.size < MAX_LOCAL_CACHE_SIZE) return;
+    for (const [k, ts] of localCache.entries()) {
+        if (now - ts >= windowMs) localCache.delete(k);
+    }
+    while (localCache.size >= MAX_LOCAL_CACHE_SIZE) {
+        const oldest = localCache.keys().next().value;
+        if (oldest === undefined) break;
+        localCache.delete(oldest);
+    }
+}
 
 async function isRecoveryThrottled(uid: string): Promise<boolean> {
     const key = `payment-recovery:${uid}`;
@@ -25,6 +39,7 @@ async function isRecoveryThrottled(uid: string): Promise<boolean> {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
                 cache: 'no-store',
+                signal: AbortSignal.timeout(1500),
             });
 
             if (res.ok) {
@@ -44,10 +59,12 @@ async function isRecoveryThrottled(uid: string): Promise<boolean> {
 
     // In-memory fallback for local development when credentials are NOT configured
     const now = Date.now();
+    const windowMs = RECOVERY_THROTTLE_SECONDS * 1000;
     const lastCheck = localCache.get(uid);
-    if (lastCheck && now - lastCheck < (RECOVERY_THROTTLE_SECONDS * 1000)) {
+    if (lastCheck && now - lastCheck < windowMs) {
         return true;
     }
+    pruneLocalCache(now, windowMs);
     localCache.set(uid, now);
     return false;
 }
@@ -325,7 +342,8 @@ export const GET = withSecurity(
                         );
                     }
 
-                    if (orderInfo.notes?.userId !== targetUid) {
+                    const orderNotes = normalizeRazorpayOrderNotes(orderInfo.notes);
+                    if (!orderNotes.userId || orderNotes.userId !== targetUid) {
                         return NextResponse.json({ error: 'Order ownership could not be verified' }, { status: 403 });
                     }
 
@@ -365,8 +383,9 @@ export const GET = withSecurity(
                         });
                     }
 
-                    const rawPurpose = String(mergedNotes.type || mergedNotes.purpose || '');
-                    const isRenewal = !rawPurpose.toLowerCase().includes('registration') && rawPurpose.toLowerCase() !== 'new_registration';
+                    const mergedNotesNorm = normalizeRazorpayOrderNotes(mergedNotes);
+                    const rawPurpose = mergedNotesNorm.rawPurpose;
+                    const isRenewal = mergedNotesNorm.orderType === 'renewal' || (!rawPurpose.toLowerCase().includes('registration') && rawPurpose.toLowerCase() !== 'new_registration');
                     if (isRenewal) {
                         return NextResponse.json({
                             success: true,

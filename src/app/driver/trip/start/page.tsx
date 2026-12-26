@@ -4,7 +4,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card,CardContent } from "@/components/ui/card";
 import { useAuth } from "@/contexts/auth-context";
+import { requestDriverTripStart } from "@/lib/driver-trip-client";
 import { authApiFetch } from "@/lib/secure-api-client";
+import { getOrCreateDeviceId, registerDeviceSession } from "@/lib/session-device-service";
 import { formatIdForDisplay } from "@/lib/utils";
 import jsQR from "jsqr";
 import {
@@ -45,6 +47,7 @@ export default function StartTripPage() {
   const [resolvingQR, setResolvingQR] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ tripId: string } | null>(null);
+  const starting = useRef(false);
 
   useEffect(() => {
     if (!currentUser?.uid) return;
@@ -53,7 +56,13 @@ export default function StartTripPage() {
         const res = await authApiFetch(currentUser, "/api/driver/available-buses");
         if (res.ok) {
           const data = await res.json();
+          if (data.buses?.some((bus: BusInfo) => bus.is_operated_by_me)) {
+            router.replace("/driver/live-tracking");
+            return;
+          }
           setBuses(data.buses || []);
+        } else {
+          setError("Could not load the available buses. Reload this page to try again.");
         }
       } catch (e) {
         console.error("Failed to fetch available buses", e);
@@ -62,7 +71,7 @@ export default function StartTripPage() {
       }
     };
     fetchBuses();
-  }, [currentUser]);
+  }, [currentUser, router]);
 
   const selectBus = (bus: BusInfo) => {
     if (bus.status === "inactive" || bus.status === "maintenance") {
@@ -123,30 +132,26 @@ export default function StartTripPage() {
   };
 
   const confirmAndStartTrip = async () => {
-    if (!currentUser || !selectedBus || !selectedShift) return;
+    if (!currentUser || !selectedBus || !selectedShift || starting.current) return;
+    starting.current = true;
     setError(null);
     setLoading(true);
 
     try {
-      const res = await authApiFetch(currentUser, "/api/driver/initiate-trip", {
-        method: "POST",
-        body: JSON.stringify({ busId: selectedBus.id, shift: selectedShift }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setResult({ tripId: data.tripId });
-        setStep("done");
-        setTimeout(() => router.push("/driver/live-tracking"), 1500);
-      } else {
-        const err = await res.json();
-        setError(err.error || "Failed to start trip");
-        setStep("error");
+      const registration = await registerDeviceSession(currentUser.uid, "driver_location_share");
+      if (!registration.success) {
+        setError(registration.error || "Could not register this device.");
+        return;
       }
+      const trip = await requestDriverTripStart(currentUser, selectedBus.id, selectedShift, getOrCreateDeviceId());
+      setResult({ tripId: trip.tripId });
+      setStep("done");
+      router.replace("/driver/live-tracking");
     } catch (e) {
-      setError("Network error. Please try again.");
+      setError(e instanceof Error ? e.message : "Could not confirm the start.");
       setStep("error");
     } finally {
+      starting.current = false;
       setLoading(false);
     }
   };

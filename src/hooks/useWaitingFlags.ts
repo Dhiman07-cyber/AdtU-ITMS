@@ -26,6 +26,8 @@ export const useWaitingFlags = (busId: string, getToken: () => Promise<string | 
 
   // Subscribe to waiting flag events via WebSocket
   useEffect(() => {
+    isMountedRef.current = true;
+    let cancelled = false;
     if (!busId) {
       setLoading(false);
       return;
@@ -112,16 +114,19 @@ export const useWaitingFlags = (busId: string, getToken: () => Promise<string | 
     let wsClient: WebSocketClient | null = null;
     const initWs = async () => {
       const token = await getToken();
+      if (cancelled || !isMountedRef.current) return;
       const url = getClientWsUrl();
-      wsClient = new WebSocketClient({ url, token });
+      wsClient = new WebSocketClient({ url, token, getNewToken: getToken });
+      wsClient.setPresence({ busId });
       wsClient.connect();
       wsClient.subscribe(`waiting_flags_${busId}`, (payload: any) => {
         if (!isMountedRef.current) return;
-        if (payload.event === 'waiting_flag_created') {
+        if (payload.event === 'waiting_flag_created' || payload.event === 'waiting_flag_raised') {
+          const flagId = payload.flagId || payload.id;
           setFlags(prev => {
-            if (prev.some(f => f.id === payload.id)) return prev;
+            if (prev.some(f => f.id === flagId)) return prev;
             return [{
-              id: payload.id,
+              id: flagId,
               studentUid: payload.student_uid || payload.studentUid,
               studentName: payload.student_name || payload.studentName || 'Unknown Student',
               busId: payload.bus_id || payload.busId,
@@ -135,11 +140,13 @@ export const useWaitingFlags = (busId: string, getToken: () => Promise<string | 
             }, ...prev];
           });
           setLoading(false);
-        } else if (payload.event === 'waiting_flag_removed' || payload.event === 'waiting_flag_boarded' || payload.event === 'waiting_flag_cancelled') {
+        } else if (payload.event === 'waiting_flag_removed' || payload.event === 'waiting_flag_boarded' || payload.event === 'waiting_flag_cancelled' || payload.event === 'waiting_flag_resolved') {
           setFlags(prev => prev.filter(f => f.id !== (payload.flagId || payload.id)));
         } else if (payload.event === 'waiting_flag_acknowledged') {
+          const flagId = payload.flagId || payload.id;
+          const driverUid = payload.driverUid || payload.ackByDriverUid;
           setFlags(prev => prev.map(f =>
-            f.id === payload.flagId ? { ...f, status: 'acknowledged', ackByDriverUid: payload.driverUid } : f
+            f.id === flagId ? { ...f, status: 'acknowledged', ackByDriverUid: driverUid } : f
           ));
         }
       });
@@ -147,6 +154,7 @@ export const useWaitingFlags = (busId: string, getToken: () => Promise<string | 
     initWs();
 
     return () => {
+      cancelled = true;
       isMountedRef.current = false;
       if (wsClient) wsClient.disconnect();
     };

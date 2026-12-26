@@ -9,7 +9,7 @@
 
 "use client";
 
-import { useEffect,useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 interface StorageOptions {
   debounceMs?: number;
@@ -27,6 +27,50 @@ export function useDebouncedStorage<T extends Record<string, any>>(
   const isScheduled = useRef(false);
 
   /**
+   * Filter excluded paths and blob URLs before serializing to localStorage
+   */
+  const excludeFieldsRef = useRef(excludeFields);
+  excludeFieldsRef.current = excludeFields;
+
+  const filterObjectForStorage = useCallback((data: Partial<T>) => {
+    const currentExcludeFields = excludeFieldsRef.current;
+    const shouldExclude = (path: string, value: any): boolean => {
+      if (currentExcludeFields.includes(path)) {
+        return true;
+      }
+      if (typeof value === 'string' && value.startsWith('blob:')) {
+        return true;
+      }
+      return false;
+    };
+
+    const filterObject = (obj: any, parentPath: string = ''): any => {
+      if (obj === null || obj === undefined) return obj;
+
+      if (Array.isArray(obj)) {
+        return obj.map((item, index) => filterObject(item, `${parentPath}[${index}]`));
+      }
+
+      if (typeof obj === 'object') {
+        const filtered: any = {};
+        Object.keys(obj).forEach((k) => {
+          const currentPath = parentPath ? `${parentPath}.${k}` : k;
+          const value = obj[k];
+
+          if (!shouldExclude(currentPath, value)) {
+            filtered[k] = filterObject(value, currentPath);
+          }
+        });
+        return filtered;
+      }
+
+      return obj;
+    };
+
+    return filterObject(data);
+  }, []);
+
+  /**
    * Flush pending data to localStorage using requestIdleCallback
    */
   const idleCallbackRef = useRef<ReturnType<typeof requestIdleCallback> | ReturnType<typeof setTimeout> | null>(null);
@@ -35,45 +79,7 @@ export function useDebouncedStorage<T extends Record<string, any>>(
     if (!pendingData.current) return;
 
     const dataToSave = { ...pendingData.current };
-    
-    // Helper function to check if a path should be excluded
-    const shouldExclude = (path: string, value: any): boolean => {
-      // Check if this exact path is in excludeFields
-      if (excludeFields.includes(path)) {
-        return true;
-      }
-      // Check if value is a blob URL
-      if (typeof value === 'string' && value.startsWith('blob:')) {
-        return true;
-      }
-      return false;
-    };
-
-    // Helper function to recursively filter nested objects
-    const filterObject = (obj: any, parentPath: string = ''): any => {
-      if (obj === null || obj === undefined) return obj;
-      
-      if (Array.isArray(obj)) {
-        return obj.map((item, index) => filterObject(item, `${parentPath}[${index}]`));
-      }
-      
-      if (typeof obj === 'object') {
-        const filtered: any = {};
-        Object.keys(obj).forEach((key) => {
-          const currentPath = parentPath ? `${parentPath}.${key}` : key;
-          const value = obj[key];
-          
-          if (!shouldExclude(currentPath, value)) {
-            filtered[key] = filterObject(value, currentPath);
-          }
-        });
-        return filtered;
-      }
-      
-      return obj;
-    };
-
-    const filteredData = filterObject(dataToSave);
+    const filteredData = filterObjectForStorage(dataToSave);
 
     const writeToStorage = () => {
       try {
@@ -139,23 +145,49 @@ export function useDebouncedStorage<T extends Record<string, any>>(
   /**
    * Clear storage
    */
-  const clear = () => {
+  const clear = useCallback(() => {
     try {
       localStorage.removeItem(key);
       pendingData.current = null;
+      isScheduled.current = false;
       if (debounceTimer.current) {
         clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
+      }
+      if (idleCallbackRef.current !== null) {
+        if (typeof requestIdleCallback !== 'undefined' && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+          cancelIdleCallback(idleCallbackRef.current as number);
+        } else {
+          clearTimeout(idleCallbackRef.current as ReturnType<typeof setTimeout>);
+        }
+        idleCallbackRef.current = null;
       }
     } catch (error) {
       console.warn(`[useDebouncedStorage] Failed to clear localStorage:`, error);
     }
-  };
+  }, [key]);
 
   /**
-   * Cleanup on unmount
+   * Flush pending data synchronously on unmount, refresh, or tab hide
    */
   useEffect(() => {
+    const flushSync = () => {
+      if (!pendingData.current) return;
+      const dataToSave = filterObjectForStorage({ ...pendingData.current });
+      try {
+        localStorage.setItem(key, JSON.stringify(dataToSave));
+      } catch {
+        // Storage full or unavailable - non-fatal
+      }
+      pendingData.current = null;
+    };
+
+    window.addEventListener('beforeunload', flushSync);
+    window.addEventListener('pagehide', flushSync);
+
     return () => {
+      window.removeEventListener('beforeunload', flushSync);
+      window.removeEventListener('pagehide', flushSync);
       if (debounceTimer.current) {
         clearTimeout(debounceTimer.current);
       }
@@ -167,18 +199,12 @@ export function useDebouncedStorage<T extends Record<string, any>>(
         }
         idleCallbackRef.current = null;
       }
-      // Flush any pending data synchronously before unmount
-      if (pendingData.current) {
-        const dataToSave = { ...pendingData.current };
-        try {
-          localStorage.setItem(key, JSON.stringify(dataToSave));
-        } catch {
-          // Storage full or unavailable - non-fatal
-        }
-        pendingData.current = null;
-      }
+      flushSync();
     };
-  }, [key]);
+  }, [key, filterObjectForStorage]);
 
-  return { save, load, clear };
+  const saveStable = useCallback(save, [key, debounceMs, filterObjectForStorage]);
+  const loadStable = useCallback(load, [key]);
+
+  return useMemo(() => ({ save: saveStable, load: loadStable, clear }), [saveStable, loadStable, clear]);
 }

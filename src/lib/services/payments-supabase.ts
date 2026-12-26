@@ -11,6 +11,7 @@
 import { DocumentCryptoService,buildDocumentPayloadFromPayment } from '@/lib/security/document-crypto.service';
 import { decryptData,encryptData } from '@/lib/security/encryption.service';
 import { getSupabaseServer } from '@/lib/supabase-server';
+import { rupeesToPaise } from '@/lib/payment/fee-snapshot';
 import { SupabaseClient } from '@supabase/supabase-js';
 
 // ============================================
@@ -49,6 +50,7 @@ export interface PaymentRecord {
     };
     approved_at?: string;
     purpose?: string;
+    notes?: string;
     metadata?: Record<string, unknown>;
     created_at?: string;
     document_signature?: string;
@@ -133,7 +135,7 @@ export interface DenyRefundInput {
     denialReason: string;
 }
 
-const PAYMENT_COLUMNS = 'id, payment_id, student_uid, student_id, student_name, offline_transaction_id, stop_name, amount, currency, method, status, session_start_year, session_end_year, duration_years, valid_until, transaction_date, razorpay_payment_id, razorpay_order_id, approved_by, approved_at, purpose, metadata, created_at, document_signature';
+const PAYMENT_COLUMNS = 'id, payment_id, student_uid, student_id, student_name, offline_transaction_id, stop_name, amount, currency, method, status, session_start_year, session_end_year, duration_years, valid_until, transaction_date, razorpay_payment_id, razorpay_order_id, approved_by, approved_at, purpose, notes, metadata, created_at, document_signature';
 
 // ============================================
 // SERVICE CLASS (IMMUTABLE PAYMENT LEDGER)
@@ -188,7 +190,7 @@ class PaymentsSupabaseService {
         validUntil?: string;
         transactionDate: string;
     }): string | null {
-        if (input.status !== 'Completed') return null;
+        if (input.status !== 'Completed' || rupeesToPaise(input.amount) === null) return null;
         const approvedBy = this.normalizeApprovedBy(input);
 
         const documentPayload = buildDocumentPayloadFromPayment({
@@ -196,7 +198,7 @@ class PaymentsSupabaseService {
             student_uid: input.studentUid || '',
             student_name: input.studentName || 'Unknown',
             student_id: input.studentId || '',
-            amount: input.amount || 0,
+            amount: input.amount!,
             method: input.method,
             session_start_year: input.sessionStartYear,
             session_end_year: input.sessionEndYear,
@@ -221,6 +223,11 @@ class PaymentsSupabaseService {
     async upsertPayment(input: CreatePaymentInput): Promise<string | null> {
         if (!this.isReady()) {
             console.error('[PaymentsSupabaseService] Not initialized');
+            return null;
+        }
+
+        if (rupeesToPaise(input.amount) === null) {
+            console.error('[PaymentsSupabaseService] Refusing payment upsert with a missing, zero, or invalid amount.');
             return null;
         }
 
@@ -299,6 +306,9 @@ class PaymentsSupabaseService {
             if (input.purpose) {
                 record.purpose = input.purpose;
             }
+            if (input.notes) {
+                record.notes = input.notes;
+            }
             if (input.metadata || input.busId || input.routeId) {
                 record.metadata = {
                     ...(input.metadata || {}),
@@ -367,14 +377,28 @@ class PaymentsSupabaseService {
             return null;
         }
 
+        if (rupeesToPaise(input.amount) === null) {
+            console.error('[PaymentsSupabaseService] Refusing payment creation with a missing, zero, or invalid amount.');
+            return null;
+        }
+
         try {
+            if (input.status === 'Completed' && rupeesToPaise(input.amount) === null) {
+                throw new Error('Completed payment requires a positive INR amount.');
+            }
+            if (input.status === 'Completed' && input.method === 'Online' && (!input.razorpayPaymentId || !input.razorpayOrderId)) {
+                throw new Error('Completed online payment requires both Razorpay payment and order identifiers.');
+            }
             // Validate academic session boundaries for Completed payments upfront
             if (input.status === 'Completed') {
                 if (
                     !input.sessionStartYear ||
                     !input.sessionEndYear ||
                     input.sessionStartYear >= input.sessionEndYear ||
-                    input.sessionStartYear < 2000
+                    input.sessionStartYear < 2000 ||
+                    !Number.isInteger(input.durationYears) ||
+                    input.durationYears! < 1 || input.durationYears! > 10 ||
+                    input.sessionEndYear !== input.sessionStartYear + input.durationYears!
                 ) {
                     throw new Error(
                         `INVALID_SESSION_YEARS: Completed payments require valid academic session years (received start=${input.sessionStartYear}, end=${input.sessionEndYear})`
@@ -455,7 +479,10 @@ class PaymentsSupabaseService {
                     !effectiveSessionStartYear ||
                     !effectiveSessionEndYear ||
                     effectiveSessionStartYear >= effectiveSessionEndYear ||
-                    effectiveSessionStartYear < 2000
+                    effectiveSessionStartYear < 2000 ||
+                    !Number.isInteger(input.durationYears) ||
+                    input.durationYears! < 1 || input.durationYears! > 10 ||
+                    effectiveSessionEndYear !== effectiveSessionStartYear + input.durationYears!
                 ) {
                     throw new Error(
                         `INVALID_SESSION_YEARS: Completed payments require valid academic session years (received start=${effectiveSessionStartYear}, end=${effectiveSessionEndYear})`
@@ -683,6 +710,7 @@ class PaymentsSupabaseService {
         status?: string;
         sessionStartYear?: number;
         sessionEndYear?: number;
+        durationYears?: number;
         razorpayPaymentId?: string;
         razorpayOrderId?: string;
         notes?: string;
@@ -701,7 +729,12 @@ class PaymentsSupabaseService {
                 status: input.status || 'Duplicate_Pending_Refund',
                 session_start_year: input.sessionStartYear ?? null,
                 session_end_year: input.sessionEndYear ?? null,
-                duration_years: 1,
+                duration_years: input.durationYears ?? (
+                    Number.isInteger(input.sessionStartYear) && Number.isInteger(input.sessionEndYear) &&
+                    input.sessionEndYear! > input.sessionStartYear!
+                        ? input.sessionEndYear! - input.sessionStartYear!
+                        : null
+                ),
                 transaction_date: transactionDateIso,
                 student_name: input.studentName ? encryptData(input.studentName) : null,
                 student_id: input.studentId ? encryptData(input.studentId) : null,
@@ -1660,26 +1693,44 @@ class PaymentsSupabaseService {
         startDate: Date,
         endDate: Date
     ): Promise<PaymentRecord[]> {
-        if (!this.isReady()) return [];
+        if (!this.isReady()) throw new Error('Completed payment reporting unavailable: Supabase is not initialized.');
 
         try {
-            const { data, error } = await this.supabase
-                .from('payments')
-                .select(PAYMENT_COLUMNS)
-                .gte('transaction_date', startDate.toISOString())
-                .lte('transaction_date', endDate.toISOString())
-                .eq('status', 'Completed')
-                .order('transaction_date', { ascending: true });
+            const pageSize = 1000;
+            const rows: PaymentRecord[] = [];
+            let offset = 0;
+            while (true) {
+                const { data, error } = await this.supabase
+                    .from('payments')
+                    .select(PAYMENT_COLUMNS)
+                    .gte('transaction_date', startDate.toISOString())
+                    .lte('transaction_date', endDate.toISOString())
+                    .eq('status', 'Completed')
+                    .order('transaction_date', { ascending: true })
+                    .range(offset, offset + pageSize - 1);
 
-            if (error) {
-                console.error('[PaymentsSupabaseService] Reporting fetch error:', error);
-                return [];
+                if (error) {
+                    console.error(`[PaymentsSupabaseService] Reporting fetch error at offset ${offset}:`, error);
+                    throw new Error(`Completed payment reporting query failed at offset ${offset}: ${error.message}`);
+                }
+                const page = (data || []) as PaymentRecord[];
+                for (const payment of page) {
+                    if (rupeesToPaise(payment.amount) === null) {
+                        throw new Error(`Completed payment ${payment.payment_id} has a missing or invalid amount; refusing to report partial revenue.`);
+                    }
+                    if (payment.currency !== 'INR' || (payment.method !== 'Online' && payment.method !== 'Offline')) {
+                        throw new Error(`Completed payment ${payment.payment_id} has an invalid currency or method.`);
+                    }
+                }
+                rows.push(...page);
+                if (page.length < pageSize) break;
+                offset += pageSize;
             }
 
-            return this.enrichPaymentsWithStudentProfiles((data || []) as PaymentRecord[]);
+            return this.enrichPaymentsWithStudentProfiles(rows);
         } catch (err) {
             console.error('[PaymentsSupabaseService] Reporting fetch exception:', err);
-            return [];
+            throw err;
         }
     }
 
@@ -1703,7 +1754,7 @@ class PaymentsSupabaseService {
         offlinePayments: number;
     }> {
         if (!this.isReady()) {
-            return { totalPayments: 0, completedPayments: 0, pendingPayments: 0, duplicateRefundCount: 0, unresolvedReviewCount: 0, refundDeniedCount: 0, totalRevenue: 0, onlinePayments: 0, offlinePayments: 0 };
+            throw new Error('Payment statistics unavailable: Supabase is not initialized.');
         }
 
         try {
@@ -1714,16 +1765,33 @@ class PaymentsSupabaseService {
 
             if (!rpcError && rpcData) {
                 const rpcStats = rpcData as any;
+                const count = (value: unknown, field: string) => {
+                    if (value === null || value === undefined || value === '') {
+                        throw new Error(`Payment statistics are missing ${field}.`);
+                    }
+                    const parsed = Number(value);
+                    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+                        throw new Error(`Payment statistics contain an invalid ${field}.`);
+                    }
+                    return parsed;
+                };
+                if (rpcStats.total_revenue === null || rpcStats.total_revenue === undefined || rpcStats.total_revenue === '') {
+                    throw new Error('Payment statistics are missing total revenue.');
+                }
+                const revenue = Number(rpcStats.total_revenue);
+                if (!Number.isFinite(revenue) || revenue < 0 || !Number.isSafeInteger(Math.round(revenue * 100))) {
+                    throw new Error('Payment statistics contain an invalid total revenue.');
+                }
                 return {
-                    totalPayments: Number(rpcStats.total_payments || 0),
-                    completedPayments: Number(rpcStats.completed_payments || 0),
-                    pendingPayments: Number(rpcStats.pending_payments || 0),
-                    duplicateRefundCount: Number(rpcStats.duplicate_refund_count || 0),
-                    unresolvedReviewCount: Number(rpcStats.unresolved_review_count || 0),
-                    refundDeniedCount: Number(rpcStats.refund_denied_count || 0),
-                    totalRevenue: Number(rpcStats.total_revenue || 0),
-                    onlinePayments: Number(rpcStats.online_payments || 0),
-                    offlinePayments: Number(rpcStats.offline_payments || 0),
+                    totalPayments: count(rpcStats.total_payments, 'total payment count'),
+                    completedPayments: count(rpcStats.completed_payments, 'completed payment count'),
+                    pendingPayments: count(rpcStats.pending_payments, 'pending payment count'),
+                    duplicateRefundCount: count(rpcStats.duplicate_refund_count, 'duplicate refund count'),
+                    unresolvedReviewCount: count(rpcStats.unresolved_review_count, 'unresolved review count'),
+                    refundDeniedCount: count(rpcStats.refund_denied_count, 'refund denied count'),
+                    totalRevenue: revenue,
+                    onlinePayments: count(rpcStats.online_payments, 'online payment count'),
+                    offlinePayments: count(rpcStats.offline_payments, 'offline payment count'),
                 };
             }
 
@@ -1744,7 +1812,7 @@ class PaymentsSupabaseService {
             while (true) {
                 const { data, error } = await this.supabase
                     .from('payments')
-                    .select('status, amount, method')
+                    .select('status, amount, method, currency')
                     .order('created_at', { ascending: true })
                     .range(offset, offset + pageSize - 1);
 
@@ -1764,8 +1832,17 @@ class PaymentsSupabaseService {
                     const isRefundDenied = p.status === 'Refund_Denied' || (p.status || '').toLowerCase() === 'refund_denied';
 
                     if (isCompleted) {
+                        if (rupeesToPaise(p.amount) === null) {
+                            throw new Error('Completed payment has a missing or invalid amount; refusing to report partial revenue.');
+                        }
+                        if (p.method !== 'Online' && p.method !== 'Offline') {
+                            throw new Error('Completed payment has a missing or invalid payment method; refusing to report partial revenue.');
+                        }
+                        if (p.currency !== 'INR') {
+                            throw new Error('Completed payment has a missing or invalid currency; refusing to report partial revenue.');
+                        }
                         completedCount++;
-                        totalRevenue += (p.amount || 0);
+                        totalRevenue += p.amount!;
 
                         if (p.method === 'Online' || (p.method || '').toLowerCase() === 'online') {
                             onlineCount++;
@@ -1836,7 +1913,7 @@ class PaymentsSupabaseService {
      * Get payment trend for the last 7 days (Daily Revenue)
      */
     async getPaymentTrend(): Promise<{ date: string; amount: number }[]> {
-        if (!this.isReady()) return [];
+        if (!this.isReady()) throw new Error('Payment trend unavailable: Supabase is not initialized.');
 
         try {
             const last7Days = Array.from({ length: 7 }, (_, i) => {
@@ -1851,14 +1928,14 @@ class PaymentsSupabaseService {
 
             const { data, error } = await this.supabase
                 .from('payments')
-                .select('amount, transaction_date')
+                .select('amount, transaction_date, method, currency')
                 .in('status', ['Completed', 'completed'])
                 .gte('transaction_date', startDate)
                 .order('transaction_date', { ascending: true });
 
             if (error) {
                 console.error('[PaymentsSupabaseService] Trend error:', error);
-                return [];
+                throw new Error(`Payment trend query failed: ${error.message}`);
             }
 
             const payments = data || [];
@@ -1874,7 +1951,11 @@ class PaymentsSupabaseService {
                                pDate.getMonth() === day.getMonth() &&
                                pDate.getDate() === day.getDate();
                     })
-                    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+                    .reduce((sum, p) => {
+                        if (rupeesToPaise(p.amount) === null) throw new Error('Completed payment has an invalid amount in daily trend data.');
+                        if ((p.method !== 'Online' && p.method !== 'Offline') || p.currency !== 'INR') throw new Error('Completed payment has incomplete daily trend data.');
+                        return sum + p.amount;
+                    }, 0);
 
                 return {
                     date: dateStr,
@@ -1883,7 +1964,7 @@ class PaymentsSupabaseService {
             });
         } catch (err) {
             console.error('[PaymentsSupabaseService] Trend exception:', err);
-            return [];
+            throw err;
         }
     }
 
@@ -1891,7 +1972,7 @@ class PaymentsSupabaseService {
      * Get payment trend for the last 6 months (Monthly Revenue)
      */
     async getPaymentTrendMonthly(): Promise<{ date: string; amount: number }[]> {
-        if (!this.isReady()) return [];
+        if (!this.isReady()) throw new Error('Monthly payment trend unavailable: Supabase is not initialized.');
 
         try {
             // Generate last 6 months - Set date to 1st first to avoid overflow when setting month
@@ -1907,14 +1988,14 @@ class PaymentsSupabaseService {
 
             const { data, error } = await this.supabase
                 .from('payments')
-                .select('amount, transaction_date')
+                .select('amount, transaction_date, method, currency')
                 .in('status', ['Completed', 'completed'])
                 .gte('transaction_date', startDate)
                 .order('transaction_date', { ascending: true });
 
             if (error) {
                 console.error('[PaymentsSupabaseService] Monthly trend error:', error);
-                return [];
+                throw new Error(`Monthly payment trend query failed: ${error.message}`);
             }
 
             const payments = data || [];
@@ -1929,7 +2010,11 @@ class PaymentsSupabaseService {
                         return pDate.getFullYear() === month.getFullYear() &&
                                pDate.getMonth() === month.getMonth();
                     })
-                    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+                    .reduce((sum, p) => {
+                        if (rupeesToPaise(p.amount) === null) throw new Error('Completed payment has an invalid amount in monthly trend data.');
+                        if ((p.method !== 'Online' && p.method !== 'Offline') || p.currency !== 'INR') throw new Error('Completed payment has incomplete monthly trend data.');
+                        return sum + p.amount;
+                    }, 0);
 
                 return {
                     date: dateStr,
@@ -1938,7 +2023,7 @@ class PaymentsSupabaseService {
             });
         } catch (err) {
             console.error('[PaymentsSupabaseService] Monthly trend exception:', err);
-            return [];
+            throw err;
         }
     }
 
@@ -1946,7 +2031,7 @@ class PaymentsSupabaseService {
      * Get student's total payment amount
      */
     async getStudentTotalPayments(studentUid: string): Promise<number> {
-        if (!this.isReady()) return 0;
+        if (!this.isReady()) throw new Error('Student payment total unavailable: Supabase is not initialized.');
 
         try {
             const { data, error } = await this.supabase
@@ -1955,10 +2040,13 @@ class PaymentsSupabaseService {
                 .eq('student_uid', studentUid)
                 .eq('status', 'Completed');
 
-            if (error) return 0;
-            return (data || []).reduce((sum, p) => sum + (p.amount || 0), 0);
-        } catch {
-            return 0;
+            if (error) throw new Error(`Student payment total query failed: ${error.message}`);
+            return (data || []).reduce((sum, p) => {
+                if (rupeesToPaise(p.amount) === null) throw new Error('Completed student payment has a missing or invalid amount.');
+                return sum + p.amount!;
+            }, 0);
+        } catch (error) {
+            throw error;
         }
     }
 

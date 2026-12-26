@@ -5,7 +5,11 @@ const EventEmitter = require('events');
 vi.mock('ws', () => {
   class MockWebSocket extends EventEmitter {
     readyState = 1;
-    send = vi.fn();
+    send = vi.fn((frame: string) => {
+      if (JSON.parse(frame).type === 'auth') {
+        queueMicrotask(() => this.emit('message', JSON.stringify({ type: 'auth_ok', data: { role: 'server' } })));
+      }
+    });
     close = vi.fn();
     removeAllListeners = vi.fn();
     constructor(url: string) {

@@ -83,12 +83,16 @@ export default function StudentDashboard() {
       });
     }
     if (cached?.isFresh) {
+      setLoading(false);
       return;
     }
 
     const fetchDashboardData = async () => {
       try {
-        const response = await authApiFetch(currentUser, '/api/student/dashboard-data');
+        const response = await authApiFetch(currentUser, '/api/student/dashboard-data', {
+          timeoutMs: 10000,
+          retries: 1,
+        });
         
         if (response.ok) {
           const result = await response.json();
@@ -188,8 +192,11 @@ export default function StudentDashboard() {
       }
     };
 
-    // Run active trip check immediately
-    checkActiveTrip();
+    // Skip redundant immediate trip-status fetch when /api/student/dashboard-data
+    // already provided a fresh tripActive value. Only check immediately if cache was used.
+    if (isCacheFresh) {
+      checkActiveTrip();
+    }
 
     // Passive 30s background safety check — runs ONLY when WS is disconnected
     const interval = setInterval(() => {
@@ -279,9 +286,43 @@ export default function StudentDashboard() {
   const studentFirstName = rawStudentName.trim().split(/\s+/)[0];
   const studentShift = studentData?.shift || 'Not Set';
 
+  // Helper to safely parse Firestore/ISO/Date values
+  const parseDateValue = (val: any): Date | null => {
+    if (!val) return null;
+    if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+    if (typeof val === 'object' && typeof val.seconds === 'number') {
+      const d = new Date(val.seconds * 1000);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
+  };
+
   // Get session years properly
   const sessionStartYear = studentData?.sessionStartYear || studentData?.sessionHistory?.[0]?.start;
   const sessionEndYear = studentData?.sessionEndYear || studentData?.sessionHistory?.[0]?.end;
+
+  // Always anchor the circular ring to the canonical academic session start (July 1)
+  // so that the arc accurately shrinks day-by-day (e.g., 188/365 ≈ 51.5% -> 187/365 ≈ 51.2%).
+  const sessionStartDate = sessionStartYear
+    ? new Date(sessionStartYear, 6, 1)
+    : validUntil
+    ? new Date(validUntil.getTime() - 365 * 24 * 60 * 60 * 1000)
+    : null;
+
+  const totalSessionDays = sessionStartDate && validUntil
+    ? Math.max(1, Math.ceil((validUntil.getTime() - sessionStartDate.getTime()) / (1000 * 60 * 60 * 24)))
+    : 365;
+  const remainingDaysClamped = daysUntilExpiry !== null ? Math.max(0, Math.min(totalSessionDays, daysUntilExpiry)) : null;
+  const remainingRatio = remainingDaysClamped !== null ? remainingDaysClamped / totalSessionDays : 1;
+  const ringRadius = 50;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringDashOffset = ringCircumference * (1 - remainingRatio);
+  const ringGradientId = isExpired || (daysUntilExpiry !== null && daysUntilExpiry <= 7)
+    ? 'sessionRingRed'
+    : daysUntilExpiry !== null && daysUntilExpiry <= 30
+    ? 'sessionRingAmber'
+    : 'sessionRingGreen';
 
   return (
     <>
@@ -301,7 +342,7 @@ export default function StudentDashboard() {
           <div className="w-full min-w-0 relative overflow-hidden rounded-2xl md:rounded-3xl bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-purple-600 dark:via-blue-600 dark:to-cyan-600 p-[1px] md:p-[2px] shadow-xl md:shadow-2xl">
             <div className="relative bg-white dark:bg-gray-900 rounded-2xl md:rounded-3xl p-3.5 sm:p-6 md:p-8 min-w-0 border border-rose-100/60 dark:border-transparent overflow-hidden">
               {/* Subtle Campus Theme Background */}
-              <div className="absolute right-0 top-0 w-72 sm:w-96 md:w-[480px] h-full pointer-events-none opacity-30 dark:opacity-20 overflow-hidden [mask-image:linear-gradient(to_left,rgba(0,0,0,1)_0%,rgba(0,0,0,0.6)_45%,transparent_100%)]">
+              <div className="absolute right-0 top-0 w-72 sm:w-96 md:w-[480px] h-full pointer-events-none opacity-45 dark:opacity-30 overflow-hidden [mask-image:linear-gradient(to_left,rgba(0,0,0,1)_0%,rgba(0,0,0,0.6)_45%,transparent_100%)]">
                 <Image
                   src="/bg/theme-bg.png"
                   alt="Campus Theme"
@@ -359,12 +400,6 @@ export default function StudentDashboard() {
                       <Badge variant="outline" className="px-2.5 py-1 md:px-4 md:py-1.5 text-xs md:text-sm bg-rose-50 dark:bg-gray-800 border-rose-200/60 dark:border-gray-700 text-slate-700 dark:text-slate-200 shadow-sm">
                         <BookOpen className="h-3 w-3 mr-1 md:mr-1.5 text-rose-500 dark:text-gray-300" />
                         {studentData.semester}
-                      </Badge>
-                    )}
-                    {studentData?.shift && (
-                      <Badge variant="outline" className="px-2.5 py-1 md:px-4 md:py-1.5 text-xs md:text-sm bg-rose-50 dark:bg-gray-800 border-rose-200/60 dark:border-gray-700 text-slate-700 dark:text-slate-200 shadow-sm">
-                        <Clock className="h-3 w-3 mr-1 md:mr-1.5 text-amber-500 dark:text-gray-300" />
-                        {studentData.shift.toString().replace(/\s*Shift\s*$/i, '')} Shift
                       </Badge>
                     )}
                   </div>
@@ -537,7 +572,7 @@ export default function StudentDashboard() {
                     </div>
                   </div>
 
-                  <div className={`px-2 md:px-3 py-1 rounded-full text-[10px] md:text-xs font-semibold shadow-md text-center transition-all duration-500 truncate ${tripActive
+                  <div className={`px-2 md:px-3 py-1 rounded-full text-[10px] md:text-xs font-semibold shadow-md text-center transition-all duration-500 truncate capitalize ${tripActive
                     ? 'bg-green-500 text-white shadow-green-500/30' // Active Badge
                     : 'bg-gradient-to-r from-gray-100 to-gray-200 text-gray-700 dark:from-gray-800 dark:to-gray-700 dark:text-gray-400 border border-gray-200 dark:border-gray-700 md:group-hover:scale-110 md:group-hover:from-orange-100 md:group-hover:to-amber-100 md:group-hover:text-orange-700'
                     }`}>
@@ -562,7 +597,7 @@ export default function StudentDashboard() {
                         {studentShift !== 'Not Set' ? studentShift.toString().replace(/\s*Shift\s*$/i, '') : studentShift}
                       </p>
                       <p className="text-[10px] md:text-xs text-gray-600 dark:text-gray-400 md:group-hover:text-purple-600 dark:md:group-hover:text-purple-400 truncate transition-colors duration-500">
-                        {studentShift.toString().toLowerCase().includes('morning') ? '9:00 AM - 4:00 PM' : studentShift.toString().toLowerCase().includes('evening') ? '1:00 PM - 7:00 PM' : 'Not scheduled'}
+                        {studentShift.toString().toLowerCase().includes('morning') ? '9:00 AM - 4:00 PM' : studentShift.toString().toLowerCase().includes('evening') ? '12:00 PM - 7:00 PM' : 'Not scheduled'}
                       </p>
                     </div>
                     <div className="relative ml-1.5 sm:ml-2 flex-shrink-0">
@@ -582,60 +617,7 @@ export default function StudentDashboard() {
               </Card>
             </div>
 
-            {/* Bus Operator Card - Vibrant with Desktop Hover */}
-            <div className="group cursor-pointer h-full min-w-0 w-full">
-              <Card className="relative overflow-hidden border-2 border-cyan-200/90 dark:border-white/10 shadow-md shadow-cyan-950/5 hover:shadow-xl hover:border-cyan-300/80 md:hover:shadow-cyan-500/30 bg-gradient-to-br from-cyan-50/80 via-white to-teal-50/70 dark:from-cyan-900/40 dark:via-blue-950/40 dark:to-teal-950/30 transition-transform duration-200 hover:scale-[1.02] h-full w-full min-w-0">
-                <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/5 via-blue-500/5 to-teal-500/5 md:group-hover:from-cyan-500/15 md:group-hover:via-blue-500/15 md:group-hover:to-teal-500/15 transition-all duration-500 rounded-lg pointer-events-none" />
-
-                <CardContent className="p-3 md:p-4 lg:p-6 relative z-10 h-full flex flex-col justify-between min-w-0">
-                  <div className="flex items-start justify-between mb-2 md:mb-3 min-w-0">
-                    <div className="space-y-0.5 md:space-y-1 flex-1 min-w-0">
-                      <p className="text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide truncate">
-                        Bus Operator
-                      </p>
-                      <p className="text-lg md:text-2xl lg:text-3xl font-black bg-gradient-to-r from-gray-900 to-gray-700 dark:from-white dark:to-gray-300 md:group-hover:from-cyan-600 md:group-hover:to-teal-600 bg-clip-text text-transparent leading-tight transition-all duration-500 truncate">
-                        {driverData ? (driverData.fullName || driverData.name || 'Not Set') : 'Not Assigned'}
-                      </p>
-                      <p className="text-[10px] md:text-xs text-gray-600 dark:text-gray-400 md:group-hover:text-cyan-600 dark:md:group-hover:text-cyan-400 truncate transition-colors duration-500">
-                        {driverData ? (() => {
-                          if (!driverData.joiningDate) return 'Service duration unknown';
-                          try {
-                            const joiningDate = new Date(driverData.joiningDate);
-                            const now = new Date();
-                            const diffTime = now.getTime() - joiningDate.getTime();
-                            const diffYears = diffTime / (1000 * 60 * 60 * 24 * 365.25);
-
-                            if (diffYears < 1) {
-                              const diffMonths = Math.floor(diffYears * 12);
-                              return diffMonths === 0 ? 'Joined recently' : `Served ${diffMonths} month${diffMonths !== 1 ? 's' : ''}`;
-                            }
-
-                            const years = Math.floor(diffYears);
-                            return `Served ${years} year${years !== 1 ? 's' : ''}`;
-                          } catch (e) {
-                            return 'Service duration unknown';
-                          }
-                        })() : 'No driver assigned'}
-                      </p>
-                    </div>
-                    <div className="relative ml-1.5 sm:ml-2 flex-shrink-0">
-                      <div className="relative p-2 md:p-2.5 lg:p-3 rounded-xl shadow-lg md:group-hover:shadow-xl md:group-hover:scale-110 transition-all duration-500 bg-gradient-to-br from-cyan-500 to-teal-600">
-                        <User className="h-4 w-4 sm:h-5 sm:w-5 md:h-6 md:w-6 lg:h-7 lg:w-7 text-white" />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className={`px-2 md:px-3 py-1 rounded-full text-[10px] md:text-xs font-semibold shadow-md text-center md:group-hover:scale-110 transition-all duration-500 truncate ${driverData
-                    ? 'bg-gradient-to-r from-cyan-100 to-teal-100 text-cyan-700 dark:from-cyan-900/40 dark:to-teal-900/40 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800'
-                    : 'bg-gradient-to-r from-gray-100 to-gray-200 text-gray-700 dark:from-gray-800 dark:to-gray-700 dark:text-gray-400 border border-gray-200 dark:border-gray-700'
-                    }`}>
-                    {driverData ? (driverData.driverStatus === 'on_duty_live' ? '🟢 Live On-Duty' : driverData.driverStatus === 'off_duty_primary' ? 'Primary Driver' : driverData.driverStatus === 'relief_pool' ? 'Relief Pool' : 'Assigned') : 'Not Set'}
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Route Stops Card - Vibrant with Desktop Hover */}
+            {/* Pickup Stop Card */}
             <div className="group cursor-pointer h-full min-w-0 w-full">
               <Card className="relative overflow-hidden border-2 border-rose-200/90 dark:border-white/10 shadow-md shadow-rose-950/5 hover:shadow-xl hover:border-rose-300/80 md:hover:shadow-pink-500/30 bg-gradient-to-br from-rose-50/80 via-white to-red-50/70 dark:from-pink-900/40 dark:via-rose-950/40 dark:to-red-950/30 transition-transform duration-200 hover:scale-[1.02] h-full w-full min-w-0">
                 <div className="absolute inset-0 bg-gradient-to-br from-pink-500/5 via-rose-500/5 to-red-500/5 md:group-hover:from-pink-500/15 md:group-hover:via-rose-500/15 md:group-hover:to-red-500/15 transition-all duration-500 rounded-lg pointer-events-none" />
@@ -644,13 +626,13 @@ export default function StudentDashboard() {
                   <div className="flex items-start justify-between mb-2 md:mb-3 min-w-0">
                     <div className="space-y-0.5 md:space-y-1 flex-1 min-w-0">
                       <p className="text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide truncate">
-                        Route Stops
+                        Pickup Stop
                       </p>
-                      <p className="text-lg md:text-2xl lg:text-3xl font-black bg-gradient-to-r from-gray-900 to-gray-700 dark:from-white dark:to-gray-300 md:group-hover:from-pink-600 md:group-hover:to-rose-600 bg-clip-text text-transparent leading-tight transition-all duration-500 truncate">
-                        {routeData?.stops ? routeData.stops.length : 0}
+                      <p className="text-base md:text-lg lg:text-xl font-black bg-gradient-to-r from-gray-900 to-gray-700 dark:from-white dark:to-gray-300 md:group-hover:from-pink-600 md:group-hover:to-rose-600 bg-clip-text text-transparent leading-snug transition-all duration-500 line-clamp-2">
+                        {studentData?.stop || studentData?.stop_name || studentData?.stopName || 'Not Set'}
                       </p>
                       <p className="text-[10px] md:text-xs text-gray-600 dark:text-gray-400 md:group-hover:text-pink-600 dark:md:group-hover:text-pink-400 transition-colors duration-500 truncate">
-                        Total stops on route
+                        To ADTU Campus
                       </p>
                     </div>
                     <div className="relative ml-1.5 sm:ml-2 flex-shrink-0">
@@ -660,11 +642,43 @@ export default function StudentDashboard() {
                     </div>
                   </div>
 
-                  <div className={`px-2 md:px-3 py-1 rounded-full text-[10px] md:text-xs font-semibold shadow-md text-center md:group-hover:scale-110 transition-all duration-500 truncate ${routeData?.stops && routeData.stops.length > 0
+                  <div className={`px-2 md:px-3 py-1 rounded-full text-[10px] md:text-xs font-semibold shadow-md text-center md:group-hover:scale-110 transition-all duration-500 truncate ${(studentData?.stop || studentData?.stop_name || studentData?.stopName)
                     ? 'bg-gradient-to-r from-pink-100 to-rose-100 text-pink-700 dark:from-pink-900/40 dark:to-rose-900/40 dark:text-pink-400 border border-pink-200 dark:border-pink-800'
                     : 'bg-gradient-to-r from-gray-100 to-gray-200 text-gray-700 dark:from-gray-800 dark:to-gray-700 dark:text-gray-400 border border-gray-200 dark:border-gray-700'
                   }`}>
-                    {routeData?.stops && routeData.stops.length > 0 ? 'Available' : 'No Route'}
+                    {(studentData?.stop || studentData?.stop_name || studentData?.stopName) ? 'Assigned' : 'Not Set'}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Session Card */}
+            <div className="group cursor-pointer h-full min-w-0 w-full">
+              <Card className="relative overflow-hidden border-2 border-cyan-200/90 dark:border-white/10 shadow-md shadow-cyan-950/5 hover:shadow-xl hover:border-cyan-300/80 md:hover:shadow-cyan-500/30 bg-gradient-to-br from-cyan-50/80 via-white to-teal-50/70 dark:from-cyan-900/40 dark:via-blue-950/40 dark:to-teal-950/30 transition-transform duration-200 hover:scale-[1.02] h-full w-full min-w-0">
+                <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/5 via-blue-500/5 to-teal-500/5 md:group-hover:from-cyan-500/15 md:group-hover:via-blue-500/15 md:group-hover:to-teal-500/15 transition-all duration-500 rounded-lg pointer-events-none" />
+
+                <CardContent className="p-3 md:p-4 lg:p-6 relative z-10 h-full flex flex-col justify-between min-w-0">
+                  <div className="flex items-start justify-between mb-2 md:mb-3 min-w-0">
+                    <div className="space-y-0.5 md:space-y-1 flex-1 min-w-0">
+                      <p className="text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide truncate">
+                        Session
+                      </p>
+                      <p className="text-base md:text-xl lg:text-2xl font-black bg-gradient-to-r from-gray-900 to-gray-700 dark:from-white dark:to-gray-300 md:group-hover:from-cyan-600 md:group-hover:to-teal-600 bg-clip-text text-transparent leading-tight transition-all duration-500 truncate">
+                        {sessionStartYear && sessionEndYear ? `${sessionStartYear}–${sessionEndYear}` : 'Active'}
+                      </p>
+                      <p className="text-[10px] md:text-xs text-gray-600 dark:text-gray-400 md:group-hover:text-cyan-600 dark:md:group-hover:text-cyan-400 truncate transition-colors duration-500">
+                        {validUntil ? `Until ${validUntil.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Academic tenure'}
+                      </p>
+                    </div>
+                    <div className="relative ml-1.5 sm:ml-2 flex-shrink-0">
+                      <div className="relative p-2 md:p-2.5 lg:p-3 rounded-xl shadow-lg md:group-hover:shadow-xl md:group-hover:scale-110 transition-all duration-500 bg-gradient-to-br from-cyan-500 to-teal-600">
+                        <Calendar className="h-4 w-4 sm:h-5 sm:w-5 md:h-6 md:w-6 lg:h-7 lg:w-7 text-white" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="px-2 md:px-3 py-1 rounded-full text-[10px] md:text-xs font-semibold shadow-md text-center md:group-hover:scale-110 transition-all duration-500 truncate bg-gradient-to-r from-cyan-100 to-teal-100 text-cyan-700 dark:from-cyan-900/40 dark:to-teal-900/40 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800">
+                    {isExpired ? 'Expired' : 'Active'}
                   </div>
                 </CardContent>
               </Card>
@@ -700,23 +714,12 @@ export default function StudentDashboard() {
               ) : (busData || routeData) ? (
                 <div className="space-y-4 w-full min-w-0">
 
-                  {/* Clean Details Grid */}
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4 mb-3 w-full min-w-0">
+                  {/* Clean 2x2 Details Grid (centered) */}
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-4 mb-3 w-full min-w-0">
 
-                    {/* 1. ROUTE */}
-                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                        <Navigation className="h-3 w-3 text-blue-500 dark:text-blue-400 shrink-0" />
-                        Route
-                      </p>
-                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {routeData?.routeName || (busData ? `Route-${busData.id?.replace('bus_', '') || busData.busId?.replace('bus_', '') || '1'}` : 'Assigned Route')}
-                      </p>
-                    </div>
-
-                    {/* 2. BUS IDENTIFIER */}
-                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    {/* 1. BUS VEHICLE (top-left) */}
+                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0 text-center">
+                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
                         <Bus className="h-3 w-3 text-cyan-500 dark:text-cyan-400 shrink-0" />
                         Bus Vehicle
                       </p>
@@ -725,25 +728,36 @@ export default function StudentDashboard() {
                       </p>
                     </div>
 
-                    {/* 3. CAPACITY */}
-                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                        <Users className="h-3 w-3 text-teal-500 dark:text-teal-400 shrink-0" />
-                        Capacity
+                    {/* 2. ROUTE (top-right) */}
+                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0 text-center">
+                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
+                        <Navigation className="h-3 w-3 text-blue-500 dark:text-blue-400 shrink-0" />
+                        Route
                       </p>
                       <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {busData?.totalCapacity ? `${busData.currentMembers || 0}/${busData.totalCapacity} Seats` : `${busData?.capacity || 40} Seats`}
+                        {routeData?.routeName || (busData ? `Route-${busData.id?.replace('bus_', '') || busData.busId?.replace('bus_', '') || '1'}` : 'Assigned Route')}
                       </p>
                     </div>
 
-                    {/* 4. SHIFT & STATUS */}
-                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    {/* 3. PILOT ASSIGNED (bottom-left) */}
+                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0 text-center">
+                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
+                        <User className="h-3 w-3 text-amber-500 dark:text-amber-400 shrink-0" />
+                        Pilot Assigned
+                      </p>
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {driverData ? (driverData.fullName || driverData.name || 'Not Assigned') : 'Not Assigned'}
+                      </p>
+                    </div>
+
+                    {/* 4. OPERATIONAL STATUS (bottom-right) */}
+                    <div className="p-2.5 sm:p-3 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0 text-center">
+                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5">
                         <Activity className="h-3 w-3 text-emerald-500 dark:text-emerald-400 shrink-0" />
-                        Shift
+                        Operational Status
                       </p>
                       <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate capitalize">
-                        {studentShift}
+                        {tripActive ? 'Active' : (busData?.status || 'Idle')}
                       </p>
                     </div>
                   </div>
@@ -760,81 +774,44 @@ export default function StudentDashboard() {
                     </div>
                   </div>
 
-                  {/* All Stops - Structured Responsive Grid */}
-                  {routeData?.stops && routeData.stops.length > 0 ? (
-                    <div className="w-full min-w-0 max-w-full space-y-2.5">
-                      <div className="flex items-center gap-1.5 sm:gap-2">
-                        <MapPin className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-blue-500 dark:text-blue-400 shrink-0" />
-                        <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">All Route Stops</p>
-                        <Badge variant="secondary" className="text-[10px] sm:text-xs bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 px-1.5 py-0.5">
-                          {routeData.stops.length} stops
-                        </Badge>
-                      </div>
-
-                      {/* Structured Stops Grid */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 w-full min-w-0">
-                        {routeData.stops.map((stop: any, idx: number) => {
-                          const stopName = typeof stop === 'string' ? stop : (stop.name || stop.stop_name || `Stop ${idx + 1}`);
-                          const isFirst = idx === 0;
-                          const isLast = idx === routeData.stops.length - 1;
-                          const studentStop = studentData?.stop || studentData?.stop_name || studentData?.stopName;
-                          const isStudentStop = studentStop && (
-                            stopName.toLowerCase().includes(studentStop.toLowerCase()) ||
-                            studentStop.toLowerCase().includes(stopName.toLowerCase())
-                          );
-
-                          return (
-                            <div
-                              key={idx}
-                              className={`flex items-center gap-2 p-2 sm:p-2.5 rounded-xl border transition-all duration-200 min-w-0 ${
-                                isStudentStop
-                                  ? 'bg-rose-500/10 border-rose-400 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold shadow-xs'
-                                  : isFirst || isLast
-                                  ? 'bg-blue-50/80 dark:bg-blue-900/20 border-blue-200/90 dark:border-blue-800/40 text-blue-900 dark:text-blue-200'
-                                  : 'bg-rose-50/50 dark:bg-white/[0.03] border-rose-200/70 dark:border-white/10 text-slate-800 dark:text-slate-200 hover:bg-rose-100/60 dark:hover:bg-white/[0.06]'
-                              }`}
-                            >
-                              <div className={`flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-bold shrink-0 ${
-                                isStudentStop
-                                  ? 'bg-rose-600 text-white'
-                                  : isFirst || isLast
-                                  ? 'bg-blue-600 text-white'
-                                  : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                              }`}>
-                                {idx + 1}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-semibold truncate leading-tight">
-                                  {stopName}
-                                </p>
-                                {isStudentStop ? (
-                                  <span className="text-[9px] font-bold text-rose-600 dark:text-rose-400 block">
-                                    Your Stop
-                                  </span>
-                                ) : isFirst ? (
-                                  <span className="text-[9px] font-medium text-blue-600 dark:text-blue-400 block">
-                                    Origin
-                                  </span>
-                                ) : isLast ? (
-                                  <span className="text-[9px] font-medium text-blue-600 dark:text-blue-400 block">
-                                    Campus
-                                  </span>
-                                ) : null}
-                              </div>
+                  {/* Clean 3-Column Route Strip: Stop | Dashed Line + Bus | ADTU Campus */}
+                  {(() => {
+                    const studentStop = studentData?.stop || studentData?.stop_name || studentData?.stopName || 'Assigned Stop';
+                    return (
+                      <div className="w-full min-w-0 max-w-full">
+                        <div className="flex items-start justify-between gap-2 sm:gap-4 p-3.5 sm:p-5 rounded-xl bg-rose-50/50 dark:bg-white/[0.03] border border-rose-200/60 dark:border-white/10">
+                          {/* Left: Stop Icon top, Name below */}
+                          <div className="flex flex-col items-start gap-1.5 min-w-0 shrink-0 max-w-[38%]">
+                            <div className="p-2 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 shrink-0">
+                              <MapPin className="h-4 w-4" />
                             </div>
-                          );
-                        })}
+                            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug break-words">
+                              {studentStop}
+                            </p>
+                          </div>
+
+                          {/* Middle: Dashed line + Bus Icon (aligned with icons) */}
+                          <div className="flex-1 flex items-center gap-1.5 sm:gap-2 mt-1 min-w-[48px]">
+                            <div className="flex-1 border-t-2 border-dashed border-rose-300 dark:border-white/20" />
+                            <div className="p-1.5 sm:p-2 rounded-full bg-white dark:bg-gray-800 border border-rose-200/80 dark:border-white/15 text-rose-500 dark:text-blue-400 shadow-xs shrink-0">
+                              <Bus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                            </div>
+                            <div className="flex-1 border-t-2 border-dashed border-rose-300 dark:border-white/20" />
+                          </div>
+
+                          {/* Right: Campus Icon top, ADTU Campus below */}
+                          <div className="flex flex-col items-end gap-1.5 min-w-0 shrink-0 max-w-[38%] text-right">
+                            <div className="p-2 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                              <GraduationCap className="h-4 w-4" />
+                            </div>
+                            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                              ADTU Campus
+                            </p>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-8">
-                      <div className="inline-flex p-4 bg-rose-50 dark:bg-white/5 border border-rose-100 dark:border-white/10 rounded-full mb-3">
-                        <MapPin className="h-6 w-6 text-slate-400" />
-                      </div>
-                      <p className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">No Route Stops Available</p>
-                      <p className="text-xs text-slate-500">Route information will be updated soon</p>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="text-center py-8">
@@ -848,130 +825,103 @@ export default function StudentDashboard() {
             </div>
           </div>
 
-          {/* Session Validity Card - Distinct Card with Elevation & Meaningful Progress */}
-          <div className="w-full min-w-0 rounded-2xl md:rounded-3xl border border-rose-200/90 dark:border-white/10 bg-white dark:bg-gray-900 shadow-xl shadow-rose-950/5 dark:shadow-xl overflow-hidden p-5 sm:p-7 space-y-5" style={{ contentVisibility: 'auto', containIntrinsicSize: '0 320px' }}>
-            <div className="flex items-center justify-between gap-3 pb-1">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-500 dark:text-blue-400">
-                  <Timer className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">Session Status</h2>
-                  <p className="text-[11px] text-gray-500 dark:text-slate-400 font-medium">Bus pass validity & duration</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <div className={`w-2 h-2 rounded-full ${isExpired ? 'bg-red-400' : 'bg-emerald-400'} animate-pulse`} />
-                <span className={`text-xs font-semibold ${isExpired ? 'text-red-400' : 'text-emerald-500 dark:text-emerald-400'}`}>
-                  {isExpired ? 'Expired' : 'Active'}
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-4 w-full min-w-0 max-w-full overflow-hidden">
-              {/* Graphical Tenure & Validity Timeline (Integrated directly, no nested card) */}
-              <div className="w-full pt-1 pb-1 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-300">
-                    <Calendar className="h-3.5 w-3.5 text-blue-500 shrink-0" />
-                    Academic Transportation Timeline
-                  </span>
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    {sessionStartYear && sessionEndYear ? `${sessionStartYear}–${sessionEndYear}` : 'Current Academic Tenure'}
-                  </span>
-                </div>
-
-                {/* Graphical Timeline Bar with Nodes */}
-                <div className="relative pt-1">
-                  <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-white/10 overflow-hidden relative shadow-inner">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-blue-500 via-indigo-500 to-emerald-500 transition-all duration-700"
-                      style={{
-                        width: `${Math.min(100, Math.max(8, daysUntilExpiry !== null ? Math.round(((365 - Math.max(0, daysUntilExpiry)) / 365) * 100) : 50))}%`
-                      }}
-                    />
-                  </div>
-
-                  {/* Graphical Milestone Labels */}
-                  <div className="flex justify-between items-center text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-1.5 px-0.5">
-                    <span>{sessionStartYear ? `Jul ${sessionStartYear}` : 'Start'}</span>
-                    <span className="text-[9px] text-slate-400/80">Term Progress</span>
-                    <span>{sessionEndYear ? `Jun ${sessionEndYear}` : 'End'}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Clean Stats Row */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4 w-full min-w-0">
-                {/* 1. Session Start */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                    <Calendar className="h-3 w-3 text-blue-500 dark:text-blue-400 shrink-0" />
-                    Session Start
-                  </span>
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {sessionStartYear ? `July 1, ${sessionStartYear}` : 'Not Set'}
-                  </p>
-                </div>
-
-                {/* 2. Duration */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                    <Clock className="h-3 w-3 text-cyan-500 dark:text-cyan-400 shrink-0" />
-                    Duration
-                  </span>
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {sessionStartYear && sessionEndYear ? `${sessionEndYear - sessionStartYear} Year${sessionEndYear - sessionStartYear > 1 ? 's' : ''}` : 'Not Set'}
-                  </p>
-                </div>
-
-                {/* 3. Valid Until */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                    <ShieldCheck className="h-3 w-3 text-indigo-500 dark:text-indigo-400 shrink-0" />
-                    Valid Until
-                  </span>
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {validUntil ? validUntil.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Not Set'}
-                  </p>
-                </div>
-
-                {/* 4. Days Remaining */}
-                <div className="p-3 sm:p-3.5 rounded-xl bg-rose-50/60 dark:bg-white/[0.04] border border-rose-200/70 dark:border-white/10 space-y-1 min-w-0">
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                    <Activity className="h-3 w-3 text-emerald-500 dark:text-emerald-400 shrink-0" />
-                    Remaining
-                  </span>
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {daysUntilExpiry !== null ? (daysUntilExpiry > 0 ? `${daysUntilExpiry} Days Left` : '0 Days (Expired)') : 'Active'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Renewal Action if expiring */}
-              {daysUntilExpiry !== null && daysUntilExpiry <= 30 && (
-                <div className={`p-3.5 rounded-xl flex items-center justify-between gap-3 ${
-                  daysUntilExpiry <= 7
-                    ? 'bg-red-500/10 border border-red-500/20'
-                    : 'bg-amber-500/10 border border-amber-500/20'
-                }`}>
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <AlertCircle className={`h-4 w-4 shrink-0 ${daysUntilExpiry <= 7 ? 'text-red-400' : 'text-amber-400'}`} />
-                    <p className="text-xs text-slate-800 dark:text-slate-200 truncate font-medium">
-                      {daysUntilExpiry <= 0
-                        ? 'Bus pass has expired. Please renew service.'
-                        : `Bus pass expires in ${daysUntilExpiry} days.`}
+          {/* Desktop / Wider Screen Operational Shortcuts */}
+          <div className="hidden lg:grid grid-cols-4 gap-6 lg:gap-8 w-full min-w-0">
+            <Card className="relative overflow-hidden border-2 border-blue-200/80 dark:border-white/10 shadow-md hover:shadow-xl hover:border-blue-300 dark:hover:border-blue-500/40 bg-gradient-to-br from-blue-50/90 via-white to-sky-50/70 dark:from-blue-950/40 dark:via-slate-900/60 dark:to-sky-950/30 transition-all duration-200 h-full">
+              <CardContent className="p-5 flex flex-col justify-between gap-4 h-full">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                      Track Bus
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      Live GPS location
                     </p>
                   </div>
-                  <Link href="/student/renew" className="shrink-0">
-                    <Button size="sm" className="h-9 px-3.5 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg">
-                      Renew Pass
-                    </Button>
-                  </Link>
+                  <div className="p-2.5 rounded-xl bg-gradient-to-br from-blue-500 to-sky-600 text-white shadow-lg shadow-blue-500/25 shrink-0">
+                    <MapPin className="h-5 w-5" />
+                  </div>
                 </div>
-              )}
-            </div>
+                <Link href="/student/track-bus" className="w-full">
+                  <Button className="w-full h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold justify-between px-3.5 cursor-pointer">
+                    <span>Visit Track Bus</span>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
+
+            <Card className="relative overflow-hidden border-2 border-emerald-200/80 dark:border-white/10 shadow-md hover:shadow-xl hover:border-emerald-300 dark:hover:border-emerald-500/40 bg-gradient-to-br from-emerald-50/90 via-white to-teal-50/70 dark:from-emerald-950/40 dark:via-slate-900/60 dark:to-teal-950/30 transition-all duration-200 h-full">
+              <CardContent className="p-5 flex flex-col justify-between gap-4 h-full">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                      View Pass
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      Digital QR bus pass
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-500/25 shrink-0">
+                    <QrCode className="h-5 w-5" />
+                  </div>
+                </div>
+                <Link href="/student/bus-pass" className="w-full">
+                  <Button className="w-full h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold justify-between px-3.5 cursor-pointer">
+                    <span>Visit View Pass</span>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
+
+            <Card className="relative overflow-hidden border-2 border-amber-200/80 dark:border-white/10 shadow-md hover:shadow-xl hover:border-amber-300 dark:hover:border-amber-500/40 bg-gradient-to-br from-amber-50/90 via-white to-orange-50/70 dark:from-amber-950/40 dark:via-slate-900/60 dark:to-orange-950/30 transition-all duration-200 h-full">
+              <CardContent className="p-5 flex flex-col justify-between gap-4 h-full">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                      Renewal Management
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      Renew & receipts
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-lg shadow-amber-500/25 shrink-0">
+                    <RefreshCcw className="h-5 w-5" />
+                  </div>
+                </div>
+                <Link href="/student/renew" className="w-full">
+                  <Button className="w-full h-9 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold justify-between px-3.5 cursor-pointer">
+                    <span>Visit Renewal Page</span>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
+
+            <Card className="relative overflow-hidden border-2 border-purple-200/80 dark:border-white/10 shadow-md hover:shadow-xl hover:border-purple-300 dark:hover:border-purple-500/40 bg-gradient-to-br from-purple-50/90 via-white to-fuchsia-50/70 dark:from-purple-950/40 dark:via-slate-900/60 dark:to-fuchsia-950/30 transition-all duration-200 h-full">
+              <CardContent className="p-5 flex flex-col justify-between gap-4 h-full">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                      Notifications
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      Alerts & updates
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white shadow-lg shadow-purple-500/25 shrink-0">
+                    <Bell className="h-5 w-5" />
+                  </div>
+                </div>
+                <Link href="/student/notifications" className="w-full">
+                  <Button className="w-full h-9 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold justify-between px-3.5 cursor-pointer">
+                    <span>Visit Notifications</span>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
           </div>
         </div>
       </div>

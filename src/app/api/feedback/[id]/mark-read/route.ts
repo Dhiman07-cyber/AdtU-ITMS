@@ -10,11 +10,10 @@ import { NextRequest,NextResponse } from 'next/server';
  */
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> | { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // Properly await params if it's a promise
-    const resolvedParams = params instanceof Promise ? await params : params;
+    const resolvedParams = await params;
     const feedbackId = resolvedParams.id;
 
     // Get token from Authorization header

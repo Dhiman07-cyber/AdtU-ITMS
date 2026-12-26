@@ -22,19 +22,27 @@ export async function GET(request: NextRequest) {
 
     const summary = await activateUpcomingSessionApplications({ trigger: 'cron' });
 
-    await createAuditEvent({
-      category: 'system',
-      action: 'cron_session_activation_completed',
-      summary: 'Session activation cron completed',
-      severity: 'medium',
-      actor_id: SYSTEM_ACTOR.id,
-      actor_name: SYSTEM_ACTOR.name,
-      actor_role: SYSTEM_ACTOR.role,
-      target_type: 'cron',
-      target_id: 'cron:session-activation',
-      target_name: '',
-      metadata: summary as unknown as Record<string, unknown>,
-    });
+    // Only persist an audit event when applications were activated, queued, or failed.
+    if (
+      summary.activated > 0 ||
+      summary.pendingSeatAllocation > 0 ||
+      summary.failed > 0 ||
+      summary.errors.length > 0
+    ) {
+      await createAuditEvent({
+        category: 'system',
+        action: 'cron_session_activation_completed',
+        summary: `Session activation processed ${summary.activated} activated, ${summary.pendingSeatAllocation} pending, ${summary.failed} failed`,
+        severity: summary.failed > 0 || summary.errors.length > 0 ? 'high' : 'medium',
+        actor_id: SYSTEM_ACTOR.id,
+        actor_name: SYSTEM_ACTOR.name,
+        actor_role: SYSTEM_ACTOR.role,
+        target_type: 'cron',
+        target_id: 'cron:session-activation',
+        target_name: 'Session Activation',
+        metadata: summary as unknown as Record<string, unknown>,
+      });
+    }
 
     return NextResponse.json({ success: true, summary });
   } catch (error: any) {

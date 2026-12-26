@@ -104,22 +104,25 @@ const APPLICATION_FIELD_MAP: Record<string, string> = {
   shift: 'shift',
   sessionStartYear: 'session_start_year',
   sessionEndYear: 'session_end_year',
+  academicPolicyRevisionId: 'academic_policy_revision_id',
+  academicPolicySnapshot: 'academic_policy_snapshot',
+  academicPolicyBoundAt: 'academic_policy_bound_at',
 };
 
 /** Known fields that map to typed PostgreSQL columns */
 const KNOWN_APPLICATION_FIELDS = new Set(Object.keys(APPLICATION_FIELD_MAP));
 
 /** Fields stored as JSONB (not in FIELD_MAP) */
-const JSONB_FIELDS = new Set(['formData', 'stateHistory', 'targetSession']);
+const JSONB_FIELDS = new Set(['formData', 'stateHistory', 'targetSession', 'academicPolicySnapshot']);
 
 /** Fields that are TIMESTAMP in PG but ISO string in domain */
 const TIMESTAMP_FIELDS = new Set([
   'verified_at', 'submitted_at', 'approved_at', 'created_at', 'updated_at',
   'eligible_approval', 'verified_upcoming_at', 'pending_seat_allocation_at',
-  'expired_at', 'eligible_reminder_sent_at',
+  'expired_at', 'eligible_reminder_sent_at', 'academic_policy_bound_at',
 ]);
 
-const APPLICATION_COLUMNS = 'application_id, applicant_uid, applicant_email, email, state, pending_verifier, verification_attempts, verified_at, verified_by, verified_by_id, submitted_at, submitted_by, approved_at, approved_by, approved_by_id, created_at, updated_at, created_by, application_version, needs_capacity_review, reassignment_reason, has_alternative_buses, payment_id, application_type, eligible_approval, linked_student_uid, verified_upcoming_at, verified_upcoming_by, verified_upcoming_by_id, pending_seat_allocation_at, assigned_driver_id, assigned_driver_name, expired_at, expiry_reason, eligible_reminder_sent_at, bus_id, route_id, stop_name, shift, session_start_year, session_end_year, form_data, state_history, target_session';
+const APPLICATION_COLUMNS = 'application_id, applicant_uid, applicant_email, email, state, pending_verifier, verification_attempts, verified_at, verified_by, verified_by_id, submitted_at, submitted_by, approved_at, approved_by, approved_by_id, created_at, updated_at, created_by, application_version, needs_capacity_review, reassignment_reason, has_alternative_buses, payment_id, application_type, eligible_approval, linked_student_uid, verified_upcoming_at, verified_upcoming_by, verified_upcoming_by_id, pending_seat_allocation_at, assigned_driver_id, assigned_driver_name, expired_at, expiry_reason, eligible_reminder_sent_at, bus_id, route_id, stop_name, shift, session_start_year, session_end_year, academic_policy_revision_id, academic_policy_snapshot, academic_policy_bound_at, form_data, state_history, target_session';
 
 // ─── Mappers ─────────────────────────────────────────────────────────────────
 
@@ -138,14 +141,6 @@ function pgApplicationToRow(data: Partial<Application>): Record<string, any> {
       const snakeKey = key.replace(/([A-Z])/g, '_$1').toLowerCase();
       row[snakeKey] = value;
     }
-  }
-
-  // FIX 26: Always populate session_start_year on applications rows
-  if (row.session_start_year === undefined || row.session_start_year === null) {
-    const fd = (data.formData || {}) as any;
-    const ts = (data.targetSession || fd.sessionInfo || {}) as any;
-    const sy = data.sessionStartYear || ts.startYear || ts.sessionStartYear || fd.sessionStartYear || fd.startYear;
-    row.session_start_year = sy ? Number(sy) : new Date().getUTCFullYear();
   }
 
   return row;
@@ -192,6 +187,9 @@ function pgRowToApplication(row: Record<string, any>): Application {
     routeId: row.route_id || fd.routeId || fd.route_id || fd.selectedRoute,
     sessionStartYear: row.session_start_year || fd.sessionStartYear || fd.startYear,
     sessionEndYear: row.session_end_year || fd.sessionEndYear || fd.endYear,
+    academicPolicyRevisionId: row.academic_policy_revision_id || undefined,
+    academicPolicySnapshot: row.academic_policy_snapshot || undefined,
+    academicPolicyBoundAt: row.academic_policy_bound_at || undefined,
   } as Application;
 
   return app;
@@ -336,6 +334,45 @@ export async function pgInsert(application: Partial<Application>): Promise<void>
   if (error) {
     throw new Error(`ApplicationRepository (PG) insert failed: ${error.message}`);
   }
+}
+
+/** Atomically create an application bound to the policy active for its cycle. */
+export async function pgInsertWithAcademicPolicy(
+  application: Partial<Application>,
+  cycleStartYear: number,
+  policyRevisionId?: string,
+): Promise<{ success: boolean; code?: string; policyRevisionId?: string; policyRevision?: number; policy?: Record<string, unknown> }> {
+  const db = getSupabaseServer();
+  const row = pgApplicationToRow(application);
+  const { data, error } = await (db.rpc as any)('create_application_draft_with_policy', {
+    p_application: row,
+    p_cycle_start_year: cycleStartYear,
+    p_policy_revision_id: policyRevisionId || null,
+  });
+  if (error) throw new Error(`Application policy-bound insert failed: ${error.message}`);
+  return {
+    success: data?.success === true,
+    code: data?.code,
+    policyRevisionId: data?.policyRevisionId,
+    policyRevision: data?.policyRevision,
+    policy: data?.policy,
+  };
+}
+
+/** Bind an existing editable application once; subsequent calls return the same revision. */
+export async function pgBindAcademicPolicy(
+  applicationId: string,
+  applicantUid: string,
+  cycleStartYear: number,
+): Promise<{ success: boolean; code?: string; id?: string; revision?: number; cycleStartYear?: number; policy?: Record<string, unknown>; boundAt?: string }> {
+  const db = getSupabaseServer();
+  const { data, error } = await (db.rpc as any)('bind_application_academic_policy', {
+    p_application_id: applicationId,
+    p_applicant_uid: applicantUid,
+    p_cycle_start_year: cycleStartYear,
+  });
+  if (error) throw new Error(`Application policy binding failed: ${error.message}`);
+  return data || { success: false, code: 'ACADEMIC_POLICY_BIND_FAILED' };
 }
 
 /**

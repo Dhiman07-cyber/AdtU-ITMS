@@ -17,6 +17,8 @@
  *    the wrong road or opposite travel direction.
  */
 
+import { sphericalDistanceMeters } from './geodesy';
+
 export interface LatLng {
   lat: number;
   lng: number;
@@ -95,20 +97,11 @@ export interface RouteAlignmentResult {
   calculationTimeMs: number;
 }
 
-const R_EARTH = 6371000; // Mean Earth radius in meters
-
 /**
  * Fast Geodesic Haversine distance between two coordinates in meters.
  */
 export function haversineDistance(p1: LatLng, p2: LatLng): number {
-  const dLat = ((p2.lat - p1.lat) * Math.PI) / 180;
-  const dLng = ((p2.lng - p1.lng) * Math.PI) / 180;
-  const la1 = (p1.lat * Math.PI) / 180;
-  const la2 = (p2.lat * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
-  return 2 * R_EARTH * Math.asin(Math.sqrt(a));
+  return sphericalDistanceMeters(p1.lat, p1.lng, p2.lat, p2.lng);
 }
 
 /**

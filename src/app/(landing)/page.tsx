@@ -186,7 +186,7 @@ function LandingVideo() {
 }
 
 export default function PremiumLanding() {
-  const { currentUser, userData, loading, needsApplication } = useAuth();
+  const { currentUser, userData, loading, needsApplication, hasPendingApp } = useAuth();
   const appName = APP_NAME;
   const router = useRouter();
   const [landingConfig, setLandingConfig] = useState<any>(null);
@@ -370,8 +370,14 @@ export default function PremiumLanding() {
     };
   }, []);
 
-  // Fetch landing config
+  // Hide the marketing landing page the instant Firebase Auth reports any signed-in user
+  // (even while /api/auth/user resolves their role/application status) so logged-in users
+  // never see the landing page flash before redirecting.
+  const isRedirectingAuthenticatedUser = Boolean(currentUser);
+
+  // Fetch landing config only for unauthenticated visitors
   useEffect(() => {
+    if (isRedirectingAuthenticatedUser) return;
     fetch('/api/settings/landing-config')
       .then(res => {
         if (!res.ok) {
@@ -389,32 +395,41 @@ export default function PremiumLanding() {
       .catch(err => {
         console.warn('Landing config fetch error:', err.message || err);
       });
-  }, []);
+  }, [isRedirectingAuthenticatedUser]);
 
-  // Redirect logic if already authenticated
+  // Lightweight redirect for client-side navigation back to `/` while signed in.
+  // Cold opens with a persisted session are already redirected synchronously in <head>
+  // before first paint (zero landing page flash).
   useEffect(() => {
-    if (!loading && currentUser) {
-      if (needsApplication) {
-        console.log('🔄 Landing: Redirecting new user to application form');
-        router.replace("/apply/form");
-        return;
-      }
-
-      if (userData) {
-        router.replace(`/${userData.role}`);
-      }
+    if (loading || !currentUser) return;
+    if (userData?.role) {
+      router.replace(`/${userData.role}`);
+      return;
     }
-  }, [currentUser, userData, loading, needsApplication, router]);
+    if (hasPendingApp || needsApplication) {
+      router.replace("/apply/form");
+    }
+  }, [currentUser, userData, loading, needsApplication, hasPendingApp, router]);
 
   const handleSignIn = () => {
     router.push("/login");
   };
 
-  // NOTE: We intentionally do NOT gate the public landing page behind auth `loading`.
-  // Gating swapped a full-screen spinner for the entire page once auth resolved,
-  // which was the single largest source of CLS (layout shift) and delayed LCP.
-  // Anonymous visitors (the common case) now get an immediate first paint; the
-  // redirect effect above still routes authenticated users to their dashboard.
+  // Never flash the marketing landing page (or fetch its video/images) when
+  // an authenticated user is being redirected to their dashboard or application.
+  if (isRedirectingAuthenticatedUser) {
+    return (
+      <div className="min-h-dvh bg-[#05060e] flex items-center justify-center">
+        <img
+          src="/adtu-new-logo.svg"
+          alt="Loading"
+          width={64}
+          height={64}
+          className="w-16 h-16 object-contain animate-pulse"
+        />
+      </div>
+    );
+  }
 
   return (
     <div

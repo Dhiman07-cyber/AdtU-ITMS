@@ -54,9 +54,12 @@ export async function getPaymentStats() {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const monthlyData = months.map((m, i) => {
     const monthTotal = yearPayments.reduce((sum, p) => {
-      const date = p.transaction_date ? new Date(p.transaction_date) :
-        (p.created_at ? new Date(p.created_at) : new Date());
-      return (date.getMonth() === i) ? sum + (p.amount || 0) : sum;
+      const dateValue = p.transaction_date || p.created_at;
+      if (!dateValue || !Number.isFinite(Date.parse(dateValue)) || typeof p.amount !== 'number' || !Number.isFinite(p.amount) || p.amount <= 0) {
+        throw new Error(`Completed payment ${p.payment_id} has incomplete reporting fields.`);
+      }
+      const date = new Date(dateValue);
+      return (date.getMonth() === i) ? sum + p.amount : sum;
     }, 0);
     return { name: m, amount: monthTotal };
   });
@@ -103,13 +106,9 @@ export async function getDashboardCounts() {
     };
   });
 
-  let onlinePayments = 0, offlinePayments = 0, totalRevenue = 0;
-  raw.paymentsData.forEach((p: any) => {
-    const method = (p.method || '').toLowerCase().trim();
-    if (method === 'online') onlinePayments++;
-    else offlinePayments++;
-    totalRevenue += Number(p.amount || 0);
-  });
+  const onlinePayments = raw.paymentStats.onlinePayments;
+  const offlinePayments = raw.paymentStats.offlinePayments;
+  const totalRevenue = raw.paymentStats.totalRevenue;
 
   const systemData = raw.systemConfigDoc.exists ? raw.systemConfigDoc.data() : null;
   const dc = raw.deadlineConfig;

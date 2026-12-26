@@ -15,10 +15,11 @@ export class ResilientRedisClient {
     private isSubConnected = false;
     private options: RedisClientOptions;
     private pubSubHandlers = new Map<string, Set<(message: string) => void>>();
+    private acknowledgedSubscriptions = new Set<string>();
     private reconnectTimer: NodeJS.Timeout | null = null;
+    private subReconnectTimer: NodeJS.Timeout | null = null;
     private generation = 0;
     private subGeneration = 0;
-    private lastSubRecoveryAt = 0;
     private host = '127.0.0.1';
     private port = 6379;
     private isTls = false;
@@ -104,9 +105,13 @@ export class ResilientRedisClient {
     }
 
     private initSubSocket() {
+        if (this.subReconnectTimer) clearTimeout(this.subReconnectTimer);
+        this.subReconnectTimer = null;
         // Replacing an old sub socket invalidates its callbacks via subGeneration.
         this.subGeneration++;
         const gen = this.subGeneration;
+        this.isSubConnected = false;
+        this.acknowledgedSubscriptions.clear();
         if (this.subSocket && !this.subSocket.destroyed) this.subSocket.destroy();
 
         try {
@@ -151,19 +156,19 @@ export class ResilientRedisClient {
             this.subSocket.on('close', () => {
                 if (gen !== this.subGeneration) return;
                 this.isSubConnected = false;
-                // If the client socket is healthy, recover the sub socket and
-                // resubscribe all channels. Rate-limited to avoid a hot loop
-                // when Redis keeps dropping the subscription connection.
-                const now = Date.now();
-                if (this.isConnected && now - this.lastSubRecoveryAt > 2000) {
-                    this.lastSubRecoveryAt = now;
-                    logger.warn('redis_sub_socket_closed_recovering');
-                    this.initSubSocket();
-                }
+                this.scheduleSubscriptionReconnect();
             });
         } catch {
-            this.isSubConnected = false;
+            this.scheduleSubscriptionReconnect();
         }
+    }
+
+    private scheduleSubscriptionReconnect() {
+        this.subReconnectTimer = setTimeout(() => {
+            this.subReconnectTimer = null;
+            if (this.isConnected) this.initSubSocket();
+        }, 2000);
+        this.subReconnectTimer.unref();
     }
 
     private parseRespMessages(buffer: Buffer): Buffer {
@@ -215,7 +220,7 @@ export class ResilientRedisClient {
             const elem1 = parseElement(curr);
             if (!elem1) break;
 
-            if (elem1.value === 'message' && numElements === 3) {
+            if (numElements === 3 && (elem1.value === 'message' || elem1.value === 'subscribe' || elem1.value === 'unsubscribe')) {
                 const elem2 = parseElement(elem1.nextPos);
                 if (!elem2) break;
 
@@ -224,8 +229,16 @@ export class ResilientRedisClient {
 
                 offset = elem3.nextPos;
                 const channel = String(elem2.value);
-                const message = String(elem3.value);
+                if (elem1.value === 'subscribe') {
+                    if (this.pubSubHandlers.has(channel)) this.acknowledgedSubscriptions.add(channel);
+                    continue;
+                }
+                if (elem1.value === 'unsubscribe') {
+                    this.acknowledgedSubscriptions.delete(channel);
+                    continue;
+                }
 
+                const message = String(elem3.value);
                 const handlers = this.pubSubHandlers.get(channel);
                 if (handlers) {
                     for (const handler of handlers) {
@@ -292,6 +305,7 @@ export class ResilientRedisClient {
 
     public async unsubscribe(channel: string): Promise<void> {
         this.pubSubHandlers.delete(channel);
+        this.acknowledgedSubscriptions.delete(channel);
         if (this.isSubConnected && this.subSocket) {
             this.sendCommand(this.subSocket, ['UNSUBSCRIBE', channel]);
         }
@@ -299,6 +313,11 @@ export class ResilientRedisClient {
 
     public isReady(): boolean {
         return this.isConnected;
+    }
+
+    public isSubscriptionReady(): boolean {
+        return this.isSubConnected && Array.from(this.pubSubHandlers.keys())
+            .every(channel => this.acknowledgedSubscriptions.has(channel));
     }
 }
 

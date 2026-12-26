@@ -37,7 +37,7 @@ receivers:
 
 inhibit_rules:
   - source_match:
-      severity: 'P0'
+      severity: 'critical'
     target_match:
-      severity: 'P1'
+      severity: 'warning'
     equal: ['category']

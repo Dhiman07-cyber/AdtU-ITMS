@@ -21,6 +21,8 @@ import {
 	pgRemove,
 	pgUpdate,
 	pgUpsert,
+	pgInsertWithAcademicPolicy,
+	pgBindAcademicPolicy,
 	pgClaimForActivation,
 	pgReleaseActivationClaim,
 } from './application.repository.pg';
@@ -54,6 +56,14 @@ export async function findAllByStateAndType(
 
 export async function insert(application: Partial<Application>): Promise<void> {
   return pgInsert(application);
+}
+
+export async function insertWithAcademicPolicy(application: Partial<Application>, cycleStartYear: number, policyRevisionId?: string) {
+  return pgInsertWithAcademicPolicy(application, cycleStartYear, policyRevisionId);
+}
+
+export async function bindAcademicPolicy(applicationId: string, applicantUid: string, cycleStartYear: number) {
+  return pgBindAcademicPolicy(applicationId, applicantUid, cycleStartYear);
 }
 
 export async function update(applicationId: string, data: Partial<Application>): Promise<void> {

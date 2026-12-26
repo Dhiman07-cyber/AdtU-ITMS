@@ -363,7 +363,7 @@ export async function saveFcmToken(
   return repoUpsertToken(userId, token, platform);
 }
 
-export async function deleteFcmToken(userId: string, tokenHash: string): Promise<void> {
+export async function deleteFcmToken(userId: string, tokenHash: string): Promise<boolean> {
   return repoDeleteToken(userId, tokenHash);
 }
 

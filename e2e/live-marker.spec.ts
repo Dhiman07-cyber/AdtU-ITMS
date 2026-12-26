@@ -15,6 +15,11 @@ import { readApplied, readMarkerPosition } from './helpers';
 
 const WATCH_SECONDS = 30;
 const MIN_DISTINCT_POSITIONS = 6;
+let activeDriver: DriverAgent | undefined;
+test.afterEach(async () => {
+  if (activeDriver?.tripId && activeDriver.running) await activeDriver.endTrip();
+  activeDriver = undefined;
+});
 
 test('live bus marker keeps moving with MapLibre verification', async ({ page }) => {
   test.setTimeout(90000);
@@ -28,12 +33,13 @@ test('live bus marker keeps moving with MapLibre verification', async ({ page })
   // Driver (headless, real APIs)
   const dTok = await mintIdToken(dp.uid);
   const driver = new DriverAgent({ label: dp.label, uid: dp.uid, idToken: dTok, busId: dp.busId!, routeId: dp.routeId!, gpsSeed: `e2e-${dp.busId}` });
+  activeDriver = driver;
   await driver.startTrip();
   await driver.connectWs(WS_BASE);
   console.log(`driver trip started: ${driver.tripId}`);
   let ticking = true;
   const tickLoop = (async () => {
-    while (ticking) {
+    while (ticking && driver.running) {
       const t0 = Date.now();
       await driver.tick(t0).catch(() => {});
       const spent = Date.now() - t0;
@@ -43,12 +49,9 @@ test('live bus marker keeps moving with MapLibre verification', async ({ page })
 
   // Student (real browser)
   const customToken = await mintCustomToken(sp.uid);
-  await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(customToken)}`);
+  await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(customToken)}`);
   await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
-    { timeout: 30000 }
-  );
+  await expect(page.getByTestId('e2e-signin-status')).toHaveText(/^signed-in:/, { timeout: 30000 });
   const status = await page.locator('[data-testid="e2e-signin-status"]').textContent();
   console.log(`browser auth: ${status}`);
 

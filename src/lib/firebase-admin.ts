@@ -2,6 +2,13 @@ import { cert,getApps,initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue,getFirestore } from 'firebase-admin/firestore';
 import { getMessaging,type Messaging } from 'firebase-admin/messaging';
+import { validateAuthEmulator } from './firebase-emulator-config';
+
+const localAuthEmulator = validateAuthEmulator(
+  process.env.FIREBASE_AUTH_EMULATOR_HOST,
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+  process.env.NODE_ENV,
+);
 
 // ─── Env Validation ──────────────────────────────────────────────────────────
 // Fail-fast if critical env vars are missing (only check server-side)
@@ -12,6 +19,7 @@ const REQUIRED_ENV_VARS = [
 ] as const;
 
 function validateEnvVars(): void {
+  if (localAuthEmulator) return;
   const missing = REQUIRED_ENV_VARS.filter(key => !process.env[key]);
   if (missing.length > 0) {
     const msg = `❌ Missing required Firebase Admin env vars: ${missing.join(', ')}`;
@@ -34,7 +42,10 @@ try {
   const isProduction = process.env.NODE_ENV === 'production';
   const isTest = process.env.NODE_ENV === 'test' || !!process.env.VITEST;
 
-  if (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
+  if (localAuthEmulator) {
+    adminApp = getApps()[0] || initializeApp({ projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID });
+    auth = getAuth(adminApp);
+  } else if (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
     if (!getApps().length) {
       // Process the private key - handle both quoted and unquoted keys, and escaped newlines
       let privateKey = process.env.FIREBASE_PRIVATE_KEY || '';

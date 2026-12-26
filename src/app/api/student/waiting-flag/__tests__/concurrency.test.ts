@@ -2,6 +2,7 @@ import { beforeEach,describe,expect,it,vi } from 'vitest';
 
 const mockFrom = vi.hoisted(() => vi.fn());
 const mockVerifyIdToken = vi.hoisted(() => vi.fn().mockResolvedValue({ uid: 'student1', email: 's@t.com' }));
+const mockReadCurrentTripLocation = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/supabase-server', () => ({
   getSupabaseServer: vi.fn(() => ({ from: mockFrom })),
@@ -12,7 +13,7 @@ vi.mock('@/lib/firebase-admin', () => ({
 }));
 
 vi.mock('@/domains/student', () => ({
-  getByUid: vi.fn(() => Promise.resolve({ fullName: 'Test', busId: 'b1', routeId: 'route_1' })),
+  getByUid: vi.fn(() => Promise.resolve({ fullName: 'Test', busId: 'b1', routeId: 'route_1', stopName: 'Boragaon', shift: 'Morning' })),
 }));
 
 vi.mock('@/lib/entitlement/transport-entitlement', () => ({
@@ -33,22 +34,23 @@ vi.mock('@/lib/security/role-cache', () => ({
   resolveUserRole: vi.fn().mockResolvedValue({ role: 'student', name: 'Student' }),
 }));
 
-vi.mock('@/domains/gps/services/gps-redis-guard', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/domains/gps/services/gps-redis-guard')>();
-  return {
-    ...actual,
-    getGpsStateFromRedis: vi.fn().mockResolvedValue({
-      lat: 26.1128,
-      lng: 91.6876,
-      timestamp: new Date().toISOString(),
-    }),
-  };
-});
+vi.mock('@/domains/gps/services/current-trip-location', () => ({
+  readCurrentTripLocation: mockReadCurrentTripLocation,
+}));
 
 import { POST, DELETE } from '../route';
+import { getPickupPoint, putPickupPoint } from '@/domains/gps/services/pickup-runtime';
+import { emitEvent } from '@/domains/realtime/event-emitter';
+
+vi.mock('@/domains/gps/services/pickup-runtime', () => ({
+  PICKUP_TTL_SECONDS: 900,
+  putPickupPoint: vi.fn().mockResolvedValue(undefined),
+  getPickupPoint: vi.fn().mockResolvedValue(null),
+  deletePickupPoint: vi.fn().mockResolvedValue(undefined),
+}));
 
 interface MockChain {
-  select: any; eq: any; in: any; limit: any; maybeSingle: any; single: any; insert: any; update: any; gte: any; order: any;
+  select: any; eq: any; in: any; limit: any; maybeSingle: any; single: any; insert: any; update: any; gt: any; gte: any; order: any;
 }
 
 let currentInsertResult: any = null;
@@ -67,6 +69,7 @@ function makeChain(data: any): MockChain {
   });
   chain.insert = vi.fn(() => chain);
   chain.update = vi.fn(() => chain);
+  chain.gt = vi.fn(() => chain);
   chain.gte = vi.fn(() => chain);
   chain.order = vi.fn(() => chain);
   return chain;
@@ -88,36 +91,44 @@ describe('WaitingFlag POST & DELETE — concurrency & real-world invariants', ()
   beforeEach(() => {
     vi.clearAllMocks();
     currentInsertResult = null;
+    mockReadCurrentTripLocation.mockResolvedValue({
+      trip_id: 'active-trip-1', bus_id: 'b1', fix_time: new Date().toISOString(),
+      location: { lat: 26.1128, lng: 91.6876, accuracy: 10 },
+    });
     mockFrom.mockImplementation((table: string) => {
       if (table === 'active_trips') {
-        return makeChain({ trip_id: 'active-trip-1' });
+        return makeChain({ trip_id: 'active-trip-1', bus_id: 'b1', route_id: 'route_1', shift: 'Morning' });
       }
       return makeChain(null);
     });
   });
 
-  it('returns 409 when pre-check detects existing active flag', async () => {
-    // Simulates: student queries waiting_flags, found an active flag
+  it('returns the current private point on retry without creating another active flag', async () => {
+    const existing = {
+      id: 'flag-existing-1', student_uid: 'student1', bus_id: 'b1', trip_id: 'active-trip-1',
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    };
+    const pickup = { flagId: existing.id, studentUid: 'student1', busId: 'b1', tripId: existing.trip_id, lat: 26.1, lng: 91.6 };
+    vi.mocked(getPickupPoint).mockResolvedValueOnce(pickup);
+    const flags = makeChain(existing);
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'waiting_flags') {
-        const chain = makeChain(null);
-        // Pre-check select returns active flag with future expires_at
-        chain.limit = vi.fn().mockResolvedValue({
-          data: [{ id: 'flag-existing-1', expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString() }],
-          error: null,
-        });
-        return chain;
-      }
+      if (table === 'waiting_flags') return flags;
       if (table === 'active_trips') {
-        return makeChain({ trip_id: 'active-trip-1' });
+        return makeChain({ trip_id: 'active-trip-1', bus_id: 'b1', route_id: 'route_1', shift: 'Morning' });
       }
       return makeChain(null);
     });
 
     const res = await POST(makeRequest());
-    expect(res.status).toBe(409);
-    const body = await res.json();
-    expect(body.error).toContain('already have an active waiting flag');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      success: true, flagId: existing.id, alreadyActive: true,
+      flag: { ...existing, lat: pickup.lat, lng: pickup.lng },
+    });
+    expect(getPickupPoint).toHaveBeenCalledExactlyOnceWith(existing.id);
+    expect(flags.insert).not.toHaveBeenCalled();
+    expect(putPickupPoint).not.toHaveBeenCalled();
+    expect(emitEvent).not.toHaveBeenCalled();
   });
 
   it('allows raising a new flag when existing flag has expired past TTL (expires_at in past)', async () => {
@@ -133,7 +144,7 @@ describe('WaitingFlag POST & DELETE — concurrency & real-world invariants', ()
         return chain;
       }
       if (table === 'active_trips') {
-        return makeChain({ trip_id: 'active-trip-1' });
+        return makeChain({ trip_id: 'active-trip-1', bus_id: 'b1', route_id: 'route_1', shift: 'Morning' });
       }
       return makeChain(null);
     });
@@ -157,7 +168,7 @@ describe('WaitingFlag POST & DELETE — concurrency & real-world invariants', ()
         return chain;
       }
       if (table === 'active_trips') {
-        return makeChain({ trip_id: 'active-trip-1' });
+        return makeChain({ trip_id: 'active-trip-1', bus_id: 'b1', route_id: 'route_1', shift: 'Morning' });
       }
       return makeChain(null);
     });
@@ -181,24 +192,39 @@ describe('WaitingFlag POST & DELETE — concurrency & real-world invariants', ()
     expect(body.error).toContain('already have an active waiting flag');
   });
 
-  it('handles concurrent POSTs — only first succeeds, rest get 409', async () => {
+  it('handles concurrent POSTs — the committed request is reused and no duplicate event is published', async () => {
     let insertCount = 0;
-    const chain = makeChain(null);
-    chain.single = vi.fn(() => {
+    let waitingFlagReadCount = 0;
+    const committedFlag = {
+      id: 'f1', student_uid: 'student1', bus_id: 'b1', trip_id: 'active-trip-1',
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    };
+    const pickup = { flagId: 'f1', studentUid: 'student1', busId: 'b1', tripId: 'active-trip-1', lat: 26.1128, lng: 91.6876 };
+    vi.mocked(getPickupPoint).mockResolvedValue(pickup);
+    const flags = makeChain(null);
+    flags.maybeSingle = vi.fn(() => {
+      waitingFlagReadCount++;
+      return Promise.resolve({ data: waitingFlagReadCount > 2 ? committedFlag : null, error: null });
+    });
+    flags.single = vi.fn(() => {
       insertCount++;
-      if (insertCount === 1) return Promise.resolve({ data: { id: 'f1' }, error: null });
+      if (insertCount === 1) return Promise.resolve({ data: committedFlag, error: null });
       return Promise.resolve({ data: null, error: { code: '23505', message: 'duplicate key' } });
     });
     mockFrom.mockImplementation((table: string) => {
       if (table === 'active_trips') {
-        return makeChain({ trip_id: 'active-trip-1' });
+        return makeChain({ trip_id: 'active-trip-1', bus_id: 'b1', route_id: 'route_1', shift: 'Morning' });
       }
-      return chain;
+      if (table === 'waiting_flags') return flags;
+      return makeChain(null);
     });
 
     const results = await Promise.all([POST(makeRequest()), POST(makeRequest())]);
-    expect(results.filter((r) => r.status === 200).length).toBe(1);
-    expect(results.filter((r) => r.status === 409).length).toBeGreaterThanOrEqual(1);
+    expect(results.map((result) => result.status)).toEqual([200, 200]);
+    const bodies = await Promise.all(results.map((result) => result.json()));
+    expect(bodies.every((body) => body.success && body.flagId === 'f1')).toBe(true);
+    expect(bodies.filter((body) => body.alreadyActive).length).toBe(1);
+    expect(emitEvent).toHaveBeenCalledTimes(2);
   });
 
   it('rejects flag creation when no active trip is running on the bus (CRIT-07 / R-WAIT-01)', async () => {

@@ -103,6 +103,11 @@ vi.mock('@/lib/services/fcm-token-service', () => ({
   hashToken: vi.fn((token: string) => `hash_${token.substring(0, 8)}`),
 }));
 
+vi.mock('@/domains/identity/repositories/fcm-token.repository.pg', () => ({
+  deleteToken: vi.fn(),
+  hashToken: vi.fn((token: string) => `hash_${token.substring(0, 8)}`),
+}));
+
 describe('Cross-Pillar Lifecycle Integration Suite (12-Seam Freeze)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -448,7 +453,7 @@ describe('Cross-Pillar Lifecycle Integration Suite (12-Seam Freeze)', () => {
     it('prunes dead tokens from fcm_tokens when sendEachForMulticast returns not-registered', async () => {
       const { messaging } = await import('@/lib/firebase-admin');
       const { getValidTokensForRoute } = await import('@/lib/services/fcm-token-service');
-      const { deleteFcmToken } = await import('@/domains/identity');
+      const { deleteToken } = await import('@/domains/identity/repositories/fcm-token.repository.pg');
 
       const mockTokens = [
         { token: 'valid_token_111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111', platform: 'web', studentId: 'stu_valid' },
@@ -456,6 +461,7 @@ describe('Cross-Pillar Lifecycle Integration Suite (12-Seam Freeze)', () => {
       ];
 
       vi.mocked(getValidTokensForRoute).mockResolvedValue(mockTokens as any);
+      vi.mocked(deleteToken).mockResolvedValueOnce(true);
 
       vi.mocked(messaging!.sendEachForMulticast).mockResolvedValue({
         successCount: 1,
@@ -482,9 +488,7 @@ describe('Cross-Pillar Lifecycle Integration Suite (12-Seam Freeze)', () => {
 
       expect(res.success).toBe(true);
       expect(res.invalidTokensRemoved).toBe(1);
-      // Wait for non-blocking pruning async task
-      await new Promise(r => setTimeout(r, 50));
-      expect(deleteFcmToken).toHaveBeenCalledWith('stu_dead', expect.any(String));
+      expect(deleteToken).toHaveBeenCalledWith('stu_dead', expect.any(String));
     });
   });
 

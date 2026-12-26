@@ -67,6 +67,11 @@ vi.mock('@/domains/audit', () => ({
 
 vi.mock('@/domains/payment', () => ({
   rejectApplicationPayment: mockRejectApplicationPayment,
+  createOfflinePaymentAtApproval: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@/domains/calendar/services/academic-policy.service', () => ({
+  validateAcademicPolicy: (policy: any) => Boolean(policy),
 }));
 
 vi.mock('@/domains/identity', () => ({
@@ -337,10 +342,43 @@ describe('Academic Lifecycle Verified Fixes', () => {
                 state: 'submitted',
                 bus_id: 'bus-10',
                 shift: 'Morning',
+                session_start_year: 2026,
+                session_end_year: 2027,
+                academic_policy_revision_id: 'policy-2026',
+                academic_policy_snapshot: {
+                  academicSessionStart: { month: 6, day: 1 },
+                  academicYear: { anchorMonth: 5, anchorDay: 30 },
+                  renewalDeadline: { month: 5, day: 15 },
+                  softBlock: { month: 6, day: 15 },
+                  hardDelete: { month: 7, day: 1 },
+                  urgentWarningThreshold: { days: 14 },
+                },
                 form_data: {
                   fullName: 'Comp Student',
+                  enrollmentId: 'ENR-COMP-1',
                   busId: 'bus-10',
                   shift: 'Morning',
+                  sessionStartYear: 2026,
+                  sessionEndYear: 2027,
+                  durationYears: 1,
+                  paymentMode: 'offline',
+                  totalFee: 5000,
+                  paymentInfo: {
+                    paymentMode: 'offline',
+                    amountPaid: 5000,
+                    feeSnapshot: {
+                      currency: 'INR',
+                      academicCycleStartYear: 2026,
+                      purpose: 'new_registration',
+                      feeRevisionId: 'fee-2026-1',
+                      amountPerYearPaise: 500000,
+                      totalAmountPaise: 500000,
+                      durationYears: 1,
+                      feeVersion: 1,
+                      feeUpdatedAt: '2026-01-01T00:00:00.000Z',
+                      capturedAt: '2026-01-01T00:00:00.000Z',
+                    },
+                  },
                 },
               },
             },

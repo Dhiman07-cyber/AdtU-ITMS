@@ -6,6 +6,7 @@ import {
 import { useAuth } from '@/contexts/auth-context';
 import { UserNotificationView } from '@/lib/notifications/types';
 import { authApiFetch } from '@/lib/secure-api-client';
+import { usePathname } from 'next/navigation';
 import { createContext,ReactNode,useContext,useEffect,useRef,useState } from 'react';
 
 // ============================================================================
@@ -39,6 +40,7 @@ const NotificationContext = createContext<NotificationContextType | undefined>(u
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
     const { currentUser, userData, needsApplication } = useAuth();
+    const pathname = usePathname();
     const [notifications, setNotifications] = useState<UserNotificationView[]>([]);
     const [unreadCount, setUnreadCount] = useState<number>(0);
     const [loading, setLoading] = useState<boolean>(true);
@@ -97,9 +99,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         }
     };
 
+    const isNonDashboardRoute =
+        pathname === '/' ||
+        pathname === '/login' ||
+        pathname?.startsWith('/apply');
+
     useEffect(() => {
         isMountedRef.current = true;
-        if (!currentUser || !userData || needsApplication) {
+        if (!currentUser || !userData || needsApplication || isNonDashboardRoute) {
             setNotifications([]);
             setUnreadCount(0);
             setLoading(false);
@@ -114,7 +121,15 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         const controller = new AbortController();
         abortControllerRef.current = controller;
 
-        fetchNotifications(controller.signal);
+        // Defer initial non-critical notification fetch briefly so it doesn't compete
+        // with the active dashboard's primary data fetch on cold load.
+        const initialDelayMs = refreshTrigger > 0 ? 0 : 600;
+        const initialTimer = setTimeout(() => {
+            if (isMountedRef.current && !controller.signal.aborted) {
+                fetchNotifications(controller.signal);
+            }
+        }, initialDelayMs);
+
         const pollIntervalId = setInterval(() => {
             if (isVisible && isMountedRef.current) {
                 const pollController = new AbortController();
@@ -124,10 +139,11 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         }, NOTIFICATION_POLLING_INTERVAL_MS);
 
         return () => {
+            clearTimeout(initialTimer);
             controller.abort();
             clearInterval(pollIntervalId);
         };
-    }, [currentUser, userData?.role, needsApplication, refreshTrigger, isVisible]);
+    }, [currentUser, userData?.role, needsApplication, isNonDashboardRoute, refreshTrigger, isVisible]);
 
     useEffect(() => {
         return () => {

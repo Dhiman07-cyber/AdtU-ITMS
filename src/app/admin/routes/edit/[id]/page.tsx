@@ -67,7 +67,8 @@ export default function EditRoutePage({ params }: { params: Promise<{ id: string
 
           if (foundRoute.stops && Array.isArray(foundRoute.stops)) {
             const convertedStops: Stop[] = foundRoute.stops.map((stop: any, index: number) => ({
-              name: typeof stop === 'string' ? stop : stop.name || stop.toString(),
+              ...(typeof stop === 'object' ? stop : {}),
+              name: typeof stop === 'string' ? stop : stop.name || stop.stopName || stop.toString(),
               sequence: stop.sequence || index + 1,
               stop_name: stop.stop_name || (typeof stop === 'string' ? stop.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '') : `stop_${index}`)
             }));
@@ -312,7 +313,7 @@ export default function EditRoutePage({ params }: { params: Promise<{ id: string
                 <Input
                   id="routeId"
                   value={routeData.routeId}
-                  onChange={(e) => handleInputChange('routeId', e.target.value)}
+                  readOnly
                   className="border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
                 />
               </div>
@@ -372,7 +373,7 @@ export default function EditRoutePage({ params }: { params: Promise<{ id: string
                       </div>
                     )}
                   </div>
-                  <Button type="button" onClick={() => addStop(currentStopInput)} className="bg-blue-600 hover:bg-blue-700 text-white">
+                  <Button type="button" aria-label="Add stop" onClick={() => addStop(currentStopInput)} className="bg-blue-600 hover:bg-blue-700 text-white">
                     <Plus className="h-4 w-4 mr-2" />
                     Add
                   </Button>
@@ -399,6 +400,7 @@ export default function EditRoutePage({ params }: { params: Promise<{ id: string
                       </div>
                       <button
                         type="button"
+                        aria-label={`Remove ${stop.name}`}
                         onClick={() => removeStop(i)}
                         className="text-gray-500 hover:text-red-400 p-2 hover:bg-red-500/10 rounded-full transition-all"
                       >

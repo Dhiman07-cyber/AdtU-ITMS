@@ -184,9 +184,10 @@ export const deleteStudent = async (id: string): Promise<boolean> => {
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      console.error('Delete student API error:', errorData);
-      return false;
+      const errorData = await response.json().catch(() => ({}));
+      const err = new Error(errorData?.error || `Failed to delete student (${response.status})`);
+      (err as Error & { isHandledApiError?: boolean }).isHandledApiError = true;
+      throw err;
     }
 
     const result = await response.json();
@@ -197,6 +198,9 @@ export const deleteStudent = async (id: string): Promise<boolean> => {
     }
     return result.success;
   } catch (error) {
+    if ((error as Error & { isHandledApiError?: boolean })?.isHandledApiError) {
+      throw error;
+    }
     console.error('Error deleting student:', error);
     return false;
   }
@@ -225,9 +229,10 @@ export const updateStudent = async (id: string, data: Partial<Student>): Promise
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      console.error('Update student API error:', errorData);
-      return false;
+      const errorData = await response.json().catch(() => ({}));
+      const err = new Error(errorData?.error || `Failed to update student (${response.status})`);
+      (err as Error & { isHandledApiError?: boolean }).isHandledApiError = true;
+      throw err;
     }
 
     invalidateCache(`student_id_${id}`);
@@ -235,6 +240,9 @@ export const updateStudent = async (id: string, data: Partial<Student>): Promise
     invalidateCache('all_students');
     return true;
   } catch (error) {
+    if ((error as Error & { isHandledApiError?: boolean })?.isHandledApiError) {
+      throw error;
+    }
     console.error('Error updating student:', error);
     return false;
   }
@@ -295,14 +303,18 @@ export const deleteModerator = async (id: string): Promise<boolean> => {
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      console.error('Delete moderator API error:', errorData);
-      return false;
+      const errorData = await response.json().catch(() => ({}));
+      const err = new Error(errorData?.error || `Failed to delete moderator (${response.status})`);
+      (err as Error & { isHandledApiError?: boolean }).isHandledApiError = true;
+      throw err;
     }
 
     const result = await response.json();
     return result.success;
   } catch (error) {
+    if ((error as Error & { isHandledApiError?: boolean })?.isHandledApiError) {
+      throw error;
+    }
     console.error('Error deleting moderator:', error);
     return false;
   }
@@ -326,13 +338,18 @@ export const updateModerator = async (id: string, data: Partial<Moderator>): Pro
       body: JSON.stringify(data)
     });
     if (!response.ok) {
-      console.error('Update moderator API error:', response.status);
-      return false;
+      const errorData = await response.json().catch(() => ({}));
+      const err = new Error(errorData?.error || `Failed to update moderator (${response.status})`);
+      (err as Error & { isHandledApiError?: boolean }).isHandledApiError = true;
+      throw err;
     }
     invalidateCache(`moderator_${id}`);
     invalidateCache('all_moderators');
     return true;
   } catch (error) {
+    if ((error as Error & { isHandledApiError?: boolean })?.isHandledApiError) {
+      throw error;
+    }
     console.error('Error updating moderator:', error);
     return false;
   }

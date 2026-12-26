@@ -17,17 +17,17 @@ export default function Step2Academic({
 }: AcademicStepProps) {
   return (
     <div className="space-y-8 flex-1 flex flex-col">
-      <div className="flex items-start justify-between gap-4 border-b border-slate-800/40 pb-4">
+      <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800/40 pb-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-white mb-1">Academic Information</h2>
-          <p className="text-sm text-slate-400">Please provide your current course and enrollment details.</p>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mb-1">Academic Information</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400">Please provide your current course and enrollment details.</p>
         </div>
         {onClear && (
           <Button
             type="button"
             variant="outline"
             onClick={onClear}
-            className="border-red-950/30 bg-red-950/10 text-red-400 hover:text-white hover:bg-red-900/40 h-9 px-4 text-xs font-semibold rounded-xl transition-colors shrink-0"
+            className="border-red-200 dark:border-red-950/30 bg-red-50 dark:bg-red-950/10 text-red-600 dark:text-red-400 hover:text-white hover:bg-red-600 dark:hover:bg-red-900/40 h-9 px-4 text-xs font-semibold rounded-xl transition-colors shrink-0"
           >
             Clear
           </Button>
@@ -45,17 +45,17 @@ export default function Step2Academic({
         </div>
 
         <div>
-          <Label htmlFor="semester" className="block text-[11px] font-bold tracking-wider text-slate-500 uppercase mb-2">
+          <Label htmlFor="semester" className="block text-[11px] font-bold tracking-wider text-slate-600 dark:text-slate-500 uppercase mb-2">
             Semester <span className="text-red-500">*</span>
           </Label>
           <Select
             value={formData.semester}
             onValueChange={(value) => handleInputChange('semester', value)}
           >
-            <SelectTrigger className="h-10 bg-transparent border-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors text-xs">
+            <SelectTrigger className="h-10 bg-white dark:bg-transparent border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-colors text-xs">
               <SelectValue placeholder="Select Semester" />
             </SelectTrigger>
-            <SelectContent className="bg-slate-900 border-slate-800">
+            <SelectContent className="bg-white dark:bg-[#0c0e1a] border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white">
               {['1st Semester', '2nd Semester', '3rd Semester', '4th Semester', '5th Semester', '6th Semester', '7th Semester', '8th Semester'].map((sem) => (
                 <SelectItem key={sem} value={sem}>{sem}</SelectItem>
               ))}
@@ -71,22 +71,22 @@ export default function Step2Academic({
           placeholder="Enter enrollment ID"
           required
           className="h-10 text-xs"
-          labelClassName="text-[11px] font-bold tracking-wider text-slate-500 uppercase mb-2"
+          labelClassName="text-[11px] font-bold tracking-wider text-slate-600 dark:text-slate-500 uppercase mb-2"
         />
       </div>
 
-      <div className="mt-auto pt-6 border-t border-slate-800 flex justify-between gap-4">
+      <div className="mt-auto pt-6 border-t border-slate-200 dark:border-slate-800 flex justify-between gap-4">
         <Button 
           onClick={onPrev} 
           variant="outline" 
-          className="border-slate-800 bg-transparent hover:bg-slate-900 text-slate-400 hover:text-white h-11 px-5 font-semibold rounded-xl transition-colors flex items-center gap-2"
+          className="border-slate-200 dark:border-slate-800 bg-white dark:bg-transparent hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white h-11 px-5 font-semibold rounded-xl transition-colors flex items-center gap-2"
         >
           <ArrowLeft className="w-4 h-4" />
           Back
         </Button>
         <Button 
           onClick={onNext} 
-          className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold h-11 px-6 rounded-xl transition-colors flex items-center gap-2"
+          className="bg-rose-600 hover:bg-rose-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold h-11 px-6 rounded-xl transition-colors flex items-center gap-2"
         >
           Continue
           <ArrowRight className="w-4 h-4" />

@@ -29,6 +29,7 @@ export interface GPSUpdate {
 
 export interface LocationUpdate {
   driverId: string;
+  requestDeviceId?: string | null;
   tripId: string;
   busId: string;
   routeId: string;
@@ -48,6 +49,8 @@ export interface LocationUpdate {
 export interface LocationUpdateNormalized {
   driverId: string;
   tripId: string;
+  tripStartedAtMs?: number;
+  ownershipGeneration?: number;
   busId: string;
   routeId: string;
   shift?: string;

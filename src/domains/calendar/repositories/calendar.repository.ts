@@ -55,12 +55,16 @@ export async function findActiveConfig(): Promise<DeadlineConfig> {
         .select('value')
         .eq('key', 'deadline')
         .maybeSingle();
-      if (!error && data?.value && Object.keys(data.value).length > 0) {
+      if (error) {
+        throw new Error(`Academic settings are temporarily unavailable: ${error.message}`);
+      }
+      if (data?.value && Object.keys(data.value).length > 0) {
         firestoreData = data.value;
       }
     }
-  } catch {
-    // Return standard defaults if DB is temporarily unreachable
+  } catch (error) {
+    activeConfigCache = null;
+    throw error;
   }
 
   const startMonth = typeof firestoreData.academicSessionStart?.month === 'number'
@@ -214,19 +218,18 @@ export async function saveConfig(config: DeadlineConfig, updatedByUid?: string):
   };
 
   // 1. Write to PostgreSQL system_settings
-  try {
-    if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
-      const supabase = getSupabaseServer();
-      await supabase.from('system_settings').upsert({
-        key: 'deadline',
-        value: payload,
-        updated_at: payload.lastUpdated,
-        updated_by: updatedByUid || 'admin',
-      });
-    }
-  } catch (err) {
-    console.warn('[calendar.repository] Failed to persist deadline to PostgreSQL system_settings:', err);
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    throw new Error('[calendar.repository] Supabase unavailable; cannot persist academic settings.');
   }
+
+  const supabase = getSupabaseServer();
+  const { error } = await supabase.from('system_settings').upsert({
+    key: 'deadline',
+    value: payload,
+    updated_at: payload.lastUpdated,
+    updated_by: updatedByUid || 'admin',
+  });
+  if (error) throw new Error(`Failed to persist academic settings: ${error.message}`);
 
   invalidateActiveConfigCache();
 }

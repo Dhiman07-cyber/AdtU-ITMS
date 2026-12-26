@@ -2,7 +2,6 @@
 
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { MapContainerSkeleton } from "@/components/LoadingSpinner";
-import LocationPermissionGate from "@/components/LocationPermissionGate";
 import TransportEntitlementGuard from "@/components/transport/TransportEntitlementGuard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,14 +11,14 @@ import { useToast } from "@/contexts/toast-context";
 import { WebSocketClient } from '@/domains/realtime/ws-client';
 import { getClientWsUrl } from '@/domains/realtime';
 import { BUS_FIX_MAX_AGE_MS, isFreshBusFix } from "@/lib/maps/location-display-guards";
-import { parseTimestampMs } from '@/domains/realtime/location-packet-guard';
+import { parseTimestampMs, shouldApplyTripSnapshot } from '@/domains/realtime/location-packet-guard';
 import { useBusLocation } from '@/hooks/useBusLocation';
 import {
   getBusById,
   getRouteById
 } from "@/lib/dataService";
 import { getCachedStudentDashboard, setCachedStudentDashboard } from "@/lib/student-cache";
-import { formatIdForDisplay, isShiftCompatible } from "@/lib/utils";
+import { formatIdForDisplay, isMatchingBusId, isShiftCompatible } from "@/lib/utils";
 import {
   AlertCircle,
   Bus,
@@ -70,10 +69,11 @@ function TrackBusLive() {
   const [busLocation, setBusLocation] = useState<any>(null);
   const [studentLocation, setStudentLocation] = useState<any>(null);
   const [mapCenter, setMapCenter] = useState<[number, number]>(DEFAULT_CENTER);
-  const [dataLoading, setDataLoading] = useState(() => !(initialCache?.data?.bus && initialCache?.data?.route));
+  const [dataLoading, setDataLoading] = useState(() => !initialCache?.data?.bus);
   const [submittingFlag, setSubmittingFlag] = useState(false);
   const [isWaiting, setIsWaiting] = useState(false);
   const [currentFlagId, setCurrentFlagId] = useState<string | null>(null);
+  const [flagStatus, setFlagStatus] = useState<'raised' | 'waiting' | 'acknowledged' | 'boarded' | null>(null);
   const [eta, setEta] = useState<string | null>(null);
   const [distanceToBus, setDistanceToBus] = useState<number | null>(null);
   const [tripActive, setTripActive] = useState<boolean | null>(null);
@@ -136,7 +136,6 @@ function TrackBusLive() {
     };
   }, [pendingRaise, countdown]);
 
-  const locationWatchIdRef = useRef<number | null>(null);
   const hasShownLocationErrorRef = useRef(false);
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const hasShownArrivalToastRef = useRef(false); // Track if 100m arrival toast shown
@@ -150,123 +149,8 @@ function TrackBusLive() {
 
 
 
-  // Get student's current location with low-accuracy fallback
-  useEffect(() => {
-    if (!navigator.geolocation) {
-      console.warn("Geolocation not supported");
-      return;
-    }
-
-    console.log("Starting location tracking for student...");
-
-    const handleLocationSuccess = (position: GeolocationPosition) => {
-      const locationData = {
-        lat: position.coords.latitude,
-        lng: position.coords.longitude,
-        accuracy: position.coords.accuracy,
-      };
-      setStudentLocation(locationData);
-    };
-
-    const handleLocationError = (err: GeolocationPositionError) => {
-      console.warn("High-accuracy location failed, falling back to low-accuracy:", err.message);
-      navigator.geolocation.getCurrentPosition(
-        handleLocationSuccess,
-        (fallbackErr) => {
-          console.warn("Low-accuracy location failed:", fallbackErr.message);
-        },
-        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
-      );
-    };
-
-    // Get initial position with 5s timeout fallback
-    navigator.geolocation.getCurrentPosition(
-      handleLocationSuccess,
-      handleLocationError,
-      { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 }
-    );
-
-    const startWatch = () => {
-      if (locationWatchIdRef.current !== null || !navigator.geolocation) return;
-      locationWatchIdRef.current = navigator.geolocation.watchPosition(
-        handleLocationSuccess,
-        (error) => {
-          console.debug("Location watch error:", error.message);
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 10000,
-          maximumAge: 10000,
-        }
-      );
-    };
-
-    const stopWatch = () => {
-      if (locationWatchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(locationWatchIdRef.current);
-        locationWatchIdRef.current = null;
-      }
-    };
-
-    // Watch position continuously while tab/screen is visible
-    startWatch();
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined') {
-        if (document.visibilityState === 'visible') {
-          startWatch();
-        } else {
-          stopWatch();
-        }
-      }
-    };
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
-
-    return () => {
-      stopWatch();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
-    };
-  }, []); // Run once on mount
-
-  // Use the assigned stop when device GPS is unavailable.
-  useEffect(() => {
-    if (studentLocation) return;
-
-    if (studentData?.stop_lat && studentData?.stop_lng) {
-      setStudentLocation({
-        lat: Number(studentData.stop_lat),
-        lng: Number(studentData.stop_lng),
-        accuracy: 100,
-      });
-      return;
-    }
-
-    const stopName = (studentData?.stop_name || studentData?.assignedStop || studentData?.stopName || studentData?.pickupPoint || studentData?.pickup_stop || '').toLowerCase();
-
-    if (routeData?.stops && Array.isArray(routeData.stops) && stopName) {
-      const matchedStop = routeData.stops.find((s: any) =>
-        (s.name && s.name.toLowerCase().includes(stopName)) ||
-        (s.stop_name && s.stop_name.toLowerCase().includes(stopName)) ||
-        (s.id && s.id.toLowerCase().includes(stopName))
-      );
-      if (matchedStop && (matchedStop.lat || matchedStop.stop_lat) && (matchedStop.lng || matchedStop.stop_lng)) {
-        setStudentLocation({
-          lat: Number(matchedStop.lat || matchedStop.stop_lat),
-          lng: Number(matchedStop.lng || matchedStop.stop_lng),
-          accuracy: 100,
-        });
-        return;
-      }
-    }
-
-  }, [studentLocation, studentData, routeData]);
-
-
+  // Student location is acquired only by the explicit pickup action below.
+  // Viewing the bus never requests location permission or starts a GPS watch.
 
   // Fetch student data
   useEffect(() => {
@@ -291,7 +175,7 @@ function TrackBusLive() {
           if (cached.data.student) setStudentData(cached.data.student);
           if (cached.data.bus) setBusData(cached.data.bus);
           if (cached.data.route) setRouteData(cached.data.route);
-          if (cached.data.bus && cached.data.route) {
+          if (cached.data.bus) {
             setDataLoading(false);
           }
         }
@@ -313,6 +197,7 @@ function TrackBusLive() {
             if (bus) {
               fetchedBus = bus;
               setBusData(bus);
+              setDataLoading(false);
             }
             return bus;
           });
@@ -330,36 +215,13 @@ function TrackBusLive() {
           queries.push(routePromise);
         }
 
-        // Check for existing waiting flag
-        const idToken = await currentUser.getIdToken();
-        const waitingFlagPromise = fetch(`/api/student/waiting-flag?studentUid=${currentUser.uid}`, {
-          headers: {
-            'Authorization': `Bearer ${idToken}`
-          }
-        })
-          .then(res => res.json())
-          .then((result) => {
-            const existingFlags = result.data;
-            if (existingFlags) {
-              setIsWaiting(true);
-              setCurrentFlagId(existingFlags.id);
-              if (existingFlags && existingFlags.stop_lat && existingFlags.stop_lng) {
-                setStudentLocation({ lat: existingFlags.stop_lat, lng: existingFlags.stop_lng, accuracy: 50 });
-              }
-              console.log("✅ Existing waiting flag found:", existingFlags);
-            }
-          })
-          .catch(err => {
-            console.error("Error fetching wait flag via api:", err);
-          });
-        queries.push(waitingFlagPromise);
-
-        // Fetch all independently
+        // The versioned status snapshot owns pickup recovery.
         await Promise.all(queries);
 
         // Fallback: If bus or route is still missing, fetch comprehensive dashboard data from Supabase API
         if (!fetchedBus || !fetchedRoute) {
           try {
+            const idToken = await currentUser.getIdToken();
             const dashRes = await fetch('/api/student/dashboard-data', {
               headers: { 'Authorization': `Bearer ${idToken}` }
             });
@@ -455,16 +317,24 @@ function TrackBusLive() {
   }, [wsConnected]);
 
   const activeTripIdRef = useRef<string | null>(null);
-  const tripRevision = useRef(0);
+  const activeGenerationRef = useRef<number | null>(null);
+  const endedGenerationRef = useRef<number | null>(null);
+  const requestTripSnapshotRef = useRef<() => void>(() => {});
+  const lastTerminalToastRef = useRef<string | null>(null);
+  const addToastRef = useRef(addToast);
+  const currentPickupIdRef = useRef(currentFlagId);
+  useEffect(() => { currentPickupIdRef.current = currentFlagId; }, [currentFlagId]);
+  useEffect(() => { addToastRef.current = addToast; }, [addToast]);
   useEffect(() => {
     setBusLocation(null);
     setTripActive(null);
     lastWsTelemetryMsRef.current = 0;
   }, [targetBusId, currentUser?.uid]);
-  const tripActiveRef = useRef(tripActive);
   useEffect(() => {
-    tripActiveRef.current = tripActive;
-  }, [tripActive]);
+    activeTripIdRef.current = null;
+    activeGenerationRef.current = null;
+    endedGenerationRef.current = null;
+  }, [targetBusId, currentUser?.uid]);
 
   // Keep presence in sync on shared wsClient whenever targetBusId becomes available
   useEffect(() => {
@@ -494,105 +364,64 @@ function TrackBusLive() {
       const evt = payload.event;
 
       if (evt === 'wait_response') {
+        if (!activeTripIdRef.current || payload.tripId !== activeTripIdRef.current ||
+            !isMatchingBusId(payload.busId, targetBusId)) return;
         const msg = payload.response === 'accepted' ? 'Driver will wait for you!' : 'Driver could not wait. Please proceed to the stop.';
         addToast(msg, payload.response === 'accepted' ? 'success' : 'info');
         return;
       }
 
-      if (evt === 'flag_acknowledged') {
-        // Driver acknowledged the flag — toast only, do NOT clear isWaiting yet
-        addToast("👋 Driver has acknowledged your waiting flag!", "success");
-        return;
-      }
-
-      if (evt === 'waiting_flag_removed' || payload.status === 'cancelled' || payload.status === 'boarded') {
-        setIsWaiting(false);
-        setCurrentFlagId(null);
-        addToast("🎉 You've been picked up! Have a safe journey.", "success");
-        return;
+      if (evt?.startsWith('waiting_flag_') || evt === 'flag_acknowledged') {
+        requestTripSnapshotRef.current();
       }
     });
 
     return () => { unsub(); };
-  }, [currentUser?.uid, wsClientReady, addToast]);
+  }, [currentUser?.uid, targetBusId, wsClientReady, addToast]);
 
   // Live packets and periodic authenticated snapshots share the same display timestamp guard.
-  const {
-    currentLocation: hookBusLocation,
-    loading: busLocationLoading
-  } = useBusLocation(targetBusId, undefined, wsClient);
+  const hookBusLocation = useBusLocation(targetBusId, wsClient);
 
 
   // Update local busLocation state whenever hook location changes (monotonic guard)
   useEffect(() => {
-    if (!hookBusLocation) return;
+    if (!hookBusLocation || !isMatchingBusId(hookBusLocation.busId, targetBusId)) return;
+    if ((hookBusLocation.ownershipGeneration ?? -1) > (activeGenerationRef.current ?? -1)) {
+      requestTripSnapshotRef.current();
+      return;
+    }
+    if (!activeTripIdRef.current || hookBusLocation.tripId !== activeTripIdRef.current ||
+        hookBusLocation.ownershipGeneration !== activeGenerationRef.current) return;
     lastWsTelemetryMsRef.current = Date.now();
     setBusLocation((prev: any) => {
-      if (!prev) return hookBusLocation;
+      if (!prev || prev.tripId !== hookBusLocation.tripId || prev.ownershipGeneration !== hookBusLocation.ownershipGeneration) return hookBusLocation;
       const prevTs = parseTimestampMs(prev.timestamp);
       const hookTs = parseTimestampMs(hookBusLocation.timestamp);
-      if (hookTs >= prevTs) return hookBusLocation;
+      if (hookTs > prevTs) return hookBusLocation;
       return prev;
     });
-  }, [hookBusLocation]);
+  }, [hookBusLocation, targetBusId]);
+
+  useEffect(() => {
+    if (!busLocation) {
+      (window as any).__itmsLastBusLocation = null;
+      return;
+    }
+    const applied = { ...busLocation, appliedAtMs: Date.now() };
+    (window as any).__itmsLastBusLocation = applied;
+    (window as any).__itmsBusLocationHistory = ((window as any).__itmsBusLocationHistory || []).concat([applied]).slice(-100);
+  }, [busLocation]);
 
   // Subscribe to trip status events via WebSocket
   useEffect(() => {
     if (!targetBusId || !wsClient) return;
 
     wsClient.setPresence({ busId: targetBusId });
-    const unsub = wsClient.subscribe(`trip-status-${targetBusId}`, (payload: any) => {
-      console.log("🚦 Trip status broadcast:", payload);
-      lastWsTelemetryMsRef.current = Date.now();
-      const data = payload.payload || payload;
-      const eventType = data.event || payload.event;
-      if (eventType === "trip_started" || data.status === "active") {
-        const studentShift = studentData?.shift || studentData?.student_shift;
-        if (!studentShift || (data.shift && !isShiftCompatible(studentShift, data.shift))) {
-          tripRevision.current++;
-          setTripActive(false);
-          setBusLocation(null);
-          console.log(`ℹ️ Ignoring trip_started broadcast for bus ${targetBusId} due to shift mismatch (student: ${studentShift}, trip: ${data.shift})`);
-          return;
-        }
-        tripRevision.current++;
-        setBusLocation(null);
-        activeTripIdRef.current = data.tripId || data.trip_id || null;
-        setTripActive(true);
-        addToast(`🚌 Trip started for ${formatIdForDisplay(data.routeId || data.busId || targetBusId)}!`, "success");
-      } else if (eventType === "trip_ended" || data.status === "ended") {
-        const ended = data.tripId || data.trip_id;
-        if (ended && activeTripIdRef.current && activeTripIdRef.current !== ended) return;
-        activeTripIdRef.current = null;
-        tripRevision.current++;
-        setTripActive(false);
-        setBusLocation(null);
-        setIsFullScreenMap(false);
-        setIsWaiting(false);
-        setCurrentFlagId(null);
-        setPendingRaise(false);
-        setCountdown(5);
-        isSubmittingFlagRef.current = false;
-        setSubmittingFlag(false);
-        if (typeof window !== 'undefined') {
-          (window as any).__itmsLastBusLocation = null;
-          (window as any).__itmsMarkerPosition = null;
-        }
-        addToast(`🏁 Trip for ${formatIdForDisplay(data.busNumber || data.busId || targetBusId)} has ended`, "success");
-      }
-    });
+    const unsubscribe = wsClient.subscribe(`trip-status-${targetBusId}`, () => requestTripSnapshotRef.current());
+    return unsubscribe;
+  }, [targetBusId, wsClient]);
 
-    return () => {
-      unsub();
-    };
-  }, [targetBusId, wsClient, studentData, addToast]);
-
-  // Optimization 2: Smart WebSocket-Aware Polling Suppression
-  // - WebSocket healthy & receiving 2s frames: background safety poll slows to 120s (2 minutes),
-  //   cutting steady-state HTTP polling load by 80%+.
-  // - WebSocket disconnected/reconnecting: 10s recovery poll.
-  // - WebSocket connected but silent (>20s): 25s check.
-  // - Instant out-of-band sync on mount, tab wake (visibilitychange), and WS reconnect.
+  // Periodic authority checks also recover the last event if the socket stays connected.
   useEffect(() => {
     if (!targetBusId || !currentUser) return;
 
@@ -600,9 +429,15 @@ function TrackBusLive() {
     let timerId: NodeJS.Timeout | null = null;
     let inFlight = false;
     let lastCheckTime = 0;
+    let refreshRequested = false;
 
-    const checkActiveTrip = async (force = false) => {
-      if (!isMounted || inFlight) return;
+    const checkActiveTrip = async () => {
+      if (!isMounted) return;
+      if (inFlight) {
+        refreshRequested = true;
+        return;
+      }
+      if (timerId) clearTimeout(timerId);
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         if (isMounted) {
           timerId = setTimeout(checkActiveTrip, 5000);
@@ -613,15 +448,6 @@ function TrackBusLive() {
       const now = Date.now();
       const hasRecentTelemetry = wsConnectedRef.current && (now - lastWsTelemetryMsRef.current < 20000);
 
-      // If WebSocket is actively receiving live 2s telemetry and trip is known active,
-      // skip redundant HTTP poll to trip-status and schedule next check in 120s.
-      if (!force && hasRecentTelemetry && tripActiveRef.current) {
-        if (isMounted) {
-          timerId = setTimeout(checkActiveTrip, 120000);
-        }
-        return;
-      }
-
       // Throttle rapid consecutive calls
       if (now - lastCheckTime < 2500) {
         if (isMounted) {
@@ -630,7 +456,6 @@ function TrackBusLive() {
         return;
       }
 
-      const requestRevision = tripRevision.current;
       inFlight = true;
       lastCheckTime = now;
 
@@ -641,9 +466,10 @@ function TrackBusLive() {
           signal: AbortSignal.timeout(10_000),
         });
 
-        if (!isMounted || requestRevision !== tripRevision.current) return;
+        if (!isMounted) return;
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
+            activeTripIdRef.current = null;
             setBusLocation(null);
             setTripActive(null);
           }
@@ -651,17 +477,29 @@ function TrackBusLive() {
         }
 
         const result = await response.json();
-        if (!isMounted || tripRevision.current !== requestRevision || typeof result.tripActive !== 'boolean') return;
-        if (force) {
+        if (!isMounted || typeof result.tripActive !== 'boolean') return;
+        const generation = result.authorityGeneration;
+        if (!shouldApplyTripSnapshot(generation, result.tripActive, activeGenerationRef.current, endedGenerationRef.current)) return;
+        if (result.tripActive && (!result.tripData?.tripId || result.tripData.ownershipGeneration !== generation)) return;
+
+        if (result.pickupStatus !== 'unavailable') {
+          const outcome = result.recentPickupOutcome;
+          if (outcome?.status === 'boarded' && outcome.id === currentPickupIdRef.current
+              && lastTerminalToastRef.current !== outcome.id) {
+            lastTerminalToastRef.current = outcome.id;
+            addToastRef.current("You've been marked boarded. Have a safe journey.", "success");
+          }
           setIsWaiting(Boolean(result.activeWaitingFlag));
           setCurrentFlagId(result.activeWaitingFlag?.id ?? null);
+          setFlagStatus(result.activeWaitingFlag?.status ?? (outcome?.status === 'boarded' ? 'boarded' : null));
         }
 
         if (result.tripActive) {
           activeTripIdRef.current = result.tripData?.tripId || null;
+          activeGenerationRef.current = generation;
           setTripActive(true);
           if (!result.tripData?.current_location) {
-            setBusLocation((prev: any) => prev?.tripId === result.tripData?.tripId ? prev : null);
+            setBusLocation(null);
           } else {
             const loc = result.tripData.current_location;
             if (loc && loc.lat && loc.lng && parseTimestampMs(loc.timestamp) > 0) {
@@ -675,31 +513,34 @@ function TrackBusLive() {
                 accuracy: loc.accuracy,
                 timestamp: loc.timestamp,
                 tripId: result.tripData.tripId,
+                ownershipGeneration: generation,
               };
 
               setBusLocation((prev: any) => {
-                if (!prev || (prev.tripId && prev.tripId !== newLoc.tripId)) return newLoc;
+                if (!prev || prev.tripId !== newLoc.tripId || prev.ownershipGeneration !== generation) return newLoc;
                 const prevTs = parseTimestampMs(prev.timestamp);
                 const newTs = parseTimestampMs(newLoc.timestamp);
                 if (newTs > prevTs) return newLoc;
                 return prev;
               });
 
-              if (typeof window !== 'undefined') {
-                const prev = (window as any).__itmsLastBusLocation;
-                const prevTs = prev ? parseTimestampMs(prev.timestamp) : 0;
-                const newTs = parseTimestampMs(newLoc.timestamp);
-                if (newTs > prevTs) {
-                  (window as any).__itmsLastBusLocation = { ...newLoc, appliedAtMs: Date.now() };
-                }
-              }
             }
           }
         } else {
+          const hadActiveTrip = activeTripIdRef.current !== null;
+          activeGenerationRef.current = generation;
+          if (result.reason !== 'shift_mismatch') endedGenerationRef.current = generation;
+          activeTripIdRef.current = null;
           setTripActive(false);
           setBusLocation(null);
+          if (hadActiveTrip) {
+            setIsFullScreenMap(false);
+            setPendingRaise(false);
+            setCountdown(5);
+            isSubmittingFlagRef.current = false;
+            setSubmittingFlag(false);
+          }
           if (typeof window !== 'undefined') {
-            (window as any).__itmsLastBusLocation = null;
             (window as any).__itmsMarkerPosition = null;
           }
         }
@@ -710,7 +551,8 @@ function TrackBusLive() {
       } finally {
         inFlight = false;
         if (isMounted) {
-          const nextDelay = wsConnectedRef.current ? (hasRecentTelemetry ? 120000 : 25000) : 10000;
+          const nextDelay = refreshRequested ? 3000 : wsConnectedRef.current ? (hasRecentTelemetry ? 120000 : 25000) : 10000;
+          refreshRequested = false;
           timerId = setTimeout(checkActiveTrip, nextDelay);
         }
       }
@@ -719,7 +561,7 @@ function TrackBusLive() {
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible' && isMounted) {
         if (timerId) clearTimeout(timerId);
-        checkActiveTrip(true);
+        void checkActiveTrip();
       }
     };
 
@@ -727,11 +569,13 @@ function TrackBusLive() {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
+    requestTripSnapshotRef.current = () => { void checkActiveTrip(); };
     window.addEventListener('online', handleVisibilityChange);
-    checkActiveTrip(true);
+    void checkActiveTrip();
 
     return () => {
       isMounted = false;
+      requestTripSnapshotRef.current = () => {};
       window.removeEventListener('online', handleVisibilityChange);
       if (timerId) clearTimeout(timerId);
       if (typeof document !== 'undefined') {
@@ -764,41 +608,20 @@ function TrackBusLive() {
     const busLat = busLocation.lat;
     const busLng = busLocation.lng;
 
-    // Rule CRIT-09: Calculate ETA to the student's assigned bus stop, NOT their phone GPS coordinates.
-    // If a student is at home eating breakfast, phone GPS yields misleading "bedroom ETA" while the
-    // bus may already be approaching their physical stop.
-    const assignedStopName = studentData?.stop_name || studentData?.stopName;
-    const assignedStop = routeData?.stops?.find((s: any) =>
-      (s.stop_name || s.name)?.trim().toLowerCase() === assignedStopName?.trim().toLowerCase()
-    );
-    const targetLat = assignedStop?.lat ?? studentData?.stop_lat ?? studentLocation?.lat;
-    const targetLng = assignedStop?.lng ?? studentData?.stop_lng ?? studentLocation?.lng;
+    const targetLat = studentLocation?.lat;
+    const targetLng = studentLocation?.lng;
 
     if (busLat && busLng && targetLat && targetLng) {
       const distance = calculateDistance(busLat, busLng, targetLat, targetLng);
       setDistanceToBus(distance);
 
-      // Calculate ETA assuming average speed of 25 km/h in city traffic
-      const avgSpeedKmh = busLocation.speed && busLocation.speed > 5 ? busLocation.speed : 25;
-      const timeHours = distance / avgSpeedKmh;
-      const timeMinutes = Math.round(timeHours * 60);
-
-      if (timeMinutes < 1) {
-        setEta("< 1 min");
-      } else if (timeMinutes === 1) {
-        setEta("1 min");
-      } else if (timeMinutes < 60) {
-        setEta(`${timeMinutes} mins`);
-      } else {
-        const hours = Math.floor(timeMinutes / 60);
-        const mins = timeMinutes % 60;
-        setEta(`${hours}h ${mins}m`);
-      }
+      // Straight-line distance and instantaneous speed do not establish a road ETA.
+      setEta(null);
 
       // Show toast when bus is within 100m (0.1 km) of the designated stop
       if (distance <= 0.1 && !hasShownArrivalToastRef.current && tripActive) {
         hasShownArrivalToastRef.current = true;
-        addToast("🚌 Your bus is about to arrive at your stop! Be ready.", "success");
+        addToast("🚌 Your bus is near your pickup location.", "success");
       }
 
       // Reset the toast flag when bus is more than 500m away (so it can show again on next approach)
@@ -815,35 +638,11 @@ function TrackBusLive() {
     if (!client) return;
 
     const unsub = client.subscribe(`waiting_flags_${targetBusId}`, (payload: any) => {
-      const flagStudentUid = payload.student_uid || payload.studentUid;
-      if (flagStudentUid !== currentUser.uid) return;
-      console.log("📡 Waiting flag change received:", payload);
-
-      const evt = payload.event;
-
-      if (
-        evt === 'waiting_flag_removed' ||
-        payload.status === 'boarded' ||
-        payload.status === 'cancelled' ||
-        payload.status === 'picked_up'
-      ) {
-        setIsWaiting(false);
-        setCurrentFlagId(null);
-        const reason = payload.reason;
-        if (reason === 'trip_ended') {
-          addToast("🚌 Trip has ended. Your waiting flag was cleared.", "info");
-        } else if (evt === 'waiting_flag_removed' || payload.status === 'boarded' || payload.status === 'picked_up') {
-          addToast("🎉 You've been picked up! Have a safe journey.", "success");
-        } else {
-          addToast("Your waiting flag has been cleared.", "info");
-        }
-      } else if (payload.status === "acknowledged" || evt === 'waiting_flag_acknowledged') {
-        addToast("👋 Driver has acknowledged your waiting flag!", "success");
-      }
+      if ((payload.student_uid || payload.studentUid) === currentUser.uid) requestTripSnapshotRef.current();
     });
 
     return () => { unsub(); };
-  }, [currentUser?.uid, targetBusId, wsClientReady, addToast]);
+  }, [currentUser?.uid, targetBusId, wsClientReady]);
 
 
 
@@ -876,11 +675,6 @@ function TrackBusLive() {
           position = await new Promise<GeolocationPosition>((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(
               (pos) => {
-                console.log("✅ Location obtained:", {
-                  lat: pos.coords.latitude,
-                  lng: pos.coords.longitude,
-                  accuracy: pos.coords.accuracy
-                });
                 resolve(pos);
               },
               reject,
@@ -1004,15 +798,15 @@ function TrackBusLive() {
       if (response.ok && result.success) {
         setIsWaiting(true);
         setCurrentFlagId(result.flagId);
-        addToast("✅ Waiting flag raised! Driver has been notified.", "success");
+        setFlagStatus(result.flag?.status || 'raised');
+        addToast(result.flag?.dispatch_review ? "Pickup request saved for dispatch review." : "Pickup request saved.", "success");
       } else if (response.status === 409 && result.existingFlagId) {
         // Handle existing flag (conflict) gracefully - restore state
-        console.log("⚠️ Flag already exists, restoring state:", result);
         setIsWaiting(true);
         setCurrentFlagId(result.existingFlagId);
+        setFlagStatus('raised');
         addToast("You already have an active waiting flag for this bus.", "info");
       } else {
-        console.error("❌ Error raising waiting flag:", result);
         addToast(result.error || result.message || `Failed to raise waiting flag (${response.status})`, "error");
       }
     } catch (error: any) {
@@ -1071,6 +865,7 @@ function TrackBusLive() {
 
       setIsWaiting(false);
       setCurrentFlagId(null);
+      setFlagStatus(null);
       setEta(null);
       setDistanceToBus(null);
       sessionStorage.removeItem(`notified_arrival_${currentFlagId}`);
@@ -1102,7 +897,7 @@ function TrackBusLive() {
   };
 
 
-  const isInitialLoading = loading || (dataLoading && (!busData || !routeData));
+  const isInitialLoading = loading || (dataLoading && !busData);
 
   if (isInitialLoading) {
     return (
@@ -1163,7 +958,7 @@ function TrackBusLive() {
     );
   }
 
-  if (!busData || !routeData) {
+  if (!busData) {
     return (
       <div className="container mx-auto p-6">
         <Card>
@@ -1177,6 +972,8 @@ function TrackBusLive() {
       </div>
     );
   }
+
+  const resolvedRouteName = routeData?.routeName || routeData?.route_name || busData?.routeName || busData?.route_name || 'Assigned Bus Route';
 
   return (
     <ErrorBoundary>
@@ -1276,7 +1073,7 @@ function TrackBusLive() {
                   onShowQrCode={() => setShowQrCode(true)}
                   currentLocation={hasFreshFix ? busLocation : null}
                   speed={hasFreshFix ? busLocation?.speed : undefined}
-                  loading={busLocationLoading}
+                  loading={tripActive === null}
                   route_stops={routeData?.stops?.map((s: { name: string; lat: number; lng: number; sequence?: number }) => ({
                     name: s.name,
                     lat: s.lat,
@@ -1330,7 +1127,7 @@ function TrackBusLive() {
                       <div className="w-[1px] bg-slate-200 dark:bg-slate-700 mx-4" />
                       <div className="flex-1">
                         <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Route</p>
-                        <p className="font-bold text-lg text-slate-800 dark:text-white">{routeData.routeName}</p>
+                        <p className="font-bold text-lg text-slate-800 dark:text-white">{resolvedRouteName}</p>
                       </div>
                     </div>
                   </CardContent>
@@ -1383,12 +1180,43 @@ function TrackBusLive() {
                   </div>
 
                   {isWaiting && (
-                    <div className="bg-blue-500/10 border border-blue-500/20 rounded-xl p-3 flex items-center justify-between">
-                      <p className="text-xs text-blue-600 dark:text-blue-400 font-bold flex items-center gap-2">
+                    <div className={`border rounded-xl p-3 flex items-center justify-between gap-2 ${
+                      flagStatus === 'acknowledged'
+                        ? 'bg-emerald-500/10 border-emerald-500/20'
+                        : 'bg-blue-500/10 border-blue-500/20'
+                    }`}>
+                      <p className={`text-xs font-bold flex items-center gap-2 ${
+                        flagStatus === 'acknowledged'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-blue-600 dark:text-blue-400'
+                      }`}>
                         <Flag className="h-3.5 w-3.5" />
-                        Driver Notified (Flag Active)
+                        {flagStatus === 'acknowledged' ? 'Driver Acknowledged Your Request' : 'Pickup Request Active'}
                       </p>
-                      <span className="text-[10px] bg-blue-500 text-white px-2 py-0.5 rounded-full font-bold">Active</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`text-[10px] text-white px-2 py-0.5 rounded-full font-bold ${
+                          flagStatus === 'acknowledged' ? 'bg-emerald-600' : 'bg-blue-500'
+                        }`}>
+                          {flagStatus === 'acknowledged' ? 'Acknowledged' : 'Active'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleRemoveWaitingFlag}
+                          disabled={submittingFlag}
+                          className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {!isWaiting && flagStatus === 'boarded' && (
+                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3 flex items-center justify-between">
+                      <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-2">
+                        <Flag className="h-3.5 w-3.5" />
+                        Marked Boarded by Driver
+                      </p>
+                      <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded-full font-bold">Boarded</span>
                     </div>
                   )}
 
@@ -1609,9 +1437,7 @@ function TrackBusLive() {
 export default function StudentTrackBusPage() {
   return (
     <TransportEntitlementGuard>
-      <LocationPermissionGate role="student">
         <TrackBusLive />
-      </LocationPermissionGate>
     </TransportEntitlementGuard>
   );
 }

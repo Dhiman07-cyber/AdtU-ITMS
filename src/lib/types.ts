@@ -41,6 +41,9 @@ export interface Student {
   sessionDuration?: number | string;
   sessionStartYear?: number;
   sessionEndYear?: number;
+  academicPolicyRevisionId?: string;
+  academicPolicySnapshot?: Record<string, unknown>;
+  academicPolicyBoundAt?: string;
   validUntil?: string;
   pickupPoint?: string;
 

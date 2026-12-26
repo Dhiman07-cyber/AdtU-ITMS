@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockFrom = vi.hoisted(() => vi.fn());
+const mockRpc = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/supabase-server', () => ({
-  getSupabaseServer: vi.fn(() => ({ from: mockFrom })),
+  getSupabaseServer: vi.fn(() => ({ from: mockFrom, rpc: mockRpc })),
 }));
 
 vi.mock('@/lib/security/api-security', () => ({
@@ -123,7 +124,7 @@ describe('POST /api/driver/device-session', () => {
 
       expect(data.isCurrentDevice).toBe(false);
       expect(data.hasActiveSession).toBe(true);
-      expect(data.otherDeviceId).toBe('dev_B');
+      expect(data.otherDeviceId).toBeUndefined();
     });
 
     it('treats session as inactive when last_active_at is older than 30 seconds', async () => {
@@ -160,13 +161,13 @@ describe('POST /api/driver/device-session', () => {
   });
 
   describe('action: register', () => {
-    it('successfully upserts device session with onConflict user_id,feature and 24h expiration', async () => {
+    it('preserves the generic feature upsert and 24-hour expiration', async () => {
       const mockUpsert = vi.fn().mockResolvedValue({ error: null });
       mockFrom.mockReturnValue({
         upsert: mockUpsert,
       });
 
-      const body = { action: 'register', feature: 'driver_location_share', deviceId: 'dev_A' };
+      const body = { action: 'register', feature: 'student_location_view', deviceId: 'dev_A' };
       const req = new Request('http://localhost/api/driver/device-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -182,7 +183,7 @@ describe('POST /api/driver/device-session', () => {
         expect.objectContaining({
           user_id: 'driver_001',
           device_id: 'dev_A',
-          feature: 'driver_location_share',
+          feature: 'student_location_view',
           last_active_at: expect.any(String),
           last_active: expect.any(String),
           expires_at: expect.any(String),
@@ -194,11 +195,30 @@ describe('POST /api/driver/device-session', () => {
         }
       );
     });
+
+    it.each([
+      [true, 200],
+      [false, 409],
+    ])('returns the guarded driver registration outcome %s', async (success, status) => {
+      mockRpc.mockResolvedValue({ data: { success, error: 'Another device owns the current trip' }, error: null });
+      const body = { action: 'register', feature: 'driver_location_share', deviceId: 'dev_A' };
+      const req = new Request('http://localhost/api/driver/device-session', { method: 'POST' });
+      const response = await (POST as any)(req, { auth: dummyAuth, body });
+      expect(response.status).toBe(status);
+      expect(mockRpc).toHaveBeenCalledExactlyOnceWith('register_driver_location_session', {
+        p_driver_uid: 'driver_001', p_device_id: 'dev_A',
+      });
+      expect(mockFrom).not.toHaveBeenCalled();
+    });
   });
 
   describe('action: heartbeat', () => {
     it('updates last_active_at, last_active, and expires_at for user+feature+device', async () => {
-      const mockEqDevice = vi.fn().mockResolvedValue({ error: null });
+      const mockEqDevice = vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue({
+          maybeSingle: vi.fn().mockResolvedValue({ data: { device_id: 'dev_A' }, error: null }),
+        }),
+      });
       const mockEqFeature = vi.fn().mockReturnValue({ eq: mockEqDevice });
       const mockEqUser = vi.fn().mockReturnValue({ eq: mockEqFeature });
       const mockUpdate = vi.fn().mockReturnValue({ eq: mockEqUser });
@@ -229,6 +249,22 @@ describe('POST /api/driver/device-session', () => {
       expect(mockEqUser).toHaveBeenCalledWith('user_id', 'driver_001');
       expect(mockEqFeature).toHaveBeenCalledWith('feature', 'driver_location_share');
       expect(mockEqDevice).toHaveBeenCalledWith('device_id', 'dev_A');
+    });
+
+    it('returns a conflict when the heartbeat updates no session', async () => {
+      const query = {
+        eq: vi.fn(() => query),
+        select: vi.fn(() => query),
+        maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+      mockFrom.mockReturnValue({ update: vi.fn(() => query) });
+      const body = { action: 'heartbeat', feature: 'driver_location_share', deviceId: 'dev_A' };
+      const req = new Request('http://localhost/api/driver/device-session', { method: 'POST' });
+
+      const res = await (POST as any)(req, { auth: dummyAuth, body });
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ success: false });
     });
   });
 

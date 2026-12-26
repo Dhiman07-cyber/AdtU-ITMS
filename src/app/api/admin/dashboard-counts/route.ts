@@ -1,12 +1,13 @@
-import { getSystemConfig } from '@/domains/admin';
+import { resolveCurrentAcademicPolicyRevision } from '@/domains/calendar/services/academic-policy.service';
 import { getAllBuses } from '@/domains/fleet';
 import * as routeService from '@/domains/route';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
 import { adminDb } from '@/lib/firebase-admin';
+import { getCurrentBusFee } from '@/lib/bus-fee-service';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { getSupabaseServer } from '@/lib/supabase-server';
+import { deriveAcademicLifecycle } from '@/lib/utils/deadline-computation';
 import { NextResponse } from 'next/server';
 
 /**
@@ -46,8 +47,7 @@ export const GET = withSecurity(
         feedbackSnap,
         statusSnap,
         paymentStats,
-        systemConfigResult,
-        deadlineConfig
+        academicPolicy
       ] = await Promise.all([
         safeQuery<any>(supabase.rpc('get_student_profile_counts'), { data: null, error: null }),
         safeQuery<any>(supabase.rpc('get_application_counts'), { data: null, error: null }),
@@ -56,10 +56,12 @@ export const GET = withSecurity(
         safeQuery(routeService.getAll(), []),
         adminDb ? safeQuery(adminDb.collection('feedback').where('created_at', '>=', sevenDaysAgo.toISOString()).count().get().then(snap => ({ data: () => ({ count: snap.data().count }) })), { data: () => ({ count: 0 }) }) : Promise.resolve({ data: () => ({ count: 0 }) }),
         safeQuery(supabase.from('active_trips').select('trip_id, bus_id, route_id, driver_id, start_time').eq('status', 'active').gt('expires_at', new Date().toISOString()), fallbackList),
-        safeQuery<any>(paymentsSupabaseService.getPaymentStats(), { totalRevenue: 0, onlinePayments: 0, offlinePayments: 0 }),
-        safeQuery(getSystemConfig(), null),
-        safeQuery<any>(getDeadlineConfig(), null)
+        paymentsSupabaseService.getPaymentStats(),
+        resolveCurrentAcademicPolicyRevision().catch(() => null)
       ]);
+      const currentBusFee = academicPolicy
+        ? await getCurrentBusFee(academicPolicy.academic_cycle_start_year, 'all').catch(() => null)
+        : null;
 
       // ── 2. Process Routes & Buses (from PG) ──
       const allRoutes = routesList || [];
@@ -117,17 +119,22 @@ export const GET = withSecurity(
       const totalRevenue = Number(paymentStats?.totalRevenue || 0);
 
       // ── 6. Config Dates ──
+      const lifecycle = academicPolicy
+        ? deriveAcademicLifecycle(
+            academicPolicy.policy.academicSessionStart.month,
+            academicPolicy.policy.academicSessionStart.day,
+            academicPolicy.academic_cycle_start_year + 1
+          )
+        : null;
+      const asDate = (date: Date | null | undefined) => date?.toISOString().slice(0, 10) ?? null;
       const configDates = {
-        academicYearEnd: deadlineConfig?.academicYear
-          ? `${new Date().getFullYear()}-${String((deadlineConfig.academicYear.anchorMonth ?? 5) + 1).padStart(2, '0')}-${String(deadlineConfig.academicYear.anchorDay ?? 30).padStart(2, '0')}`
-          : `${new Date().getFullYear()}-06-30`,
-        softBlock: deadlineConfig?.softBlock
-          ? `${new Date().getFullYear()}-${String((deadlineConfig.softBlock.month ?? 6) + 1).padStart(2, '0')}-${String(deadlineConfig.softBlock.day ?? 15).padStart(2, '0')}`
-          : `${new Date().getFullYear()}-07-15`,
-        hardBlock: deadlineConfig?.hardDelete
-          ? `${new Date().getFullYear()}-${String((deadlineConfig.hardDelete.month ?? 7) + 1).padStart(2, '0')}-${String(deadlineConfig.hardDelete.day ?? 1).padStart(2, '0')}`
-          : `${new Date().getFullYear()}-08-01`,
-        busFee: Number(systemConfigResult?.data?.busFee?.amount || 0)
+        academicCycleStartYear: academicPolicy?.academic_cycle_start_year ?? null,
+        academicPolicyRevision: academicPolicy?.revision ?? null,
+        academicYearEnd: asDate(lifecycle?.expiry),
+        softBlock: asDate(lifecycle?.softBlock),
+        hardBlock: asDate(lifecycle?.hardDelete),
+        busFee: currentBusFee?.amount ?? null,
+        feeRevision: currentBusFee?.version ?? null,
       };
 
       const payload = {

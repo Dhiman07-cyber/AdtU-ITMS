@@ -5,15 +5,18 @@
  * instance in with an admin-minted custom token, so every real guard
  * (auth context, role resolution, API calls, WS auth) runs as usual.
  */
-import { notFound, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState } from 'react';
+import { notFound } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 
 function SignInInner() {
-  const params = useSearchParams();
+  const started = useRef(false);
   const [state, setState] = useState('signing-in');
 
   useEffect(() => {
-    const token = params.get('token');
+    if (started.current) return;
+    started.current = true;
+    const token = new URLSearchParams(window.location.hash.slice(1)).get('token');
+    window.history.replaceState(null, '', window.location.pathname);
     if (!token) { setState('error: missing token'); return; }
     (async () => {
       try {
@@ -25,7 +28,7 @@ function SignInInner() {
         setState(`error: ${e?.message || e}`);
       }
     })();
-  }, [params]);
+  }, []);
 
   return (
     <div style={{ padding: 24, fontFamily: 'monospace' }}>
@@ -39,9 +42,5 @@ export default function E2eSignInPage() {
   // ponytail: allow in staging Docker image (NODE_ENV=production) when build arg is set
   const isStaging = process.env.NEXT_PUBLIC_E2E_STAGING === 'true';
   if (process.env.NODE_ENV === 'production' && !isStaging) notFound();
-  return (
-    <Suspense fallback={<div>loading…</div>}>
-      <SignInInner />
-    </Suspense>
-  );
+  return <SignInInner />;
 }

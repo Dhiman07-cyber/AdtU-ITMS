@@ -15,6 +15,7 @@ export interface PersonalStepProps extends StepProps {
   profilePhotoUrl: string;
   finalImageUrl: string | null;
   setShowProfileUpdateModal: (v: boolean) => void;
+  openPhotoEditor?: () => void;
   handleImageRemove: () => void;
 }
 
@@ -36,6 +37,7 @@ export interface PaymentStepProps extends StepProps {
   calculateTotalFee: (duration: number, shift: string) => number;
   handleSessionDurationChange: (value: string) => void;
   deadlineConfig: any;
+  availableAcademicCycles: Array<{ cycleStartYear: number; revision: number }>;
   applicationState: ApplicationState;
   checkFormCompletion: () => boolean;
   setPaymentCompleted: (v: boolean) => void;

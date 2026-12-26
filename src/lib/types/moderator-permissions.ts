@@ -69,6 +69,8 @@ export interface ModeratorPermissions {
   // OFFLINE PAYMENT OPERATIONS
   // ═══════════════════════════════════════════════
   payments: {
+    canViewPendingRenewals: boolean;     // View pending renewal requests
+    canViewTransactions: boolean;        // View transaction history
     canApproveOfflinePayment: boolean;   // Approve offline payments
     canRejectOfflinePayment: boolean;    // Reject offline payments
   };
@@ -117,6 +119,8 @@ export const DEFAULT_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canAppearInModeratorList: false,
   },
   payments: {
+    canViewPendingRenewals: true,
+    canViewTransactions: true,
     canApproveOfflinePayment: false,
     canRejectOfflinePayment: false,
   },
@@ -132,6 +136,7 @@ export const FULL_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canAdd: true,
     canEdit: true,
     canDelete: true,
+    canRevoke: true,
     canReassign: true,
   },
   drivers: {
@@ -139,6 +144,7 @@ export const FULL_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canAdd: true,
     canEdit: true,
     canDelete: true,
+    canRevoke: true,
     canReassign: true,
   },
   buses: {
@@ -162,6 +168,8 @@ export const FULL_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canAppearInModeratorList: true,
   },
   payments: {
+    canViewPendingRenewals: true,
+    canViewTransactions: true,
     canApproveOfflinePayment: true,
     canRejectOfflinePayment: true,
   },
@@ -207,6 +215,8 @@ export const ZERO_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canAppearInModeratorList: false,
   },
   payments: {
+    canViewPendingRenewals: false,
+    canViewTransactions: false,
     canApproveOfflinePayment: false,
     canRejectOfflinePayment: false,
   },
@@ -243,6 +253,26 @@ export const PERMISSION_CATEGORIES = {
       canReassign: 'Student Reassignment',
     },
   },
+  applications: {
+    label: 'Student Applications',
+    icon: 'ClipboardCheck',
+    color: 'orange',
+    permissions: {
+      canView: 'View Applications',
+      canApprove: 'Approve / Reject Applications',
+    },
+  },
+  payments: {
+    label: 'Student Payment Operations',
+    icon: 'CreditCard',
+    color: 'purple',
+    permissions: {
+      canViewPendingRenewals: 'View Pending Renewal Requests',
+      canViewTransactions: 'View Transaction History',
+      canApproveOfflinePayment: 'Approve Offline Payments',
+      canRejectOfflinePayment: 'Reject Offline Payments',
+    },
+  },
   drivers: {
     label: 'Driver Management',
     icon: 'UserCog',
@@ -257,7 +287,7 @@ export const PERMISSION_CATEGORIES = {
     },
   },
   buses: {
-    label: 'Bus Management',
+    label: 'Fleet Management',
     icon: 'Bus',
     color: 'amber',
     permissions: {
@@ -277,27 +307,6 @@ export const PERMISSION_CATEGORIES = {
       canAdd: 'Add Routes',
       canEdit: 'Edit Routes',
       canDelete: 'Delete Routes',
-    },
-  },
-  applications: {
-    label: 'Applications & Verification',
-    icon: 'ClipboardCheck',
-    color: 'orange',
-    permissions: {
-      canView: 'View Applications',
-      canApprove: 'Approve Applications',
-      canReject: 'Reject Applications',
-      canGenerateVerificationCode: 'Generate Verification Codes',
-      canAppearInModeratorList: 'Available for Student Application Review',
-    },
-  },
-  payments: {
-    label: 'Payment Operations',
-    icon: 'CreditCard',
-    color: 'purple',
-    permissions: {
-      canApproveOfflinePayment: 'Approve Offline Payments',
-      canRejectOfflinePayment: 'Reject Offline Payments',
     },
   },
 } as const;

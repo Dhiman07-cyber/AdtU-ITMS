@@ -122,13 +122,6 @@ function cleanConfigForStorage(config: Record<string, unknown>): Record<string, 
     }
   }
 
-  const busFee = cleaned.busFee as Record<string, unknown> | undefined;
-  if (busFee && Array.isArray(busFee.history)) {
-    if (busFee.history.length > 3) {
-      busFee.history = busFee.history.slice(-3);
-    }
-  }
-
   return cleaned;
 }
 
@@ -182,8 +175,19 @@ export async function updateSystemConfig(
   cleaned.lastUpdated = new Date().toISOString();
   cleaned.updatedBy = updatedByUid;
 
-  // 1. Write to PostgreSQL system_settings
-  await saveToPg('config', cleaned, updatedByUid);
+  // Fee revisions are stored and mutated only in bus_fee_revisions. Keep the
+  // legacy JSON field out of generic settings updates so stale pages cannot
+  // overwrite a newly published fee revision.
+  delete cleaned.busFee;
+  const supabase = getSupabase();
+  if (!supabase || !process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    throw new Error('[config.service] Supabase unavailable; cannot persist config');
+  }
+  const { error } = await (supabase.rpc as any)('patch_system_config_non_fee', {
+    p_patch: cleaned,
+    p_actor: updatedByUid,
+  });
+  if (error) throw new Error(`Failed to persist system config: ${error.message}`);
 
   configMemoryCache.delete('config');
   return cleaned as SystemConfig;
@@ -286,7 +290,6 @@ export async function getLegalConfig(type: 'privacy' | 'terms'): Promise<ConfigR
     updatedByUid: null,
   };
 
-  configMemoryCache.set(cacheKey, { data: fallback, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS });
   return fallback;
 }
 

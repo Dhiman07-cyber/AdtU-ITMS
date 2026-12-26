@@ -12,7 +12,7 @@ import { NextResponse } from 'next/server';
  * Returns trip data if found, null if not
  */
 export const POST = withSecurity(
-  async (_request, { auth }) => {
+  async (request, { auth }) => {
     const driverUid = auth.uid;
 
     const supabase = getSupabaseServer();
@@ -23,7 +23,7 @@ export const POST = withSecurity(
     const now = new Date().toISOString();
     const { data: myTrip, error } = await supabase
       .from('active_trips')
-      .select('trip_id, driver_id, bus_id, route_id, shift, start_time')
+      .select('trip_id, driver_id, bus_id, route_id, shift, start_time, device_id, ownership_generation')
       .eq('driver_id', driverUid)
       .eq('status', 'active')
       .gt('expires_at', now)
@@ -46,6 +46,8 @@ export const POST = withSecurity(
           busId: myTrip.bus_id,
           routeId: myTrip.route_id,
           shift: myTrip.shift,
+          ownershipGeneration: myTrip.ownership_generation,
+          matchesDevice: Boolean(myTrip.device_id && myTrip.device_id === request.headers.get('x-device-id')),
           driverUid: driverUid,
           busStatus: 'enroute'
         }

@@ -84,6 +84,8 @@ export default function AdminStudentsHub() {
   const { currentUser, userData, loading: authLoading } = useAuth();
   const { addToast } = useToast();
   const router = useRouter();
+  const isAdmin = userData?.role === "admin";
+  const basePath = isAdmin ? "/admin" : "/moderator";
 
   // Load students & buses via optimized collections
   const {
@@ -179,7 +181,7 @@ export default function AdminStudentsHub() {
     if (!authLoading && !currentUser) {
       router.push("/login");
     }
-    if (userData && userData.role !== "admin") {
+    if (userData && userData.role !== "admin" && userData.role !== "moderator") {
       router.push(`/${userData.role}`);
     }
   }, [currentUser, userData, authLoading, router]);
@@ -477,9 +479,8 @@ export default function AdminStudentsHub() {
       invalidateCollectionCache("students");
       await refreshStudents();
       addToast("Student record deleted successfully", "success");
-    } catch (error) {
-      console.error("Error deleting student:", error);
-      addToast("Failed to delete student", "error");
+    } catch (error: any) {
+      addToast(error?.message || "Failed to delete student", "error");
     } finally {
       setIsDeleting(false);
       setDeleteItem(null);
@@ -575,7 +576,7 @@ export default function AdminStudentsHub() {
     );
   }
 
-  if (!currentUser || !userData || userData.role !== "admin") {
+  if (!currentUser || !userData || (userData.role !== "admin" && userData.role !== "moderator")) {
     return null;
   }
 
@@ -621,7 +622,7 @@ export default function AdminStudentsHub() {
         {/* ── TOP 4 ROLE-SPECIFIC CONTROL CARDS (STUDENTS) ── */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 mt-4 sm:mt-5">
           {/* Card 1: Total Enrolled */}
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-blue-500/10 text-blue-500 border border-blue-500/20 shrink-0">
                 <Users className="w-4 h-4" />
@@ -638,7 +639,7 @@ export default function AdminStudentsHub() {
           </Card>
 
           {/* Card 2: Active Access */}
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 shrink-0">
                 <UserCheck className="w-4 h-4" />
@@ -655,7 +656,7 @@ export default function AdminStudentsHub() {
           </Card>
 
           {/* Card 3: Soft Blocked / Expired */}
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20 shrink-0">
                 <Clock className="w-4 h-4" />
@@ -672,7 +673,7 @@ export default function AdminStudentsHub() {
           </Card>
 
           {/* Card 4: Access Suspended */}
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20 shrink-0">
                 <UserX className="w-4 h-4" />
@@ -691,8 +692,8 @@ export default function AdminStudentsHub() {
       </div>
 
       {/* ── SEARCH & FILTERS ── */}
-      <Card className="bg-white dark:bg-gray-900 border-border shadow-sm">
-        <CardContent className="p-4 space-y-4">
+      <Card className="bg-white dark:bg-gray-900 border-border shadow-sm min-h-[calc(100dvh-240px)] flex flex-col">
+        <CardContent className="p-4 flex-1 flex flex-col min-h-0 space-y-4">
           <div className="flex flex-col md:flex-row gap-3">
             {/* Search Input */}
             <div className="relative flex-1">
@@ -808,13 +809,13 @@ export default function AdminStudentsHub() {
           </div>
 
           {/* ── STUDENTS TABLE ── */}
-          <div className="rounded-xl border border-slate-300/80 dark:border-gray-800 bg-[#EEF1F4] dark:bg-transparent overflow-hidden shadow-xs relative">
+          <div className="rounded-xl border border-slate-300/80 dark:border-gray-800 bg-[#EEF1F4] dark:bg-transparent overflow-hidden shadow-xs relative flex-1 flex flex-col min-h-0">
             {isPaginating && (
               <div className="absolute top-0 left-0 right-0 z-20 h-1 bg-blue-500/10 dark:bg-blue-400/10 overflow-hidden">
                 <div className="animate-progress w-full h-full bg-blue-500 dark:bg-blue-400 origin-left-right" />
               </div>
             )}
-            <div className={cn("overflow-x-auto min-h-[540px] transition-opacity duration-200", isPaginating && "opacity-60 pointer-events-none")}>
+            <div className={cn("flex-1 flex flex-col min-h-0 overflow-x-auto transition-opacity duration-200", isPaginating && "opacity-60 pointer-events-none")}>
               <Table className="w-full table-fixed min-w-[950px]">
                 <colgroup>
                   <col className="w-[22%]" />
@@ -836,23 +837,12 @@ export default function AdminStudentsHub() {
                     <TableHead className="w-[7%] text-[11px] font-bold py-2 text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
+                {(isLoading || uniqueFilteredStudents.length > 0) && (
                 <TableBody>
                   {isLoading && uniqueFilteredStudents.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={7} className="p-8">
                         <TableRowLoader rows={6} />
-                      </TableCell>
-                    </TableRow>
-                  ) : uniqueFilteredStudents.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={7} className="h-44 text-center">
-                        <div className="flex flex-col items-center justify-center space-y-2">
-                          <ShieldAlert className="w-8 h-8 text-muted-foreground/60" />
-                          <p className="text-sm font-medium text-foreground">No students found</p>
-                          <p className="text-xs text-muted-foreground">
-                            Try adjusting your search terms or filters.
-                          </p>
-                        </div>
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -1010,7 +1000,7 @@ export default function AdminStudentsHub() {
                                   <DropdownMenuSeparator className="bg-zinc-100 dark:bg-gray-800" />
                                   <DropdownMenuItem asChild>
                                     <Link
-                                      href={`/admin/students/view/${encodeURIComponent(student.uid || student.id)}`}
+                                      href={`${basePath}/students/view/${encodeURIComponent(student.uid || student.id)}`}
                                       className="text-xs cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5"
                                     >
                                       <Eye className="h-3.5 w-3.5 shrink-0 text-blue-500" />
@@ -1019,7 +1009,7 @@ export default function AdminStudentsHub() {
                                   </DropdownMenuItem>
                                   <DropdownMenuItem asChild>
                                     <Link
-                                      href={`/admin/students/edit/${encodeURIComponent(student.uid || student.id)}`}
+                                      href={`${basePath}/students/edit/${encodeURIComponent(student.uid || student.id)}`}
                                       className="text-xs cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5"
                                     >
                                       <Edit className="h-3.5 w-3.5 shrink-0 text-amber-500" />
@@ -1064,7 +1054,19 @@ export default function AdminStudentsHub() {
                     })
                   )}
                 </TableBody>
+                )}
               </Table>
+              {!isLoading && uniqueFilteredStudents.length === 0 && (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2 min-h-[220px]">
+                  <div className="h-12 w-12 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 flex items-center justify-center mb-1">
+                    <GraduationCap className="h-6 w-6 text-slate-400 dark:text-slate-400" />
+                  </div>
+                  <p className="text-sm font-medium text-foreground">No students found</p>
+                  <p className="text-xs text-muted-foreground">
+                    Try adjusting your search terms or filters.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1266,7 +1268,7 @@ export default function AdminStudentsHub() {
           {
             label: "Add New Student",
             icon: Plus,
-            href: "/admin/students/add",
+            href: `${basePath}/students/add`,
             color: "bg-blue-600 text-white",
           },
           {

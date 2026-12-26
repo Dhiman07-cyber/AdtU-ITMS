@@ -19,6 +19,7 @@ const {
   mockUpsertApprovalPayment,
   mockGetAllByState,
   mockFindByApplicationId,
+  mockAcademicPolicy,
 } = vi.hoisted(() => {
   return {
     mockRpc: vi.fn(),
@@ -38,6 +39,14 @@ const {
     mockUpsertApprovalPayment: vi.fn().mockResolvedValue({ id: 'on_pay_1' }),
     mockGetAllByState: vi.fn().mockResolvedValue([]),
     mockFindByApplicationId: vi.fn(),
+    mockAcademicPolicy: {
+      academicSessionStart: { month: 6, day: 1 },
+      academicYear: { anchorMonth: 5, anchorDay: 30 },
+      renewalDeadline: { month: 5, day: 15 },
+      softBlock: { month: 6, day: 15 },
+      hardDelete: { month: 7, day: 1 },
+      urgentWarningThreshold: { days: 14 },
+    },
   };
 });
 
@@ -130,6 +139,11 @@ vi.mock('@/lib/bus-fee-service', () => ({
   getCurrentBusFee: vi.fn().mockResolvedValue({ amount: 25000 }),
 }));
 
+// The activation test only invalidates this route's in-process cache.
+vi.mock('@/domains/fleet/services/capacity-cache', () => ({
+  invalidateCapacityCache: vi.fn(),
+}));
+
 vi.mock('@/domains/student', () => ({
   invalidateStudentAssignment: vi.fn().mockResolvedValue(undefined),
   invalidateStudentAssignmentCache: vi.fn().mockResolvedValue(undefined),
@@ -183,6 +197,13 @@ vi.mock('@/lib/deadline-config-service', () => ({
   }),
 }));
 
+vi.mock('@/domains/calendar/services/academic-policy.service', () => ({
+  validateAcademicPolicy: (policy: any) => Boolean(policy),
+  resolveCurrentAcademicPolicyRevision: vi.fn().mockResolvedValue({
+    id: 'policy-2026', academic_cycle_start_year: 2026, policy: mockAcademicPolicy,
+  }),
+}));
+
 vi.mock('../repositories/application.repository', () => ({
   findByApplicantUid: mockFindByApplicantUid,
   findAll: vi.fn().mockResolvedValue([]),
@@ -201,6 +222,19 @@ import { approve, approveUnauth } from '../services/application.service';
 import { getShiftDeltas, isValidStudentShift, normalizeShift } from '@/lib/utils/shift-utils';
 import { SeatReclaimRequiredError, update as updateStudentService } from '@/domains/student/services/student.service';
 import { computeFutureEligibleApproval, isUpcomingApplication, resolveApplicationType } from '@/lib/utils/application-eligibility';
+
+const offlineFeeSnapshot = {
+  currency: 'INR',
+  academicCycleStartYear: 2026,
+  purpose: 'new_registration',
+  feeRevisionId: 'fee-2026-1',
+  amountPerYearPaise: 2500000,
+  totalAmountPaise: 2500000,
+  durationYears: 1,
+  feeVersion: 1,
+  feeUpdatedAt: '2026-01-01T00:00:00.000Z',
+  capturedAt: '2026-01-01T00:00:00.000Z',
+};
 
 describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
   beforeEach(() => {
@@ -249,6 +283,20 @@ describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
             bus_id: 'BUS_01',
             shift: 'Morning',
             state: 'submitted',
+            session_start_year: 2026,
+            session_end_year: 2027,
+            academic_policy_revision_id: 'policy-2026',
+            academic_policy_snapshot: mockAcademicPolicy,
+            form_data: {
+              fullName: 'Queue Student',
+              enrollmentId: 'ADTU2026001',
+              sessionStartYear: 2026,
+              sessionEndYear: 2027,
+              durationYears: 1,
+              paymentMode: 'offline',
+              totalFee: 25000,
+              paymentInfo: { paymentMode: 'offline', amountPaid: 25000, feeSnapshot: offlineFeeSnapshot },
+            },
           },
         },
         error: null,
@@ -286,7 +334,20 @@ describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
             bus_id: 'bus_1',
             shift: 'Morning',
             state: 'submitted',
-            form_data: { fullName: 'Student Fail', sessionStartYear: 2026, sessionEndYear: 2027 },
+            session_start_year: 2026,
+            session_end_year: 2027,
+            academic_policy_revision_id: 'policy-2026',
+            academic_policy_snapshot: mockAcademicPolicy,
+            form_data: {
+              fullName: 'Student Fail',
+              enrollmentId: 'ADTU2026002',
+              sessionStartYear: 2026,
+              sessionEndYear: 2027,
+              durationYears: 1,
+              paymentMode: 'offline',
+              totalFee: 25000,
+              paymentInfo: { paymentMode: 'offline', amountPaid: 25000, feeSnapshot: offlineFeeSnapshot },
+            },
           },
         },
         error: null,
@@ -498,6 +559,9 @@ describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
         stop_name: 'Beltola Chariali',
         paymentMode: 'offline',
         targetSession: { startYear: 2026, endYear: 2027 },
+        sessionStartYear: 2026,
+        academicPolicyRevisionId: 'policy-2026',
+        academicPolicySnapshot: mockAcademicPolicy,
         formData: {
           fullName: 'Offline Commuter',
           enrollmentId: 'ADTU2026999',
@@ -507,11 +571,14 @@ describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
           stop_name: 'Beltola Chariali',
           paymentMode: 'offline',
           sessionInfo: { sessionStartYear: 2026, sessionEndYear: 2027 },
+          durationYears: 1,
+          totalFee: 25000,
+          paymentInfo: { paymentMode: 'offline', amountPaid: 25000, feeSnapshot: offlineFeeSnapshot },
         },
       };
 
       mockGetAllByState.mockResolvedValueOnce([testApp]);
-      mockFindByApplicationId.mockResolvedValueOnce(testApp);
+      mockFindByApplicationId.mockResolvedValue(testApp);
 
       const { activateUpcomingSessionApplications } = await import('@/lib/services/session-activation.service');
       const summary = await activateUpcomingSessionApplications({ trigger: 'cron' });
@@ -575,6 +642,9 @@ describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
         stop_name: 'Beltola Chariali',
         paymentMode: 'offline',
         targetSession: { startYear: 2026, endYear: 2027 },
+        sessionStartYear: 2026,
+        academicPolicyRevisionId: 'policy-2026',
+        academicPolicySnapshot: mockAcademicPolicy,
         formData: {
           fullName: 'Late Commuter',
           enrollmentId: 'ADTU2026888',
@@ -584,12 +654,15 @@ describe('Academic & Allocation Chaos Integrity Verification Suite', () => {
           stop_name: 'Beltola Chariali',
           paymentMode: 'offline',
           sessionInfo: { sessionStartYear: 2026, sessionEndYear: 2027 },
+          durationYears: 1,
+          totalFee: 25000,
+          paymentInfo: { paymentMode: 'offline', amountPaid: 25000, feeSnapshot: offlineFeeSnapshot },
         },
       };
 
       // Late verified application exists
       mockGetAllByState.mockResolvedValueOnce([lateVerifiedApp]);
-      mockFindByApplicationId.mockResolvedValueOnce(lateVerifiedApp);
+      mockFindByApplicationId.mockResolvedValue(lateVerifiedApp);
 
       const { activateUpcomingSessionApplications } = await import('@/lib/services/session-activation.service');
       const summary = await activateUpcomingSessionApplications({ trigger: 'cron' });

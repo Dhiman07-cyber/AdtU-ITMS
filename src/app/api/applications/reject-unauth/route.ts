@@ -5,13 +5,28 @@ import { RateLimits } from '@/lib/security/rate-limiter';
 import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import { NextResponse } from 'next/server';
 
+function getRequestOrigin(request: Request): string | undefined {
+  const originHeader = request.headers.get('origin');
+  if (originHeader) return originHeader;
+  const forwardedHost = request.headers.get('x-forwarded-host');
+  if (forwardedHost) {
+    const proto = request.headers.get('x-forwarded-proto') || 'https';
+    return `${proto}://${forwardedHost.split(',')[0].trim()}`;
+  }
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export const POST = withSecurity(
-  async (request, { auth }) => {
+  async (request, { auth, body }) => {
     const moderatorUid = auth.uid;
 
-    const body = await request.json();
-    const applicationId = body.applicationId || body.studentUid;
-    const reason = body.reason || 'Application rejected by moderator';
+    const parsedBody = (body || {}) as Record<string, any>;
+    const applicationId = parsedBody.applicationId || parsedBody.studentUid;
+    const reason = parsedBody.reason || 'Application rejected by moderator';
 
     if (!applicationId) {
       return NextResponse.json({ error: 'Missing required field: applicationId' }, { status: 400 });
@@ -38,7 +53,8 @@ export const POST = withSecurity(
         name: updaterInfo.name || 'Moderator',
         role: auth.role,
       },
-      reason
+      reason,
+      { appBaseUrl: getRequestOrigin(request) }
     );
 
     if (!result.success) {

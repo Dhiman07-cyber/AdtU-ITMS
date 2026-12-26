@@ -72,13 +72,13 @@ export function PremiumPageLoader({
 
   return (
     <div
-      className={`flex flex-col items-center justify-center w-full p-6 text-center relative overflow-hidden ${
+      className={`grid place-items-center w-full p-6 text-center overflow-hidden ${
         fullScreen
-          ? 'fixed inset-0 min-h-dvh bg-[#FFF6F3] dark:bg-slate-950 z-50'
-          : 'min-h-[calc(100dvh-48px)] flex-grow bg-[#FFF6F3] dark:bg-transparent'
+          ? 'fixed inset-0 h-dvh w-screen bg-[#FFF6F3] dark:bg-slate-950 z-50'
+          : 'relative min-h-[calc(100dvh-64px)] flex-grow bg-[#FFF6F3] dark:bg-transparent'
       } ${className}`}
     >
-      <div className="w-full flex flex-col items-center justify-center relative z-10">
+      <div className="flex flex-col items-center justify-center relative z-10">
         {content}
       </div>
     </div>
@@ -130,8 +130,8 @@ export function MobileTypewriterLoader({
 
   return (
     <div
-      className={`flex flex-col items-center justify-center w-full p-6 relative z-50 ${
-        fullScreen ? 'fixed inset-0 bg-[#05060e] min-h-dvh' : 'min-h-[250px]'
+      className={`grid place-items-center w-full p-6 z-50 ${
+        fullScreen ? 'fixed inset-0 bg-[#05060e] h-dvh w-screen' : 'relative min-h-[250px]'
       } ${className}`}
     >
       <div className="flex flex-col items-center gap-6 max-w-[280px] w-full text-center">
@@ -164,7 +164,7 @@ export function MobileTypewriterLoader({
 export function FullScreenLoader({ message: _message }: { message?: string }) {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs"
+      className="fixed inset-0 z-50 grid place-items-center h-dvh w-screen bg-black/40 backdrop-blur-xs"
       data-nextjs-scroll-focus-boundary
     >
       <AdtuLogoLoader size="lg" />
@@ -238,7 +238,7 @@ export function MiniLoader({ className = "" }: { className?: string }) {
  */
 export function PageLoader({ message: _message }: { message?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center min-h-[calc(100dvh-48px)] flex-grow w-full">
+    <div className="grid place-items-center min-h-[calc(100dvh-64px)] flex-grow w-full">
       <AdtuLogoLoader size="lg" />
     </div>
   );

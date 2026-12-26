@@ -1,0 +1,31 @@
+# Isolated, loopback-only integration services. No production environment file.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: local-integration-only
+      POSTGRES_DB: itms_integration
+    ports: ["127.0.0.1:55432:5432"]
+    mem_limit: 384m
+    shm_size: 64m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d itms_integration"]
+      interval: 3s
+      retries: 10
+  rest:
+    image: postgrest/postgrest:v13.0.8
+    environment:
+      PGRST_DB_URI: postgres://postgres:local-integration-only@db:5432/itms_integration
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: local-integration-jwt-secret-never-use-in-production
+      PGRST_DB_POOL: 5
+    ports: ["127.0.0.1:55433:3000"]
+    mem_limit: 128m
+    depends_on:
+      db: { condition: service_healthy }
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "48mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:56379:6379"]
+    mem_limit: 64m

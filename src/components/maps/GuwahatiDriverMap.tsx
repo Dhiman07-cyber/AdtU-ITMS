@@ -64,6 +64,7 @@ export default function GuwahatiDriverMap({
 }: GuwahatiDriverMapProps) {
   const [fatal, setFatal] = useState(false);
   const [fatalMsg, setFatalMsg] = useState<string | null>(null);
+  const [busOutOfBounds, setBusOutOfBounds] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [mapTheme, setMapTheme] = useState<"light" | "dark">("dark");
   const { theme: globalTheme } = useTheme();
@@ -103,9 +104,12 @@ export default function GuwahatiDriverMap({
 
   // Reset fatal state when trip state changes to ensure fresh map mount
   useEffect(() => {
-    if (!tripActive && fatal) {
-      setFatal(false);
-      setFatalMsg(null);
+    if (!tripActive) {
+      setBusOutOfBounds(false);
+      if (fatal) {
+        setFatal(false);
+        setFatalMsg(null);
+      }
     }
   }, [tripActive, fatal]);
 
@@ -189,10 +193,21 @@ export default function GuwahatiDriverMap({
           points={points}
           restrictToGuwahati={true}
           onFatalError={handleFatal}
+          onBusOutOfBounds={setBusOutOfBounds}
           followBus={tripActive}
           className="w-full h-full !rounded-none"
         />
       </div>
+
+      {busOutOfBounds && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30 max-w-[90%] sm:max-w-md px-3.5 py-2 rounded-xl bg-amber-950/90 border border-amber-500/40 text-amber-200 text-xs font-semibold shadow-lg backdrop-blur-md text-center"
+        >
+          Outside Guwahati map boundary — bus marker hidden until you enter the Guwahati corridor.
+        </div>
+      )}
 
       {isFullScreen ? (
         <>

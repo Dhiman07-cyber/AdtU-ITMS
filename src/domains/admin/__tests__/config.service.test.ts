@@ -11,9 +11,11 @@ process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://mock.supabase.co';
 
 const mockMaybeSingle = vi.fn();
 const mockUpsert = vi.fn();
+const mockRpc = vi.fn().mockResolvedValue({ error: null });
 
 vi.mock('@/lib/supabase-server', () => ({
   getSupabaseServer: () => ({
+    rpc: mockRpc,
     from: vi.fn(() => ({
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
@@ -116,24 +118,22 @@ describe('Config Service (PostgreSQL system_settings)', () => {
   });
 
   describe('updateSystemConfig', () => {
-    it('upserts merged config to PostgreSQL system_settings', async () => {
+    it('merges non-fee config through the locked database patch and excludes legacy busFee', async () => {
       mockMaybeSingle.mockResolvedValueOnce({
         data: null,
         error: null,
       });
-      mockUpsert.mockResolvedValueOnce({ error: null });
-
       await updateSystemConfig(
         { appName: 'Test', busFee: { amount: 100 } },
         'admin-uid',
       );
 
-      expect(mockUpsert).toHaveBeenCalledTimes(1);
-      const [payload] = mockUpsert.mock.calls[0];
-      expect(payload.key).toBe('config');
-      expect(payload.value.appName).toBe('Test');
-      expect(payload.value.busFee.amount).toBe(100);
-      expect(payload.updated_by).toBe('admin-uid');
+      expect(mockUpsert).not.toHaveBeenCalled();
+      expect(mockRpc).toHaveBeenCalledWith('patch_system_config_non_fee', expect.objectContaining({
+        p_actor: 'admin-uid',
+        p_patch: expect.objectContaining({ appName: 'Test', updatedBy: 'admin-uid' }),
+      }));
+      expect(mockRpc.mock.calls[0][1].p_patch).not.toHaveProperty('busFee');
     });
 
     it('merges partial update with existing config in PostgreSQL', async () => {
@@ -149,17 +149,15 @@ describe('Config Service (PostgreSQL system_settings)', () => {
         },
         error: null,
       });
-      mockUpsert.mockResolvedValueOnce({ error: null });
-
       await updateSystemConfig(
-        { busFee: { amount: 5500 } },
+        { renewalDeadline: '2027-08-15' },
         'admin-uid',
       );
 
-      expect(mockUpsert).toHaveBeenCalledTimes(1);
-      const [payload] = mockUpsert.mock.calls[0];
-      expect(payload.value.appName).toBe('Original');
-      expect(payload.value.busFee.amount).toBe(5500);
+      expect(mockRpc).toHaveBeenCalledWith('patch_system_config_non_fee', expect.objectContaining({
+        p_patch: expect.objectContaining({ appName: 'Original', renewalDeadline: '2027-08-15' }),
+      }));
+      expect(mockRpc.mock.calls[0][1].p_patch).not.toHaveProperty('busFee');
     });
   });
 

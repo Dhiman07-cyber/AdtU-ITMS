@@ -58,6 +58,7 @@ import {
   Edit,
   Eye,
   GitCompareArrows,
+  IdCard,
   Loader2,
   Lock,
   MoreHorizontal,
@@ -80,6 +81,8 @@ export default function AdminDriversHub() {
   const { currentUser, userData, loading: authLoading } = useAuth();
   const { addToast } = useToast();
   const router = useRouter();
+  const isAdmin = userData?.role === "admin";
+  const basePath = isAdmin ? "/admin" : "/moderator";
 
   // Load drivers & buses
   const {
@@ -451,7 +454,7 @@ export default function AdminDriversHub() {
     );
   }
 
-  if (!currentUser || !userData || userData.role !== "admin") {
+  if (!currentUser || !userData || (userData.role !== "admin" && userData.role !== "moderator")) {
     return null;
   }
 
@@ -496,7 +499,7 @@ export default function AdminDriversHub() {
 
         {/* ── TOP 4 ROLE-SPECIFIC CONTROL CARDS (DRIVERS) ── */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 mt-4 sm:mt-5">
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 shrink-0">
                 <Users className="w-4 h-4" />
@@ -512,7 +515,7 @@ export default function AdminDriversHub() {
             </CardContent>
           </Card>
 
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 shrink-0">
                 <UserCheck className="w-4 h-4" />
@@ -528,7 +531,7 @@ export default function AdminDriversHub() {
             </CardContent>
           </Card>
 
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20 shrink-0">
                 <UserX className="w-4 h-4" />
@@ -544,7 +547,7 @@ export default function AdminDriversHub() {
             </CardContent>
           </Card>
 
-          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0">
+          <Card className="bg-white dark:bg-gray-900 border-border shadow-xs py-0 cursor-pointer">
             <CardContent className="p-2.5 sm:p-3 flex flex-col items-center justify-center text-center gap-1">
               <div className="p-2 rounded-xl bg-purple-500/10 text-purple-500 border border-purple-500/20 shrink-0">
                 <Bus className="w-4 h-4" />
@@ -563,8 +566,8 @@ export default function AdminDriversHub() {
       </div>
 
       {/* ── SEARCH & FILTERS ── */}
-      <Card className="bg-white dark:bg-gray-900 border-border shadow-sm">
-        <CardContent className="p-4 space-y-4">
+      <Card className="bg-white dark:bg-gray-900 border-border shadow-sm min-h-[calc(100dvh-240px)] flex flex-col">
+        <CardContent className="p-4 flex-1 flex flex-col min-h-0 space-y-4">
           <div className="flex flex-col md:flex-row gap-3">
             {/* Search Input */}
             <div className="relative flex-1">
@@ -677,13 +680,13 @@ export default function AdminDriversHub() {
           </div>
 
           {/* ── DRIVERS TABLE ── */}
-          <div className="rounded-xl border border-slate-300/80 dark:border-gray-800 bg-[#EEF1F4] dark:bg-transparent overflow-hidden shadow-xs relative">
+          <div className="rounded-xl border border-slate-300/80 dark:border-gray-800 bg-[#EEF1F4] dark:bg-transparent overflow-hidden shadow-xs relative flex-1 flex flex-col min-h-0">
             {isPaginating && (
               <div className="absolute top-0 left-0 right-0 z-20 h-1 bg-blue-500/10 dark:bg-blue-400/10 overflow-hidden">
                 <div className="animate-progress w-full h-full bg-blue-500 dark:bg-blue-400 origin-left-right" />
               </div>
             )}
-            <div className={cn("overflow-x-auto min-h-[520px] transition-opacity duration-200", isPaginating && "opacity-60 pointer-events-none")}>
+            <div className={cn("flex-1 flex flex-col min-h-0 overflow-x-auto transition-opacity duration-200", isPaginating && "opacity-60 pointer-events-none")}>
               <Table className="w-full table-fixed min-w-[850px]">
                 <colgroup>
                   <col className="w-[26%]" />
@@ -703,23 +706,12 @@ export default function AdminDriversHub() {
                     <TableHead className="w-[8%] text-[11px] font-bold py-2 text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
+                {(isLoading || filteredDrivers.length > 0) && (
                 <TableBody>
                   {isLoading && filteredDrivers.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={6} className="p-8">
                         <TableRowLoader rows={5} />
-                      </TableCell>
-                    </TableRow>
-                  ) : filteredDrivers.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="h-44 text-center">
-                        <div className="flex flex-col items-center justify-center space-y-2">
-                          <ShieldAlert className="w-8 h-8 text-muted-foreground/60" />
-                          <p className="text-sm font-medium text-foreground">No drivers found</p>
-                          <p className="text-xs text-muted-foreground">
-                            Try adjusting your search terms or filters.
-                          </p>
-                        </div>
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -851,7 +843,7 @@ export default function AdminDriversHub() {
                                   <DropdownMenuSeparator className="bg-zinc-100 dark:bg-gray-800" />
                                   <DropdownMenuItem asChild>
                                     <Link
-                                      href={`/admin/drivers/view/${driver.id}`}
+                                      href={`${basePath}/drivers/view/${driver.id}`}
                                       className="text-xs cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5"
                                     >
                                       <Eye className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -860,7 +852,7 @@ export default function AdminDriversHub() {
                                   </DropdownMenuItem>
                                   <DropdownMenuItem asChild>
                                     <Link
-                                      href={`/admin/drivers/edit/${driver.id}`}
+                                      href={`${basePath}/drivers/edit/${driver.id}`}
                                       className="text-xs cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5"
                                     >
                                       <Edit className="h-3.5 w-3.5 shrink-0 text-amber-400" />
@@ -905,7 +897,19 @@ export default function AdminDriversHub() {
                     })
                   )}
                 </TableBody>
+                )}
               </Table>
+              {!isLoading && filteredDrivers.length === 0 && (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2 min-h-[220px]">
+                  <div className="h-12 w-12 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 flex items-center justify-center mb-1">
+                    <IdCard className="h-6 w-6 text-slate-400 dark:text-slate-400" />
+                  </div>
+                  <p className="text-sm font-medium text-foreground">No drivers found</p>
+                  <p className="text-xs text-muted-foreground">
+                    Try adjusting your search terms or filters.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Pagination Footer */}
@@ -1103,7 +1107,7 @@ export default function AdminDriversHub() {
           {
             label: "Add Driver",
             icon: Plus,
-            href: "/admin/drivers/add",
+            href: `${basePath}/drivers/add`,
             color: "bg-indigo-600 text-white",
           },
           {

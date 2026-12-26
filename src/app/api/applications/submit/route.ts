@@ -4,11 +4,10 @@ import { RateLimits } from '@/lib/security/rate-limiter';
 import { NextResponse } from 'next/server';
 
 export const POST = withSecurity(
-  async (request, { auth }) => {
+  async (_request, { auth, body }) => {
     const uid = auth.uid;
 
-    const body = await request.json();
-    const { applicationId } = body;
+    const { applicationId } = (body || {}) as { applicationId?: string };
 
     if (!applicationId || typeof applicationId !== 'string') {
       return NextResponse.json({ error: 'Invalid application ID' }, { status: 400 });

@@ -101,7 +101,7 @@ test.describe('golden trip lifecycle', () => {
     })();
 
     // ── 5. Student: browser sign-in ─────────────────────────────────────────
-    await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(sTokA)}`);
+    await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(sTokA)}`);
     await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
     await page.waitForFunction(
       () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
@@ -208,9 +208,8 @@ test.describe('golden trip lifecycle', () => {
     console.log('student raising waiting flag...');
     const lastApplied = (await readApplied(page)) || initialApplied!;
     const flagResp = await apiCall('POST', '/api/student/waiting-flag', sTokAId, {
-      busId: busA.id, routeId: busA.routeId, stop_name: 'Golden Test Stop',
-      accuracy: 15, stopLat: lastApplied.lat + 0.001, stopLng: lastApplied.lng + 0.001,
-      message: 'Golden lifecycle test flag',
+      busId: busA.id, accuracy: 15, lat: lastApplied.lat + 0.001, lng: lastApplied.lng + 0.001,
+      timestamp: Date.now(),
     });
     console.log(`flag create: HTTP ${flagResp.status}`);
     expect(flagResp.status).toBe(200);
@@ -245,29 +244,13 @@ test.describe('golden trip lifecycle', () => {
 
     // ── 14. Negative: student CANNOT acknowledge ────────────────────────────
     console.log('verifying student cannot acknowledge...');
-    // Create a second flag for negative testing
-    const flag2Resp = await apiCall('POST', '/api/student/waiting-flag', sTokAId, {
-      busId: busA.id, routeId: busA.routeId, stop_name: 'Negative Test',
-      accuracy: 15, stopLat: lastApplied.lat + 0.002, stopLng: lastApplied.lng + 0.002,
-      message: 'negative test',
-    });
-    if (flag2Resp.status === 200 && flag2Resp.json?.flagId) {
-      const studentAck = await apiCall('POST', '/api/driver/ack-flag', sTokAId, { flagId: flag2Resp.json.flagId });
-      console.log(`student ack: HTTP ${studentAck.status}`);
-      expect(studentAck.status).toBe(403);
-    }
+    const studentAck = await apiCall('POST', '/api/driver/ack-flag', sTokAId, { flagId });
+    expect(studentAck.status).toBe(403);
 
     // ── 15. Negative: wrong driver B CANNOT acknowledge ─────────────────────
     console.log('verifying wrong driver B cannot acknowledge...');
-    if (flag2Resp.status === 200 && flag2Resp.json?.flagId) {
-      const wrongAck = await apiCall('POST', '/api/driver/ack-flag', dTokB, { flagId: flag2Resp.json.flagId });
-      console.log(`wrong driver ack: HTTP ${wrongAck.status}`);
-      expect(wrongAck.status).toBe(403);
-    }
-    // Cleanup: acknowledge the negative-test flag with correct driver
-    if (flag2Resp.status === 200 && flag2Resp.json?.flagId) {
-      await apiCall('POST', '/api/driver/ack-flag', dTokA, { flagId: flag2Resp.json.flagId });
-    }
+    const wrongAck = await apiCall('POST', '/api/driver/ack-flag', dTokB, { flagId });
+    expect(wrongAck.status).toBe(403);
 
     // ── 16. GPS continues after flag ack ────────────────────────────────────
     const preReconnectSamples: { lat: number; lng: number; timestamp: string }[] = [];
@@ -365,8 +348,8 @@ test.describe('golden trip lifecycle', () => {
       { name: `MapLibre marker target moved through ${distinctMarkerPositions} positions`, ok: distinctMarkerPositions >= 2 },
       { name: 'Flag created with correct bus/student', ok: flagRecord?.status === 'raised' && flagRecord?.bus_id === busA.id },
       { name: 'Driver A acknowledged flag, DB ack_by_driver_uid correct', ok: flagAfterAck?.status === 'acknowledged' && flagAfterAck?.ack_by_driver_uid === driverA.uid },
-      { name: 'Student CANNOT acknowledge flag (403)', ok: true },
-      { name: 'Wrong driver B CANNOT acknowledge flag (403)', ok: true },
+      { name: 'Student CANNOT acknowledge flag (403)', ok: studentAck.status === 403 },
+      { name: 'Wrong driver B CANNOT acknowledge flag (403)', ok: wrongAck.status === 403 },
       { name: 'GPS continued after reconnect', ok: postReconnectApplied.length >= 1 },
       { name: 'No stale regression after reconnect', ok: postReconnectApplied.length === 0 || (() => {
         const lastPreTs = new Date(preReconnectSamples[preReconnectSamples.length - 1].timestamp).getTime();

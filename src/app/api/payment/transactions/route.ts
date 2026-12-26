@@ -173,7 +173,7 @@ export const GET = withSecurity(
           ...p,
           paymentMethod: p.method?.toLowerCase() || 'online',
           status: normalizedStatus,
-          approvedBy: approvedByStr || (p.method?.toLowerCase() === 'online' ? 'System-Approved' : '-'),
+          approvedBy: approvedByStr || (p.method?.toLowerCase() === 'online' && normalizedStatus.toLowerCase() === 'completed' ? 'System-Approved' : '-'),
           timestamp: getTimestamp(p.createdAt || p.timestamp),
           validUntil: p.validUntil ? getTimestamp(p.validUntil) : 'N/A'
         };
@@ -213,7 +213,8 @@ export const GET = withSecurity(
 
           pendingRequests = [{
             id: pendingRenewalApp.applicationId,
-            amount: formAny.paymentDetails?.amount || formAny.paymentInfo?.amountPaid || formAny.paymentInfo?.amount || 0,
+            amount: formAny.paymentDetails?.amount ?? formAny.paymentInfo?.amountPaid ?? formAny.paymentInfo?.amount ?? null,
+            amountStatus: 'pending_verification',
             paymentMethod: 'offline',
             status: 'pending',
             timestamp: pendingRenewalApp.createdAt,

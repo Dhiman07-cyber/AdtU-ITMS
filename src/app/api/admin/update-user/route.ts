@@ -1,6 +1,6 @@
 import { createAuditEvent } from '@/domains/audit';
 import { getStudentById,updateStudent } from '@/domains/identity';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
 import { CapacityFullError } from '@/lib/errors/sentinel-errors';
 import { withSecurity } from '@/lib/security/api-security';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
@@ -32,6 +32,10 @@ export const POST = withSecurity(
             'role', 'busId', 'routeId', 'shift', 'seatReleasedAt',
             'softBlockedAt', 'hardDeleteScheduledAt', 'approvedBy', 'approvedById',
         ];
+        const POLICY_FIELDS = ['academicPolicyRevisionId', 'academicPolicySnapshot', 'academicPolicyBoundAt'];
+        if (POLICY_FIELDS.some((field) => field in updateData)) {
+            return NextResponse.json({ success: false, error: 'Academic policy bindings are immutable and cannot be edited through this endpoint.' }, { status: 400 });
+        }
 
         if (auth.role === 'moderator') {
             const permissionDenied = await requireModeratorPermission(auth, 'students', 'canEdit');
@@ -47,8 +51,6 @@ export const POST = withSecurity(
         }
 
         try {
-            const deadlineConfig = await getDeadlineConfig();
-
             // ── Read student from PostgreSQL (canonical source of truth) ──
             const currentData = await getStudentById(uid);
             if (!currentData) {
@@ -77,15 +79,32 @@ export const POST = withSecurity(
             }
 
             if (updateData.validUntil) {
-                const blockDates = computeBlockDatesFromValidUntil(updateData.validUntil, deadlineConfig);
-                cleanedUpdateData.softBlock = blockDates.softBlock;
-                cleanedUpdateData.hardBlock = blockDates.hardBlock;
+                const incomingMs = Date.parse(String(updateData.validUntil));
+                const currentMs = currentData.validUntil ? Date.parse(String(currentData.validUntil)) : NaN;
+                const validUntilChanged = Number.isNaN(incomingMs) || Number.isNaN(currentMs) || incomingMs !== currentMs;
+
+                if (validUntilChanged) {
+                    if (!validateAcademicPolicy(currentData.academicPolicySnapshot)) {
+                        return NextResponse.json({ success: false, error: 'Student has no valid pinned academic policy; validity cannot be edited.' }, { status: 409 });
+                    }
+                    const blockDates = computeBlockDatesFromValidUntil(updateData.validUntil, currentData.academicPolicySnapshot);
+                    cleanedUpdateData.softBlock = blockDates.softBlock;
+                    cleanedUpdateData.hardBlock = blockDates.hardBlock;
+                } else {
+                    delete cleanedUpdateData.validUntil;
+                }
             }
 
             // ── PostgreSQL Update ──
             await updateStudent(uid, cleanedUpdateData);
 
             invalidateCachedRole(uid);
+            const { invalidateStudentAssignmentCache } = await import('@/domains/student');
+            const { invalidateBusCache } = await import('@/domains/fleet');
+            const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
+            await invalidateStudentAssignmentCache(uid).catch(() => {});
+            invalidateBusCache();
+            invalidateCapacityCache();
 
             void createAuditEvent({
                 action: 'student_updated',
@@ -103,6 +122,12 @@ export const POST = withSecurity(
 
             return NextResponse.json({ success: true, message: 'Student updated successfully' });
         } catch (error: any) {
+            if (/seat reclaim/i.test(error?.message || '')) {
+                return NextResponse.json({
+                    success: false,
+                    error: 'This student’s seat was released. Reactivate via the renewal or seat allocation workflow.'
+                }, { status: 409 });
+            }
             // Moving a student onto a full bus is refused (compensations above
             // already restored prior capacity) — report it as 409, not 500.
             if (error instanceof CapacityFullError || /full capacity/i.test(error?.message || '')) {

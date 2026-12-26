@@ -276,8 +276,9 @@ export function publishRoleInvalidation(uid: string): void {
   if (!state.initialized) return;
   if (state.pubReady && state.pubSocket && !state.pubSocket.destroyed) {
     try {
+      // Publish on canonical channel only; both Next.js and WS relay still subscribe
+      // to both channels for backward compatibility with older publishers.
       state.pubSocket.write(encodeCommand(['PUBLISH', ROLE_INVALIDATE_CHANNEL, uid]));
-      state.pubSocket.write(encodeCommand(['PUBLISH', ROLE_INVALIDATE_CHANNEL_ALT, uid]));
     } catch {
       /* best-effort — local invalidation already happened */
     }

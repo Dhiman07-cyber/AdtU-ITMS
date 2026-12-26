@@ -268,7 +268,7 @@ export default function ViewDriverPage({ params }: { params: Promise<{ id: strin
               <div className="md:hidden mt-2 text-center">
                 <h2 className="text-2xl font-bold text-foreground mb-1 leading-tight break-words">{driver.fullName || driver.name}</h2>
                 <p className="text-sm text-primary font-medium mb-0.5">Professional Driver</p>
-                {calculateExperience(driver.joiningDate) && (
+                {calculateExperience(driver.joiningDate) !== null && (
                   <p className="text-xs text-muted-foreground">{calculateExperience(driver.joiningDate)} years of experience</p>
                 )}
                 <div className="mt-2 flex flex-col gap-1.5 items-center">
@@ -310,7 +310,7 @@ export default function ViewDriverPage({ params }: { params: Promise<{ id: strin
             <div>
               <h2 className="text-2xl font-bold text-foreground mb-1 leading-tight">{driver.fullName || driver.name}</h2>
               <p className="text-sm text-primary font-medium mb-0.5">Professional Driver</p>
-              {calculateExperience(driver.joiningDate) && (
+              {calculateExperience(driver.joiningDate) !== null && (
                 <p className="text-xs text-muted-foreground">{calculateExperience(driver.joiningDate)} years of experience</p>
               )}
               <div className="mt-2 flex flex-col gap-1.5">
@@ -337,7 +337,7 @@ export default function ViewDriverPage({ params }: { params: Promise<{ id: strin
               </div>
               <div className="text-center p-2 rounded-lg border border-purple-200/50 dark:border-purple-800/50 bg-gradient-to-br from-purple-50/50 to-purple-100/30 dark:from-purple-950/20 dark:to-purple-900/30 hover:shadow-md transition-all">
                 <Award className="w-3.5 h-3.5 mx-auto mb-1 text-purple-600 dark:text-purple-400" />
-                <p className="text-sm font-bold text-foreground mb-0">{calculateExperience(driver.joiningDate) || 'N/A'}</p>
+                <p className="text-sm font-bold text-foreground mb-0">{calculateExperience(driver.joiningDate) ?? 'N/A'}</p>
                 <p className="text-[9px] text-muted-foreground uppercase tracking-wide font-medium">Years Exp</p>
               </div>
               <div className="text-center p-2 rounded-lg border border-rose-200/50 dark:border-rose-800/50 bg-gradient-to-br from-rose-50/50 to-rose-100/30 dark:from-rose-950/20 dark:to-rose-900/30 hover:shadow-md transition-all">
@@ -427,7 +427,7 @@ export default function ViewDriverPage({ params }: { params: Promise<{ id: strin
               </div>
               <div className="grid md:grid-cols-3 gap-3 px-4 py-2 hover:bg-muted/30 transition-colors">
                 <span className="text-muted-foreground font-medium text-xs">Experience</span>
-                <span className="md:col-span-2 text-foreground font-semibold text-xs">{calculateExperience(driver.joiningDate) ? `${calculateExperience(driver.joiningDate)} years` : 'Not provided'}</span>
+                <span className="md:col-span-2 text-foreground font-semibold text-xs">{calculateExperience(driver.joiningDate) !== null ? `${calculateExperience(driver.joiningDate)} years` : 'Not provided'}</span>
               </div>
               <div className="grid md:grid-cols-3 gap-3 px-4 py-2 hover:bg-muted/30 transition-colors">
                 <span className="text-muted-foreground font-medium text-xs">Joining Date</span>
@@ -515,7 +515,7 @@ export default function ViewDriverPage({ params }: { params: Promise<{ id: strin
             <div>
               <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">Experience</p>
               <p className="text-sm font-semibold text-foreground">
-                {calculateExperience(driver.joiningDate) ? `${calculateExperience(driver.joiningDate)} year(s)` : 'Not Set'}
+                {calculateExperience(driver.joiningDate) !== null ? `${calculateExperience(driver.joiningDate)} year(s)` : 'Not Set'}
               </p>
             </div>
           </div>

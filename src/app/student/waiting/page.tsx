@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card,CardContent,CardDescription,CardHeader,CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/auth-context";
 import { getBusById,getBusesByRouteId,getRouteById,getStudentByUid } from "@/lib/dataService";
+import { getWaitingFlagLocation } from "@/lib/client/waiting-flag-location";
 import {
 	AlertCircle,
 	CheckCircle,
@@ -63,6 +64,23 @@ export default function StudentWaitingPage() {
               setBusData(assignedBus);
             }
           }
+
+          // Hydrate active waiting flag state if one exists
+          try {
+            const token = await currentUser.getIdToken();
+            const flagRes = await fetch(`/api/student/waiting-flag?studentUid=${encodeURIComponent(currentUser.uid)}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (flagRes.ok) {
+              const flagJson = await flagRes.json();
+              const activeFlag = flagJson?.flags?.[0] || flagJson?.flag;
+              if (activeFlag && ['raised', 'waiting', 'acknowledged'].includes(activeFlag.status)) {
+                setWaitingFlagState(true);
+                setWaitingFlagId(activeFlag.id || null);
+                setLastUpdated(activeFlag.created_at ? new Date(activeFlag.created_at).toLocaleTimeString() : null);
+              }
+            }
+          } catch {}
         }
       } catch (error: any) {
         console.error("Error fetching data:", error);
@@ -90,20 +108,7 @@ export default function StudentWaitingPage() {
 
     try {
       if (newStatus) {
-        // Get current location first
-        let position = null;
-        if (navigator.geolocation) {
-          position = await new Promise<GeolocationPosition | null>((resolve) => {
-            navigator.geolocation.getCurrentPosition(
-              (pos) => resolve(pos),
-              (error) => {
-                console.error('Error getting location:', error);
-                // Don't fail completely if location is not available
-                resolve(null);
-              }
-            );
-          });
-        }
+        const location = await getWaitingFlagLocation();
 
         // Set waiting flag through backend API
         const token = await currentUser.getIdToken();
@@ -118,8 +123,7 @@ export default function StudentWaitingPage() {
             busId: studentData.busId || "",
             routeId: studentData.routeId || "",
             stop_name: routeData?.stops?.[0]?.name || "Unknown Stop",
-            lat: position?.coords.latitude || null,
-            lng: position?.coords.longitude || null
+            ...location,
           }),
         });
 
@@ -197,11 +201,18 @@ export default function StudentWaitingPage() {
             <CardTitle>Waiting Flag</CardTitle>
             <CardDescription>Error loading data</CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
             <div className="flex items-center space-x-2 text-red-500">
-              <AlertCircle className="h-5 w-5" />
+              <AlertCircle className="h-5 w-5 shrink-0" />
               <p>{error}</p>
             </div>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium"
+            >
+              Dismiss
+            </button>
           </CardContent>
         </Card>
       </div>

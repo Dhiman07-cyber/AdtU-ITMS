@@ -45,6 +45,12 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     clearRouteCache(id);
     routeService.invalidateRouteCache(id);
     routeService.invalidateRouteCache();
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
+    invalidateCapacityRouteCache();
+    if (updatedRouteData.routeName) {
+      const { invalidateBusCache } = await import('@/domains/fleet');
+      invalidateBusCache();
+    }
 
     return NextResponse.json(updated);
   } catch (error) {

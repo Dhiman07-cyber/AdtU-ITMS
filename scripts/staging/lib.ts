@@ -8,6 +8,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as dotenv from 'dotenv';
 import * as path from 'path';
 import * as fs from 'fs';
+import { validateAuthEmulator } from '../../src/lib/firebase-emulator-config';
 
 const ROOT = path.join(__dirname, '..', '..');
 dotenv.config({ path: path.join(ROOT, '.env.local') });
@@ -17,6 +18,18 @@ export const APP_URL = (process.env.STAGING_APP_URL || 'http://127.0.0.1:3000').
 // ponytail: 127.0.0.1 not localhost — on Windows, localhost resolves to ::1 first
 // and the WS server binds IPv4 only; ws handshake then dies with AggregateError.
 export const WS_BASE = (process.env.STAGING_WS_URL || `ws://127.0.0.1:${process.env.WS_PORT || 3001}`).replace(/\/$/, '');
+const emulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+const localEmulator = validateAuthEmulator(emulatorHost, process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID, process.env.NODE_ENV);
+if (localEmulator) {
+  for (const endpoint of [APP_URL, WS_BASE, process.env.NEXT_PUBLIC_SUPABASE_URL]) {
+    if (!endpoint || !['127.0.0.1', 'localhost'].includes(new URL(endpoint).hostname)) {
+      throw new Error('The demo authentication fixture requires loopback application, relay and database endpoints');
+    }
+  }
+  if (!process.env.ITMS_E2E_LOCAL_PERSONAS_FILE) {
+    throw new Error('ITMS_E2E_LOCAL_PERSONAS_FILE must identify the disposable demo personas');
+  }
+}
 
 export function requireEnv(name: string): string {
   const v = process.env[name]?.trim();
@@ -26,7 +39,8 @@ export function requireEnv(name: string): string {
 
 export function firebaseAdmin() {
   if (!getApps().length) {
-    initializeApp({
+    if (localEmulator) initializeApp({ projectId: requireEnv('NEXT_PUBLIC_FIREBASE_PROJECT_ID') });
+    else initializeApp({
       credential: cert({
         projectId: requireEnv('NEXT_PUBLIC_FIREBASE_PROJECT_ID'),
         clientEmail: requireEnv('FIREBASE_CLIENT_EMAIL'),
@@ -55,8 +69,11 @@ export async function mintCustomToken(uid: string): Promise<string> {
 export async function mintIdToken(uid: string): Promise<string> {
   const custom = await mintCustomToken(uid);
   const apiKey = requireEnv('NEXT_PUBLIC_FIREBASE_API_KEY');
+  const identityOrigin = localEmulator
+    ? `http://${emulatorHost}/identitytoolkit.googleapis.com`
+    : 'https://identitytoolkit.googleapis.com';
   const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=${apiKey}`,
+    `${identityOrigin}/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(apiKey)}`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: custom, returnSecureToken: true }) }
   );
   const data: any = await res.json();
@@ -65,27 +82,33 @@ export async function mintIdToken(uid: string): Promise<string> {
 }
 
 /** Authenticated fetch against the real Next.js API. */
-export async function apiCall(method: string, apiPath: string, idToken: string, body?: unknown): Promise<{ status: number; json: any }> {
+export async function apiCall(method: string, apiPath: string, idToken: string, body?: unknown): Promise<{ status: number; json: any; requestId: string | null }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${idToken}`,
   };
-  if (process.env.LOAD_TEST_SECRET || process.env.NODE_ENV !== 'production') {
-    // Matches the default LOAD_TEST_SECRET in docker-compose.yml nextjs service.
-    // Sends the proxy-level x-load-test-bypass so the global per-IP DDoS guard
-    // does not throttle the high-volume simulated users. Per-user route-level
-    // rate limits remain fully active.
-    headers['x-load-test-bypass'] = process.env.LOAD_TEST_SECRET || 'itms-staging-sim-secret';
+  if (process.env.LOAD_TEST_SECRET && !localEmulator) {
+    // Compatibility with explicitly configured staging runs.
+    headers['x-load-test-bypass'] = process.env.LOAD_TEST_SECRET;
   }
 
   const res = await fetch(`${APP_URL}${apiPath}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(35_000),
   });
+  const bodyText = await res.text();
   let json: any = null;
-  try { json = await res.json(); } catch { /* non-JSON */ }
-  return { status: res.status, json };
+  try { json = JSON.parse(bodyText); } catch { /* non-JSON response */ }
+  return { status: res.status, json, requestId: res.headers.get('x-request-id') };
+}
+
+export function requestFailureReason(error: unknown): string {
+  if (!(error instanceof Error)) return 'Unknown transport error';
+  const cause = error.cause;
+  const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+  return typeof code === 'string' ? `${error.name} (${code})` : error.name;
 }
 
 export interface LatencyStats { count: number; min: number; p50: number; p95: number; p99: number; max: number; mean: number; }
@@ -174,7 +197,9 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 2, backoffMs
 export interface Persona { label: string; role: 'driver' | 'student' | 'admin' | 'moderator'; uid: string; email: string; busId?: string; routeId?: string; stopName?: string; }
 export interface PersonaSet { createdAt: string; drivers: Persona[]; students: Persona[]; buses: { id: string; routeId: string }[]; routes: { id: string }[]; }
 
-const PERSONA_PATH = path.join(ROOT, 'scripts', 'staging', '.personas.json');
+const PERSONA_PATH = localEmulator
+  ? requireEnv('ITMS_E2E_LOCAL_PERSONAS_FILE')
+  : path.join(ROOT, 'scripts', 'staging', '.personas.json');
 
 export function loadPersonas(): PersonaSet | null {
   if (!fs.existsSync(PERSONA_PATH)) return null;

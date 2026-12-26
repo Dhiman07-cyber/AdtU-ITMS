@@ -58,7 +58,7 @@ export function OptimizedSelect({
         onValueChange={handleValueChange}
         disabled={disabled}
       >
-        <SelectTrigger className={className || "text-xs h-9"} id={id}>
+        <SelectTrigger className={`border-slate-200 dark:border-slate-800 bg-white dark:bg-transparent text-slate-900 dark:text-white focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-colors ${className || "text-xs h-9"}`} id={id}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>

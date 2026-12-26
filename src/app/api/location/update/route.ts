@@ -1,12 +1,13 @@
-import { processUpdate, setActiveTripCache, getPositiveTripLock, getRedisTripLock } from '@/domains/gps';
+import { processUpdate, setActiveTripCache } from '@/domains/gps';
 import { emitEvent } from '@/domains/realtime/event-emitter';
+import { sampleGpsRequest, startGpsTimer } from '@/lib/observability/gps-timing';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { LocationUpdateBodySchema } from '@/lib/security/validation-schemas';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { setCachedDeviceSession } from '@/lib/services/device-session-cache';
-import { shouldWriteHeartbeat } from '@/lib/services/location-write-throttle';
-import { NextResponse } from 'next/server';
+import { runTripHeartbeatIfDue } from '@/lib/services/location-write-throttle';
+import { tripLockService } from '@/lib/services/trip-lock-service';
+import { after, NextResponse } from 'next/server';
 
 export const POST = withSecurity(
   async (request, { auth, body, requestId }) => {
@@ -20,78 +21,11 @@ export const POST = withSecurity(
     if (!Number.isFinite(captureMs) || ageMs > 30_000 || ageMs < -5_000 || !tripId) {
       return NextResponse.json({ error: 'A fresh GPS fix and current trip ID are required.', requestId }, { status: 400 });
     }
-    const requestDeviceId = deviceId || (request instanceof Request ? request.headers.get('x-device-id') : (request as any).headers?.get?.('x-device-id'));
-    const supabase = getSupabaseServer();
+    const requestDeviceId = deviceId || request.headers.get('x-device-id');
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(tripId)) {
+      return NextResponse.json({ error: 'Invalid trip identifier', requestId }, { status: 400 });
+    }
     const writePromises: Promise<void>[] = [];
-
-    // Zero-Waste Fast Path: If incoming request matches the active trip lock in memory,
-    // device session is verified in <0.01ms with 0 Supabase reads.
-    let sessionVerified = false;
-    let activeLock = getPositiveTripLock(driverUid, busId);
-    if (!activeLock) {
-      // Cold-start or cross-worker: Check Redis lock to populate positiveLockCache
-      const redisLock = await getRedisTripLock(busId);
-      if (redisLock && redisLock.driverId === driverUid && redisLock.expiresAtMs > Date.now()) {
-        setActiveTripCache(busId, redisLock);
-        activeLock = getPositiveTripLock(driverUid, busId);
-      }
-    }
-    if (activeLock && activeLock.driverId === driverUid) {
-      if (activeLock.deviceId && activeLock.deviceId !== requestDeviceId) {
-        // F-GPS-04: Reject unhanded-over device conflict instead of silently overwriting device_id
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'Another device is currently active for this trip. Complete a device handover before broadcasting GPS.',
-            code: 'DEVICE_SESSION_CONFLICT',
-            requestId,
-          },
-          { status: 409 }
-        );
-      }
-      sessionVerified = true;
-      if (requestDeviceId) {
-        if (!activeLock.deviceId) {
-          activeLock.deviceId = requestDeviceId;
-        }
-        setCachedDeviceSession(driverUid, requestDeviceId, Date.now());
-      }
-    }
-
-    if (!sessionVerified) {
-      // Check buses table directly
-      const { data: busRow } = await supabase.from('buses').select('driver_device_session, driver_uid').eq('id', busId).maybeSingle();
-      if (busRow && (busRow.driver_uid === driverUid || !busRow.driver_uid)) {
-        if (busRow.driver_device_session && busRow.driver_device_session !== requestDeviceId) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: 'Another device holds the active GPS session for this bus.',
-              code: 'DEVICE_SESSION_CONFLICT',
-              requestId,
-            },
-            { status: 409 }
-          );
-        }
-        sessionVerified = true;
-        if (requestDeviceId) {
-          setCachedDeviceSession(driverUid, requestDeviceId, Date.now());
-        }
-      }
-    }
-
-    // F-GPS-04: Enforce sessionVerified gate when requestDeviceId is supplied
-    if (requestDeviceId && !sessionVerified) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'Device session could not be verified for this bus.',
-          code: 'DEVICE_SESSION_UNVERIFIED',
-          requestId,
-        },
-        { status: 403 }
-      );
-    }
 
     const numLat = Number(lat);
     const numLng = Number(lng);
@@ -106,6 +40,7 @@ export const POST = withSecurity(
 
     const result = await processUpdate({
       driverId: driverUid,
+      requestDeviceId,
       tripId: tripId || '',
       busId,
       routeId: routeId || '',
@@ -117,18 +52,21 @@ export const POST = withSecurity(
       timestamp: new Date(captureMs).toISOString(),
       correlationId: requestId,
       shift: (body as any).shift,
-    } as any);
+    } as any, after);
 
     if (!result.accepted) {
       const isUnavailable = result.errorClass === 'DATABASE_UNAVAILABLE' || result.reason?.toLowerCase().includes('unavailable');
-      return NextResponse.json({ error: result.reason }, { status: isUnavailable ? 503 : 400 });
+      const status = result.errorClass === 'DEVICE_SESSION_CONFLICT' ? 409 : isUnavailable ? 503 : 400;
+      return NextResponse.json({ error: result.reason, code: result.errorClass }, { status });
     }
 
     // F-GPS-05: Track WS broadcast inside writePromises so serverless runtimes do not freeze before emission
     const norm = result.normalized;
+    const canonicalBusId = norm?.busId || busId;
+    const timePublish = startGpsTimer('realtime_publication', requestId);
     writePromises.push(
-      emitEvent(`bus_location_${busId}`, 'bus_location_update', {
-        busId,
+      emitEvent(`bus_location_${canonicalBusId}`, 'bus_location_update', {
+        busId: canonicalBusId,
         driverUid,
         lat: norm?.lat ?? numLat,
         lng: norm?.lng ?? numLng,
@@ -136,52 +74,51 @@ export const POST = withSecurity(
         speed: norm?.speed ?? speed,
         heading: norm?.heading ?? heading ?? 0,
         tripId: norm?.tripId || tripId || undefined,
+        ...(norm?.shift ? { shift: norm.shift } : {}),
+        tripStartedAtMs: norm?.tripStartedAtMs,
+        ownershipGeneration: norm?.ownershipGeneration,
         timestamp: norm?.timestamp?.toISOString() || (timestamp ? String(timestamp) : new Date().toISOString()),
-      }).catch((err: Error) => console.warn('Location broadcast failed:', err))
+        ...(sampleGpsRequest(requestId) ? { traceId: requestId } : {}),
+      }).catch(() => console.warn('Location broadcast failed', { requestId })).finally(timePublish)
     );
 
 
-    // Persist heartbeat to PostgreSQL active_trips (throttled to 1 write/bus/45s).
-    // Rule 8: Automatically extends active_trips.last_heartbeat = NOW(), expires_at = NOW() + INTERVAL '2 hours'
-    const nowMs = Date.now();
-
-    if (shouldWriteHeartbeat(busId, nowMs)) {
-      const extendedExpiresAt = new Date(nowMs + 7200 * 1000).toISOString();
-      writePromises.push(
-        (async () => {
-          const { error } = await supabase
-            .from('active_trips')
-            .update({
-              last_heartbeat: new Date(nowMs).toISOString(),
-              expires_at: extendedExpiresAt,
-            })
-            .eq('bus_id', busId)
-            .eq('driver_id', driverUid)
-            .eq('trip_id', norm?.tripId || tripId)
-            .gt('expires_at', new Date(nowMs).toISOString())
-            .eq('status', 'active');
-          if (error) console.warn('Failed to update active_trips heartbeat:', error);
-        })()
-      );
-      if (requestDeviceId) {
-        writePromises.push(
-          (async () => {
-            const { error } = await supabase
-              .from('device_sessions')
-              .update({
-                last_active_at: new Date(nowMs).toISOString(),
-                last_active: new Date(nowMs).toISOString(),
-                expires_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
-              })
-              .eq('user_id', driverUid)
-              .eq('device_id', requestDeviceId)
-              .eq('feature', 'driver_location_share');
-            if (error) console.warn('Failed to update device_sessions heartbeat:', error);
-          })()
-        );
+    const acceptedTripId = norm?.tripId || tripId;
+    writePromises.push(runTripHeartbeatIfDue(acceptedTripId, async () => {
+      const timeHeartbeat = startGpsTimer('registered_heartbeat', requestId);
+      const heartbeat = await tripLockService.heartbeat(acceptedTripId, driverUid, canonicalBusId, 7200, requestDeviceId)
+        .finally(timeHeartbeat);
+      if (!heartbeat.success) {
+        console.warn('GPS heartbeat was not confirmed:', heartbeat.reason);
+        return;
       }
-    }
 
+      if (heartbeat.updated && heartbeat.busId && heartbeat.expiresAt) {
+        const nowMs = Date.now();
+        setActiveTripCache(heartbeat.busId, {
+          tripId: acceptedTripId,
+          driverId: driverUid,
+          routeId: norm?.routeId,
+          shift: norm?.shift,
+          deviceId: heartbeat.deviceId ?? undefined,
+          expiresAtMs: Date.parse(heartbeat.expiresAt),
+        });
+        if (requestDeviceId && heartbeat.deviceId === requestDeviceId) {
+          const now = new Date(nowMs).toISOString();
+          const { error } = await getSupabaseServer().from('device_sessions')
+            .update({
+              last_active_at: now,
+              last_active: now,
+              expires_at: new Date(nowMs + 24 * 60 * 60_000).toISOString(),
+            })
+            .eq('user_id', driverUid)
+            .eq('device_id', requestDeviceId)
+            .eq('feature', 'driver_location_share');
+          if (error) console.warn('Failed to update device session heartbeat:', error);
+        }
+      }
+      return heartbeat.lastHeartbeat;
+    }));
 
     if (writePromises.length > 0) {
       await Promise.all(writePromises);

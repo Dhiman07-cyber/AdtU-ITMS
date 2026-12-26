@@ -11,14 +11,24 @@ export interface TripGuardState {
   activeTripId: string | null;
   endedTripId: string | null;
   lastTimestampMs: number;
+  ownershipGeneration?: number;
 }
 
 export interface TripPacket {
   tripId?: string | null;
   timestamp: string | number;
+  ownershipGeneration?: number;
 }
 
-export type RejectReason = 'ended-trip' | 'cross-trip-stale' | 'stale-timestamp';
+export type RejectReason = 'ended-trip' | 'cross-trip-stale' | 'stale-timestamp' | 'duplicate-fix';
+
+export function shouldApplyTripSnapshot(
+  generation: number | undefined, active: boolean, current: number | null, ended: number | null,
+): boolean {
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) return false;
+  if (current !== null && generation < current) return false;
+  return !active || ended === null || generation > ended;
+}
 
 export interface TripPacketDecision {
   apply: boolean;
@@ -28,6 +38,7 @@ export interface TripPacketDecision {
   endedTripId: string | null;
   lastTimestampMs: number;
   incomingTsMs: number;
+  ownershipGeneration?: number;
 }
 
 export function parseTimestampMs(ts: any): number {
@@ -57,6 +68,7 @@ const rejected = (
   endedTripId: state.endedTripId,
   lastTimestampMs: state.lastTimestampMs,
   incomingTsMs,
+  ownershipGeneration: state.ownershipGeneration,
 });
 
 export function decideLocationPacket(
@@ -67,6 +79,16 @@ export function decideLocationPacket(
 
   if (!(incomingTsMs > 0) || !Number.isFinite(new Date(incomingTsMs).getTime())) {
     return rejected(state, 'stale-timestamp', incomingTsMs);
+  }
+  const generation = packet.ownershipGeneration;
+  if (state.ownershipGeneration !== undefined &&
+      (!Number.isSafeInteger(generation) || generation! < state.ownershipGeneration ||
+       (generation === state.ownershipGeneration && state.activeTripId && packet.tripId !== state.activeTripId))) {
+    return rejected(state, 'cross-trip-stale', incomingTsMs);
+  }
+  if (generation !== undefined && generation === state.ownershipGeneration &&
+      packet.tripId === state.activeTripId && incomingTsMs === state.lastTimestampMs) {
+    return rejected(state, 'duplicate-fix', incomingTsMs);
   }
 
   // Tombstoned trip: any packet still claiming this tripId is dead forever.
@@ -81,7 +103,17 @@ export function decideLocationPacket(
     endedTripId: state.endedTripId,
     lastTimestampMs: state.lastTimestampMs,
     incomingTsMs,
+    ownershipGeneration: generation ?? state.ownershipGeneration,
   };
+  if (Number.isSafeInteger(generation) &&
+      (state.ownershipGeneration === undefined || generation! > state.ownershipGeneration)) {
+    decision.isTripActive = true;
+    decision.activeTripId = packet.tripId ?? null;
+    decision.endedTripId = null;
+    decision.lastTimestampMs = incomingTsMs;
+    decision.apply = true;
+    return decision;
+  }
 
   // Self-healing trip state: a valid packet means the trip is active. Never
   // drop live updates because an initial fetch saw an inactive state before

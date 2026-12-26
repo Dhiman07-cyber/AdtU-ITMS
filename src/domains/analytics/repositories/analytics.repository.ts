@@ -94,6 +94,7 @@ export interface DashboardRawData {
   feedbackCount: number;
   driverStatusData: any[];
   paymentsData: any[];
+  paymentStats: Awaited<ReturnType<typeof paymentsSupabaseService.getPaymentStats>>;
   systemConfigDoc: FirebaseFirestore.DocumentSnapshot;
   deadlineConfig: any;
 }
@@ -120,7 +121,7 @@ export async function fetchDashboardRawData(): Promise<DashboardRawData> {
     routesList,
     feedbackSnap,
     statusSnap,
-    paymentsSnap,
+    paymentStats,
     sysConfigResult,
     deadlineConfig,
   ] = await Promise.all([
@@ -129,7 +130,7 @@ export async function fetchDashboardRawData(): Promise<DashboardRawData> {
     routeService.getAll(),
     adminDb.collection('feedback').where('created_at', '>=', sevenDaysAgo.toISOString()).count().get().catch(() => ({ data: () => ({ count: 0 }) })),
     supabase.from('active_trips').select('id, trip_id, bus_id, route_id, driver_id, driver_uid, status, start_time, started_at').eq('status', 'active'),
-    supabase.from('payments').select('amount, method').or('status.eq.Completed,status.eq.completed'),
+    paymentsSupabaseService.getPaymentStats(),
     getSystemConfig(),
     getDeadlineConfig(),
   ]);
@@ -148,7 +149,8 @@ export async function fetchDashboardRawData(): Promise<DashboardRawData> {
     renewalCount: applicationAgg?.[0]?.renewal_apps || 0,
     feedbackCount: (feedbackSnap as any).data ? (feedbackSnap as any).data().count : 0,
     driverStatusData: statusSnap.data || [],
-    paymentsData: paymentsSnap.data || [],
+    paymentsData: [],
+    paymentStats,
     systemConfigDoc: {
       exists: Boolean(sysConfigResult?.data),
       data: () => sysConfigResult?.data || {},

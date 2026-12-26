@@ -285,7 +285,7 @@ export interface PaymentDetailModalData {
     // Session info
     sessionStartYear: number;
     sessionEndYear: number;
-    validUntil: Date;
+    validUntil: Date | null;
 
     // Approval info (for completed offline payments)
     approver?: {

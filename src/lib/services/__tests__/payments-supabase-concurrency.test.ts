@@ -79,10 +79,14 @@ describe('paymentsSupabaseService — Database Concurrency & 23505 Invariants', 
         paymentId: 'pay_retry',
         studentUid: 'stud_123',
         amount: 15000,
+        method: 'Online',
         status: 'Completed',
         sessionStartYear: 2026,
         sessionEndYear: 2027,
+        durationYears: 1,
+        validUntil: new Date('2027-06-30T23:59:59.999Z'),
         razorpayPaymentId: 'pay_AAA',
+        razorpayOrderId: 'order_AAA',
       })
     ).rejects.toThrow('ALREADY_PROCESSED');
   });
@@ -127,10 +131,14 @@ describe('paymentsSupabaseService — Database Concurrency & 23505 Invariants', 
         paymentId: 'pay_second',
         studentUid: 'stud_123',
         amount: 15000,
+        method: 'Online',
         status: 'Completed',
         sessionStartYear: 2026,
         sessionEndYear: 2027,
+        durationYears: 1,
+        validUntil: new Date('2027-06-30T23:59:59.999Z'),
         razorpayPaymentId: 'pay_second_provider',
+        razorpayOrderId: 'order_second',
       })
     ).rejects.toThrow('DUPLICATE_SESSION_PAYMENT');
   });
@@ -176,9 +184,12 @@ describe('paymentsSupabaseService — Database Concurrency & 23505 Invariants', 
       paymentId: 'pay_new',
       studentUid: 'stud_123',
       amount: 15000,
+      method: 'Offline',
       status: 'Completed',
       sessionStartYear: 2026,
       sessionEndYear: 2027,
+      durationYears: 1,
+      validUntil: new Date('2027-06-30T23:59:59.999Z'),
     });
 
     expect(result).toBe('pay_new');

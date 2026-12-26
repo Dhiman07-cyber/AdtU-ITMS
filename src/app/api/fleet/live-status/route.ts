@@ -1,4 +1,3 @@
-import { getLastLocationForBusAsync } from '@/domains/gps/services/gps-pipeline.service';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import { handleApiError } from '@/lib/security/safe-error';
@@ -17,6 +16,7 @@ export interface FleetBusLiveStatus {
   stops?: any[] | null;
   tripStatus: 'active' | 'inactive';
   tripId?: string | null;
+  ownershipGeneration?: number;
   driverId?: string | null;
   driverName?: string | null;
   driverPhone?: string | null;
@@ -86,8 +86,8 @@ async function getCoalescedFleetStatus(showAll: boolean): Promise<FleetStatusRes
           .from('routes')
           .select('id, route_name, stops, total_stops'),
         supabase
-          .from('active_trips')
-          .select('trip_id, bus_id, driver_id, route_id, shift, status, start_time, last_heartbeat, expires_at')
+          .from('current_trip_live_locations')
+          .select('trip_id, bus_id, driver_id, route_id, shift, status, start_time, last_heartbeat, expires_at, ownership_generation, location')
           .eq('status', 'active'),
         supabase
           .from('driver_profiles')
@@ -141,7 +141,7 @@ async function getCoalescedFleetStatus(showAll: boolean): Promise<FleetStatusRes
       let staleCount = 0;
       let noSignalCount = 0;
 
-      const enrichedBuses: FleetBusLiveStatus[] = await Promise.all(targetBuses.map(async (b: any) => {
+      const enrichedBuses: FleetBusLiveStatus[] = targetBuses.map((b: any) => {
         const busId = b.id;
         const busVariations = [
           ...getBusIdVariations(b.id || ''),
@@ -158,20 +158,11 @@ async function getCoalescedFleetStatus(showAll: boolean): Promise<FleetStatusRes
         const driverProfile = resolvedDriverUid ? driverProfileByUid.get(resolvedDriverUid) : null;
         const isTripActive = Boolean(activeTrip);
 
-        let chosenLoc: any = null;
-        for (const v of busVariations) {
-          if (v) {
-            const loc = await getLastLocationForBusAsync(v);
-            const fixTime = loc ? Date.parse(loc.timestamp) : NaN;
-            const tripStart = activeTrip?.start_time ? Date.parse(activeTrip.start_time) : NaN;
-            if (loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng) &&
-                Number.isFinite(fixTime) && fixTime <= now + 5000 &&
-                (!isTripActive || (Number.isFinite(tripStart) && fixTime >= tripStart)) &&
-                (!chosenLoc || fixTime > Date.parse(chosenLoc.timestamp))) {
-              chosenLoc = loc;
-            }
-          }
-        }
+        const loc = activeTrip?.location;
+        const fixTime = loc ? Date.parse(loc.timestamp) : NaN;
+        const chosenLoc = loc?.tripId === activeTrip?.trip_id && Number.isFinite(loc?.lat) &&
+          Number.isFinite(loc?.lng) && fixTime <= now + 5000 && fixTime >= Date.parse(activeTrip.start_time)
+          ? loc : null;
 
         let locationStatus: 'LIVE' | 'STALE' | 'NO_SIGNAL' | 'INACTIVE' = 'INACTIVE';
         let locationObj: FleetBusLiveStatus['location'] = null;
@@ -237,6 +228,7 @@ async function getCoalescedFleetStatus(showAll: boolean): Promise<FleetStatusRes
           stops: matchedRoute?.stops || null,
           tripStatus: isTripActive ? 'active' : 'inactive',
           tripId: activeTrip?.trip_id || null,
+          ownershipGeneration: activeTrip?.ownership_generation,
           driverId: resolvedDriverUid || null,
           driverName: driverProfile?.full_name || b.driver_name || (isTripActive ? 'Active Driver' : 'Assigned Driver'),
           driverPhone: driverProfile?.phone || null,
@@ -245,7 +237,7 @@ async function getCoalescedFleetStatus(showAll: boolean): Promise<FleetStatusRes
           locationStatus,
           location: locationObj,
         };
-      }));
+      });
 
       const result: FleetStatusResult = {
         buses: enrichedBuses,

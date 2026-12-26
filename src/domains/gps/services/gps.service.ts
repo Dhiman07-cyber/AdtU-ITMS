@@ -8,8 +8,8 @@ export function clearHistory(userId: string): void {
   validator.clearHistory(userId);
 }
 
-export async function processUpdate(raw: LocationUpdate): Promise<PipelineResult> {
-  return processLocationUpdate(raw);
+export async function processUpdate(raw: LocationUpdate, scheduleTrace?: (capture: () => Promise<void>) => void): Promise<PipelineResult> {
+  return processLocationUpdate(raw, scheduleTrace);
 }
 
 export { getLastLocationForBus, getLastLocationForBusAsync, getBusIdVariations, isMatchingBusId } from './gps-pipeline.service';

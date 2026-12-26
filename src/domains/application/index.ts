@@ -2,7 +2,8 @@
 export {
 	approve,
 	approveUnauth,checkApplication,count,getAll,getAllByState,
-	getAllByStateAndType,getAllPaginated,getByApplicantUid,getById,getMyApplication,
+	getAllByStateAndType,getAllPaginated,getByApplicantUid,getById,getLatestRejectedApplication,
+	getMyApplication,
 	getMyStatus,reject,
 	rejectUnauth,saveDraft,submit,
 	submitFinal,verifyUpcoming

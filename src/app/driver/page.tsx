@@ -124,72 +124,43 @@ export default function DriverDashboard() {
 
   const busData = assignedBusData || null;
 
-  // Sync hasActiveTrip strictly with current driver's active trip in Supabase
+  // Live WebSocket listener for trip status transitions.
+  // Initial trip status is already fetched by the consolidated /api/driver/dashboard-data
+  // effect above — avoid firing duplicate /api/driver/dashboard-data requests here.
   useEffect(() => {
-    if (!currentUser?.uid) return;
+    const activeBusId = tripData?.busId || busData?.busId || busData?.id;
+    if (!currentUser?.uid || !activeBusId) return;
 
-    console.log('🔄 Setting up robust trip status sync for driver:', currentUser.uid);
-
-    // 1. Initial Status Sync - F-CLN-01: Use authenticated Next.js API instead of anon browser Supabase query
-    const fetchCurrentStatus = async () => {
+    let tripWsClient: WebSocketClient | null = null;
+    let cancelled = false;
+    const initTripWs = async () => {
       try {
         const token = await currentUser.getIdToken();
-        const res = await fetch('/api/driver/dashboard-data', {
-          headers: { Authorization: `Bearer ${token}` },
+        if (cancelled) return;
+        const url = getClientWsUrl();
+        tripWsClient = new WebSocketClient({ url, token });
+        tripWsClient.connect();
+        tripWsClient.subscribe(`trip-status-${activeBusId}`, (payload: any) => {
+          if (payload.event === 'trip_started') {
+            // Strictly verify this event belongs to the current driver
+            if (payload.driverUid && payload.driverUid === currentUser.uid) {
+              setHasActiveTrip(true);
+            }
+          } else if (payload.event === 'trip_ended') {
+            if (!payload.driverUid || payload.driverUid === currentUser.uid) {
+              setHasActiveTrip(false);
+              setTripData(null);
+            }
+          }
         });
-        if (!res.ok) return;
-        const json = await res.json();
-        const activeTrip = json?.activeTrip;
-
-        if (activeTrip?.tripId || activeTrip?.trip_id) {
-          setHasActiveTrip(true);
-          setTripData({
-            tripId: activeTrip.tripId || activeTrip.trip_id,
-            busId: activeTrip.busId || activeTrip.bus_id,
-            routeId: activeTrip.routeId || activeTrip.route_id,
-            shift: activeTrip.shift,
-            startTime: activeTrip.startTime || activeTrip.start_time,
-          });
-        } else {
-          console.log('ℹ️ Driver has no active trip');
-          setHasActiveTrip(false);
-          setTripData(null);
-        }
       } catch (err) {
-        console.error('❌ Error fetching direct trip status:', err);
+        console.warn('Driver dashboard WS init failed:', err);
       }
-    };
-
-    fetchCurrentStatus();
-
-    // 2. Broadcast Listener via WebSocket
-    // Trip events are pushed from server API routes via emitEvent → WS server.
-    let tripWsClient: WebSocketClient | null = null;
-    const initTripWs = async () => {
-      const activeBusId = tripData?.busId || busData?.busId || busData?.id;
-      if (!activeBusId || !currentUser) return;
-      const token = await currentUser.getIdToken();
-      const url = getClientWsUrl();
-      tripWsClient = new WebSocketClient({ url, token });
-      tripWsClient.connect();
-      tripWsClient.subscribe(`trip-status-${activeBusId}`, (payload: any) => {
-        console.log('🚦 Trip status broadcast received:', payload.event, payload);
-        if (payload.event === 'trip_started') {
-          // Strictly verify this event belongs to the current driver
-          if (payload.driverUid && payload.driverUid === currentUser.uid) {
-            setHasActiveTrip(true);
-          }
-        } else if (payload.event === 'trip_ended') {
-          if (!payload.driverUid || payload.driverUid === currentUser.uid) {
-            setHasActiveTrip(false);
-            setTripData(null);
-          }
-        }
-      });
     };
     initTripWs();
 
     return () => {
+      cancelled = true;
       if (tripWsClient) tripWsClient.disconnect();
     };
   }, [currentUser?.uid, busData?.busId, busData?.id, tripData?.busId]);

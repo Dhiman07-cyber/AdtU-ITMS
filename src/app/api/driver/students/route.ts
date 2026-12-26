@@ -48,9 +48,13 @@ export const GET = withSecurity(
       // 2. Tier 2: Off-Duty Primary Bus Fallback
       const { data: driverProfile } = await supabase
         .from('driver_profiles')
-        .select('bus_id, route_id')
+        .select('bus_id, route_id, status')
         .eq('uid', uid)
         .maybeSingle();
+
+      if (!driverProfile || !['active', 'reserved'].includes(String(driverProfile.status || '').toLowerCase())) {
+        return NextResponse.json({ error: 'Driver account is not active' }, { status: 403 });
+      }
 
       let primaryBus = null;
       if (driverProfile?.bus_id) {
@@ -97,7 +101,7 @@ export const GET = withSecurity(
     const busVariations = getBusIdVariations(busId);
     const { data: studentRows, error: studentErr } = await supabase
       .from('student_profiles')
-      .select('uid, full_name, stop_name, shift, profile_photo_url, enrollment_id, status')
+      .select('uid, full_name, stop_name, shift, profile_photo_url, enrollment_id, status, soft_block')
       .in('bus_id', busVariations)
       .eq('status', 'active');
 
@@ -105,8 +109,11 @@ export const GET = withSecurity(
       return NextResponse.json({ error: `Failed to fetch students: ${studentErr.message}` }, { status: 500 });
     }
 
+    const nowMs = Date.now();
     // F-PRV-01: Privacy-minimal student roster for drivers (no email, phone, or personal records)
-    let students = (studentRows || []).map((s: any) => ({
+    let students = (studentRows || [])
+      .filter((s: any) => !s.soft_block || Date.parse(s.soft_block) > nowMs)
+      .map((s: any) => ({
       id: s.uid,
       uid: s.uid,
       studentId: s.uid,
@@ -114,15 +121,15 @@ export const GET = withSecurity(
       fullName: s.full_name || 'Student',
       pickupPoint: s.stop_name || 'Assigned Stop',
       stop_name: s.stop_name,
-      shift: s.shift || 'Both',
+      shift: s.shift || null,
       profilePhotoUrl: s.profile_photo_url,
       enrollmentId: s.enrollment_id,
       status: s.status,
     }));
 
-    // If live trip has a shift, filter students to compatible shift
+    // If live trip has a shift, filter students strictly to compatible shift
     if (isLiveTrip && tripShift) {
-      students = students.filter((s: any) => isShiftCompatible(s.shift, tripShift));
+      students = students.filter((s: any) => Boolean(s.shift) && isShiftCompatible(s.shift, tripShift));
     }
 
     return NextResponse.json({

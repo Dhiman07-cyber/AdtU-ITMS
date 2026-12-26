@@ -231,8 +231,6 @@ export function shouldBlockAccessFromStoredDates(
   simulationConfig?: SimulationConfig | null,
   config?: any
 ): boolean {
-  if (!config) throw new Error("Config required for shouldBlockAccessFromStoredDates");
-
   if (studentData.status === 'soft_blocked' || studentData.status === 'hard_blocked' || studentData.status === 'pending_deletion') {
     return true;
   }
@@ -269,6 +267,7 @@ export function shouldBlockAccessFromStoredDates(
     return false;
   }
 
+  if (!config) throw new Error("Academic policy required when softBlock is not stored");
   return shouldBlockAccess(
     studentData.validUntil,
     studentData.lastRenewalDate,
@@ -283,6 +282,7 @@ export function shouldBlockAccessFromStoredDates(
  */
 export function shouldHardDeleteFromStoredDates(
   studentData: {
+    status?: string;
     hardBlock?: string | null;
     validUntil?: string | null;
     lastRenewalDate?: string | null;
@@ -291,8 +291,9 @@ export function shouldHardDeleteFromStoredDates(
   simulationConfig?: SimulationConfig | null,
   config?: any
 ): boolean {
-  if (!config) throw new Error("Config required for shouldHardDeleteFromStoredDates");
-
+  if (studentData.status === 'active') {
+    return false;
+  }
   if (!studentData.validUntil) {
     console.warn(`⚠️ Student ${studentData.sessionEndYear || 'unknown'} has no validUntil date - incomplete profile, skipping auto-deletion`);
     return false;
@@ -324,6 +325,7 @@ export function shouldHardDeleteFromStoredDates(
     return false;
   }
 
+  if (!config) throw new Error("Academic policy required when hardBlock is not stored");
   return shouldHardDelete(
     studentData.validUntil,
     studentData.lastRenewalDate,

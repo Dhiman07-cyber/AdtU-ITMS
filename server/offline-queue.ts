@@ -28,7 +28,9 @@ export function stopOfflineQueue(): void {
 }
 
 export function enqueueOffline(uid: string, channel: string, event: string, payload: Record<string, unknown>): void {
-  if (!uid) return;
+  // Reconnect obtains the latest location snapshot. Queued GPS can precede a
+  // trip boundary, and must never crowd terminal business events out of this queue.
+  if (!uid || event === 'bus_location_update') return;
   if (!queues.has(uid)) queues.set(uid, []);
   const q = queues.get(uid)!;
   if (q.length >= MAX_QUEUE_SIZE) {

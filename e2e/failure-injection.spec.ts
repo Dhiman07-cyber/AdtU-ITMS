@@ -175,7 +175,7 @@ test.describe('failure injection', () => {
 
     // Student browser
     const customToken = await mintCustomToken(studentA.uid);
-    await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(customToken)}`);
+    await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(customToken)}`);
     await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
     await page.waitForFunction(
       () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
@@ -357,7 +357,7 @@ test.describe('failure injection', () => {
 
     // Student browser: sign in
     const customToken = await mintCustomToken(studentA.uid);
-    await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(customToken)}`);
+    await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(customToken)}`);
     await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
     await page.waitForFunction(
       () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),

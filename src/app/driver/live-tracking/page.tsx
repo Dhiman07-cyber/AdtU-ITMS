@@ -1,6 +1,6 @@
 "use client";
 
-import { isFreshBusFix } from "@/lib/maps/location-display-guards";
+import { BUS_FIX_MAX_AGE_MS, getDriverGpsStatus, isFreshBusFix } from "@/lib/maps/location-display-guards";
 
 import ErrorBoundary from "@/components/ErrorBoundary";
 import LocationPermissionGate from "@/components/LocationPermissionGate";
@@ -11,6 +11,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { useToast } from "@/contexts/toast-context";
 import { WebSocketClient } from '@/domains/realtime/ws-client';
 import { getClientWsUrl } from '@/domains/realtime';
+import { readDriverTrip, requestDriverTripStart } from "@/lib/driver-trip-client";
 import { authApiFetch } from "@/lib/secure-api-client";
 import {
   checkDeviceSession,
@@ -27,9 +28,6 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 
 // Dynamically import components to avoid SSR issues
 const BrowserCompatibilityBanner = dynamic(() => import('@/components/BrowserCompatibilityBanner'), {
-  ssr: false,
-});
-const PWAInstallPrompt = dynamic(() => import('@/components/PWAInstallPrompt'), {
   ssr: false,
 });
 
@@ -141,8 +139,9 @@ export default function DriverLiveTrackingPage() {
   const [speed, setSpeed] = useState(0);
   const [accuracy, setAccuracy] = useState(0);
 
-  // Waiting flags
+  // Waiting flags & driver-specific blocks
   const [waitingFlags, setWaitingFlags] = useState<WaitingFlag[]>([]);
+  const [blockedStudents, setBlockedStudents] = useState<Array<{ student_uid: string; studentName?: string; reason: string; updated_at?: string }>>([]);
 
   // Refs
   const locationIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -157,6 +156,9 @@ export default function DriverLiveTrackingPage() {
   const resolvedBusIdRef = useRef<string | null>(null);
   const wakeLockRef = useRef<any>(null); // Screen wake lock to prevent screen from turning off
   const [isNetworkOffline, setIsNetworkOffline] = useState(false);
+  const [acceptedFix, setAcceptedFix] = useState<{ tripId: string; timestamp: number } | null>(null);
+  const [gpsRejectedTrip, setGpsRejectedTrip] = useState<string | null>(null);
+  const [expiredFix, setExpiredFix] = useState<number | null>(null);
   const latestOfflineCoordRef = useRef<QueuedGpsPoint | null>(null);
   const inFlightLocationAbortRef = useRef<AbortController | null>(null);
 
@@ -196,6 +198,23 @@ export default function DriverLiveTrackingPage() {
     since?: string;
   } | null>(null);
   const lastSentFixRef = useRef<{ tripId: string; timestamp: number } | null>(null);
+  const acceptedAt = tripActive && acceptedFix?.tripId === tripId ? acceptedFix?.timestamp : undefined;
+  const gpsFailure = isNetworkOffline ? 'offline' : tripId && gpsRejectedTrip === tripId ? 'rejected' : null;
+  const gpsStatus = getDriverGpsStatus(acceptedAt, gpsFailure,
+    acceptedAt !== undefined && acceptedAt === expiredFix ? acceptedAt + BUS_FIX_MAX_AGE_MS : Date.now());
+  const hasLiveGps = gpsStatus === 'live';
+
+  useEffect(() => {
+    if (acceptedAt === undefined || !isFreshBusFix(acceptedAt)) return;
+    const expire = () => setExpiredFix(acceptedAt);
+    const onResume = () => { if (!isFreshBusFix(acceptedAt)) expire(); };
+    const timer = window.setTimeout(expire, Math.max(0, acceptedAt + BUS_FIX_MAX_AGE_MS - Date.now()));
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [acceptedAt]);
 
   // Mirror frequently-changing state into refs so the periodic checkActiveTrip effect
   // can read fresh values WITHOUT listing them as deps. Previously currentLocation/
@@ -219,8 +238,9 @@ export default function DriverLiveTrackingPage() {
   const [showStartTripModal, setShowStartTripModal] = useState(false);
   const [availableBuses, setAvailableBuses] = useState<any[]>([]);
   const [selectedBusId, setSelectedBusId] = useState<string>('');
-  const [selectedShift, setSelectedShift] = useState<'Morning' | 'Evening'>('Morning');
+  const [selectedShift, setSelectedShift] = useState<'Morning' | 'Evening' | 'Both'>('Morning');
   const [initiatingTrip, setInitiatingTrip] = useState(false);
+  const tripMutationPending = useRef(false);
   const [fetchingBuses, setFetchingBuses] = useState(false);
 
   // Fetch available buses for selection card
@@ -472,7 +492,6 @@ export default function DriverLiveTrackingPage() {
         setAccuracy(gpsAccuracy);
 
         console.log("✅ Initial location obtained (high accuracy):", { gpsAccuracy, speedKmh });
-        addToast("GPS tracking started", "success");
 
         // Now start continuous tracking
         watchIdRef.current = navigator.geolocation.watchPosition(
@@ -656,6 +675,7 @@ export default function DriverLiveTrackingPage() {
             if (result.bus) setBusData(result.bus);
             if (result.route) setRouteData(result.route);
             if (result.waitingFlags) setWaitingFlags(result.waitingFlags);
+            if (Array.isArray(result.blockedStudents)) setBlockedStudents(result.blockedStudents);
             if (result.tripActive) {
               setTripActive(true);
               setIsFullScreenMap(true);
@@ -760,11 +780,13 @@ export default function DriverLiveTrackingPage() {
           }),
         });
 
-        if (disposed || manuallyEndedTripRef.current) return;
+        if (disposed || manuallyEndedTripRef.current || tripIdRef.current !== originalTripId) return;
         if (!response.ok) {
           console.error("❌ Check active trip API error:", response.status, response.statusText);
           // A transient server failure leaves the last known trip in effect.
           if ((response.status === 401 || response.status === 403) && tripActiveRef.current) {
+            tripActiveRef.current = false;
+            tripIdRef.current = null;
             setTripActive(false);
             setTripId(null);
             stopLocationTracking();
@@ -814,6 +836,8 @@ export default function DriverLiveTrackingPage() {
         } else if (result.hasActiveTrip === false) {
           // Server says no active trip - only update if currently active
           if (tripActiveRef.current) {
+            tripActiveRef.current = false;
+            tripIdRef.current = null;
             setTripActive(false);
             setTripId(null);
             stopLocationTracking(); // Stop GPS when trip is inactive
@@ -829,15 +853,29 @@ export default function DriverLiveTrackingPage() {
     const checkWhenVisible = () => {
       if (document.visibilityState === 'visible') void checkActiveTrip();
     };
+    const authorityPoll = window.setInterval(() => {
+      if (tripActiveRef.current) checkWhenVisible();
+    }, 30_000);
+    const wsClient = wsClientReady ? wsClientRef.current : null;
+    const targetBus = busData?.busId || busData?.id || selectedBusId;
+    const unsubscribeTrip = wsClient && targetBus
+      ? wsClient.subscribe(`trip-status-${targetBus}`, () => { void checkActiveTrip(); })
+      : undefined;
+    const unsubscribeStatus = wsClient?.onStatus(status => {
+      if (status === 'connected') void checkActiveTrip();
+    });
     void checkActiveTrip();
     document.addEventListener('visibilitychange', checkWhenVisible);
     window.addEventListener('online', checkWhenVisible);
     return () => {
       disposed = true;
+      window.clearInterval(authorityPoll);
+      unsubscribeTrip?.();
+      unsubscribeStatus?.();
       document.removeEventListener('visibilitychange', checkWhenVisible);
       window.removeEventListener('online', checkWhenVisible);
     };
-  }, [currentUser, busData?.busId, startLocationTracking, stopLocationTracking]);
+  }, [currentUser, busData?.busId, busData?.id, selectedBusId, wsClientReady, startLocationTracking, stopLocationTracking]);
 
   // ==========================================
   // WEBSOCKET-BASED ZERO-WAIT TRIP HANDOVER & SUPERSESSION LISTENER (Fix 111)
@@ -858,38 +896,6 @@ export default function DriverLiveTrackingPage() {
     currentLocationRef.current = currentLocation;
   });
 
-  // Listen for trip handover / supersession over WebSocket
-  useEffect(() => {
-    const targetBus = busData?.busId || busData?.id || selectedBusId;
-    if (!targetBus || !currentUser || !wsClientReady) return;
-
-    const wsClient = wsClientRef.current;
-    if (!wsClient) return;
-
-    const channel = `trip-status-${targetBus}`;
-    const handleTripStatusEvent = (payload: any) => {
-      if (!payload) return;
-      const isSuperSeded = (payload.event === 'trip_started' || payload.event === 'trip_superseded') &&
-        payload.driverUid &&
-        payload.driverUid !== currentUser.uid;
-
-      if (isSuperSeded && tripActiveRef.current) {
-        console.log('🔄 Trip superseded by another driver:', payload);
-        manuallyEndedTripRef.current = true;
-        setTripActive(false);
-        setTripId(null);
-        stopLocationTracking();
-        addToast('Bus handed over to next shift driver', 'info');
-      }
-    };
-
-    const unsub = wsClient.subscribe(channel, handleTripStatusEvent);
-
-    return () => {
-      unsub();
-    };
-  }, [busData?.busId, busData?.id, selectedBusId, currentUser, wsClientReady, stopLocationTracking, addToast]);
-
   // NOTE: mapCenter is set directly inside watchPosition/getCurrentPosition callbacks above.
   // It must NOT be reset to a hardcoded constant here — doing so would override the
   // real GPS coordinate with a fixed campus placeholder on every location update.
@@ -904,91 +910,57 @@ export default function DriverLiveTrackingPage() {
   const targetBusId = busData?.busId || busData?.id || driverData?.busId || selectedBusId || resolvedBusIdRef.current;
 
   useEffect(() => {
-    if (!wsClientReady || !targetBusId || !currentUser) return;
+    if (!targetBusId || !currentUser) return;
+    const wsClient = wsClientReady ? wsClientRef.current : null;
+    wsClient?.setPresence({ busId: targetBusId });
+    let disposed = false;
+    let inFlight = false;
+    let refreshRequested = false;
+    let knownFlagIds: Set<string> | null = null;
 
-    const wsClient = wsClientRef.current;
-    if (!wsClient) return;
-
-    // Queue presence before subscribing — server requires busId set
-    // before a driver can subscribe to bus-scoped channels.
-    wsClient.setPresence({ busId: targetBusId });
-
-    const handleWaitingFlagPayload = (payload: any) => {
-      const evt = payload.event ||
-        (payload.status === 'raised' || payload.status === 'waiting'
-          ? 'waiting_flag_created'
-          : payload.status === 'acknowledged'
-            ? 'waiting_flag_acknowledged'
-            : payload.status === 'cancelled' || payload.status === 'boarded' || payload.status === 'picked_up'
-              ? 'waiting_flag_removed'
-              : 'unknown');
-
-      if (evt === 'waiting_flag_created') {
-        setWaitingFlags((prev) => {
-          const flagId = payload.id || payload.flagId;
-          if (!flagId) return prev;
-          if (prev.some(f => f.id === flagId)) return prev;
-          const newFlag: WaitingFlag = {
-            id: flagId,
-            student_uid: payload.student_uid || payload.studentUid,
-            studentUid: payload.student_uid || payload.studentUid,
-            student_name: payload.student_name || payload.studentName || 'Student',
-            studentName: payload.student_name || payload.studentName || 'Student',
-            student_profile_photo: payload.student_profile_photo || null,
-            bus_id: payload.bus_id || payload.busId || targetBusId,
-            busId: payload.bus_id || payload.busId || targetBusId,
-            route_id: payload.route_id || payload.routeId,
-            stop_name: payload.stop_name || 'Pickup Point',
-            stop_lat: payload.stop_lat || payload.stopLat || payload.lat,
-            stop_lng: payload.stop_lng || payload.stopLng || payload.lng,
-            lat: payload.stop_lat || payload.stopLat || payload.lat,
-            lng: payload.stop_lng || payload.stopLng || payload.lng,
-            status: payload.status || 'raised',
-            created_at: payload.created_at || payload.createdAt || new Date().toISOString(),
-            message: payload.message || null,
-          };
-          return [...prev, newFlag];
-        });
-        addToast(
-          `🚩 ${payload.student_name || payload.studentName || 'A student'} is waiting for pickup!`,
-          "info"
-        );
-      } else if (evt === 'waiting_flag_acknowledged') {
-        const targetId = payload.flagId || payload.id;
-        setWaitingFlags((prev) =>
-          prev.map((f) =>
-            f.id === targetId ? { ...f, status: 'acknowledged', ackByDriverUid: payload.driverUid } : f
-          )
-        );
-      } else if (evt === 'waiting_flag_removed') {
-        const targetId = payload.flagId || payload.id;
-        setWaitingFlags((prev) => prev.filter((f) => f.id !== targetId));
-      }
-    };
-
-    // Subscribe and keep the unsubscribe function
-    const unsubscribe = wsClient.subscribe(`waiting_flags_${targetBusId}`, handleWaitingFlagPayload);
-
-    // Also reload flags from API periodically (every 30s) as safety fallback
     const fetchFlags = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      if (disposed || document.visibilityState === 'hidden') return;
+      if (inFlight) {
+        refreshRequested = true;
         return;
       }
+
+      inFlight = true;
+      const requestedTrip = tripIdRef.current;
       try {
-        const idToken = await currentUser.getIdToken();
-        const res = await fetch('/api/driver/dashboard-data', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.waitingFlags)) {
-            setWaitingFlags(data.waitingFlags);
+        const res = await authApiFetch(currentUser, '/api/driver/dashboard-data');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (disposed || requestedTrip !== tripIdRef.current) return;
+        const snapshotTrip = data.tripData?.tripId || null;
+        if (snapshotTrip && snapshotTrip !== requestedTrip) return;
+        if (Array.isArray(data.waitingFlags)) {
+          const flags: WaitingFlag[] = data.waitingFlags;
+          if (knownFlagIds && flags.some(flag => !knownFlagIds!.has(flag.id))) {
+            addToast('A student is waiting for pickup.', 'info');
           }
+          knownFlagIds = new Set(flags.map(flag => flag.id));
+          setWaitingFlags(flags);
         }
+        if (Array.isArray(data.blockedStudents)) setBlockedStudents(data.blockedStudents);
       } catch (err) {
-        console.warn('[WaitingFlags] Failed to poll flags:', err);
+        console.warn('[WaitingFlags] Failed to reconcile flags:', err);
+      } finally {
+        inFlight = false;
+        if (refreshRequested && !disposed) {
+          refreshRequested = false;
+          void fetchFlags();
+        }
       }
     };
+
+    const unsubscribe = wsClient?.subscribe(`waiting_flags_${targetBusId}`, (payload: any) => {
+      const eventTripId = payload?.tripId || payload?.trip_id;
+      if (!eventTripId || eventTripId === tripIdRef.current) void fetchFlags();
+    });
+    const unsubscribeStatus = wsClient?.onStatus(status => {
+      if (status === 'connected') void fetchFlags();
+    });
 
     fetchFlags();
     const pollInterval = setInterval(fetchFlags, 30000);
@@ -1003,14 +975,15 @@ export default function DriverLiveTrackingPage() {
     }
 
     return () => {
-      console.log("🔕 [WAITING_FLAG_PIPELINE Step 6/6] Unsubscribing from:", `waiting_flags_${targetBusId}`);
+      disposed = true;
       clearInterval(pollInterval);
-      unsubscribe();
+      unsubscribe?.();
+      unsubscribeStatus?.();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleFlagsVisibility);
       }
     };
-  }, [wsClientReady, targetBusId, currentUser]);
+  }, [wsClientReady, targetBusId, currentUser, addToast]);
 
   // Screen Wake Lock is actively managed by the wakeLock effect above when tripActive is true.
 
@@ -1026,6 +999,16 @@ export default function DriverLiveTrackingPage() {
 
 
   const isFlushingRef = useRef(false);
+  const recordAcceptedFix = useCallback((tripId: string, capturedAt: number) => {
+    if (!tripActiveRef.current || tripIdRef.current !== tripId) return;
+    const previous = lastSentFixRef.current;
+    if (previous?.tripId === tripId && previous.timestamp >= capturedAt) return;
+    const accepted = { tripId, timestamp: capturedAt };
+    lastSentFixRef.current = accepted;
+    setAcceptedFix(accepted);
+    setGpsRejectedTrip(null);
+    setIsNetworkOffline(!navigator.onLine);
+  }, []);
 
   // Flushes queued offline points upon network recovery.
   // Fix 1: Drop items on 4xx (400, 403, 404, 409) immediately to break infinite retry storms.
@@ -1100,6 +1083,7 @@ export default function DriverLiveTrackingPage() {
             });
           }
 
+          if (res.ok) recordAcceptedFix(activeTripId, Date.parse(item.timestamp));
           if (!res.ok) {
             if (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408) {
               // 4xx client error (e.g. 400 stale_raw, 403, 404, 409) -> Drop point immediately, do NOT retry
@@ -1130,7 +1114,7 @@ export default function DriverLiveTrackingPage() {
     } finally {
       isFlushingRef.current = false;
     }
-  }, [currentUser]);
+  }, [currentUser, recordAcceptedFix]);
 
   // Stable across renders (empty deps): reads the latest inputs from broadcastInputsRef so the
   // broadcast interval never needs to be recreated to pick up new GPS positions.
@@ -1215,13 +1199,22 @@ export default function DriverLiveTrackingPage() {
       if (!tripActiveRef.current || tripIdRef.current !== tripId) return;
       if (!response.ok) {
         console.warn("⚠️ Location update failed:", response.status);
+        setGpsRejectedTrip(tripId);
         if (response.status >= 500 || response.status === 429) {
           setIsNetworkOffline(true);
+        } else if (response.status === 400 || response.status === 422) {
+          if (gpsRejectedTrip !== tripId) {
+            try {
+              const errBody = await response.json();
+              const errMsg = errBody?.error || errBody?.message;
+              if (typeof errMsg === 'string' && errMsg.length > 0) {
+                addToast(errMsg, 'warning');
+              }
+            } catch {}
+          }
         }
       } else {
-        lastSentFixRef.current = { tripId, timestamp: capturedAt };
-        // Successful response - clear offline indicator and pending slot
-        setIsNetworkOffline(false);
+        recordAcceptedFix(tripId, capturedAt);
         latestOfflineCoordRef.current = null;
         // Fix 1: Live coordinate accepted; purge older queued points so stale ticks never fire 400
         clearOfflineQueue();
@@ -1253,7 +1246,7 @@ export default function DriverLiveTrackingPage() {
         inFlightLocationAbortRef.current = null;
       }
     }
-  }, [selectedBusId]);
+  }, [selectedBusId, recordAcceptedFix]);
 
   const workerRef = useRef<Worker | null>(null);
 
@@ -1272,7 +1265,7 @@ export default function DriverLiveTrackingPage() {
       return;
     }
 
-    console.log("🚀 Starting background-resilient location broadcasting for active trip");
+    console.log("🚀 Starting foreground browser location broadcasting for active trip");
 
     // Send immediately
     broadcastLocation();
@@ -1356,7 +1349,6 @@ export default function DriverLiveTrackingPage() {
 
     const handleOnline = () => {
       console.log("🌐 [Network] Connectivity restored — flushing buffered location");
-      setIsNetworkOffline(false);
       if (tripActiveRef.current) {
         if (tripIdRef.current) {
           flushOfflineQueue(tripIdRef.current).catch(() => {});
@@ -1364,15 +1356,21 @@ export default function DriverLiveTrackingPage() {
         broadcastLocation();
       }
     };
+    const handleOffline = () => {
+      setIsNetworkOffline(true);
+    };
 
     document.addEventListener('visibilitychange', handleResume);
     window.addEventListener('focus', handleResume);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (!navigator.onLine) handleOffline();
 
     return () => {
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('focus', handleResume);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
   }, [broadcastLocation, startLocationTracking, flushOfflineQueue]);
 
@@ -1389,171 +1387,118 @@ export default function DriverLiveTrackingPage() {
 
   // Confirm selection in small card -> initiates trip directly on live location page
   const handleConfirmInitiateTrip = async () => {
-    if (!currentUser || !selectedBusId || initiatingTrip) return;
+    if (!currentUser || !selectedBusId || tripMutationPending.current) return;
+    tripMutationPending.current = true;
 
     setInitiatingTrip(true);
 
     try {
-      const res = await authApiFetch(currentUser, '/api/driver/initiate-trip', {
-        method: 'POST',
-        body: JSON.stringify({
-          busId: selectedBusId,
-          shift: selectedShift,
-          deviceId: getOrCreateDeviceId(),
-        }),
-      });
+      const registration = await registerDeviceSession(currentUser.uid, 'driver_location_share');
+      if (!registration.success) {
+        addToast(registration.error || 'Could not register this device.', 'error');
+        return;
+      }
+      const data = await requestDriverTripStart(currentUser, selectedBusId, selectedShift, getOrCreateDeviceId());
+      manuallyEndedTripRef.current = false;
+      tripIdRef.current = data.tripId;
+      tripActiveRef.current = true;
+      setTripActive(true);
+      setTripViewMode('map');
+      setIsFullScreenMap(true);
+      setTripId(data.tripId);
+      setShowStartTripModal(false);
 
-      if (res.ok) {
-        const data = await res.json();
-        manuallyEndedTripRef.current = false;
-        setTripActive(true);
-        setTripViewMode('map');
-        setIsFullScreenMap(true);
-        setTripId(data.tripId);
-        setShowStartTripModal(false);
-
-        // Sync bus and route details
-        const dashRes = await authApiFetch(currentUser, '/api/driver/dashboard-data');
-        if (dashRes.ok) {
-          const dashData = await dashRes.json();
-          if (dashData.bus) setBusData(dashData.bus);
-          if (dashData.route) setRouteData(dashData.route);
-          const currentBusId = selectedBusId || dashData.bus?.busId || dashData.bus?.id || resolvedBusIdRef.current;
-          if (dashData.activeRoster && currentBusId && typeof window !== 'undefined') {
-            try {
-              localStorage.setItem(`itms_offline_roster_${currentBusId}`, JSON.stringify(dashData.activeRoster));
-            } catch (rosterErr) {
-              console.warn('[OfflineRoster] Failed to cache roster on trip start:', rosterErr);
-            }
+      // Sync bus and route details
+      const dashRes = await authApiFetch(currentUser, '/api/driver/dashboard-data', { retries: 0 }).catch(() => null);
+      if (dashRes?.ok) {
+        const dashData = await dashRes.json();
+        if (dashData.bus) setBusData(dashData.bus);
+        if (dashData.route) setRouteData(dashData.route);
+        const currentBusId = data.busId;
+        if (dashData.activeRoster && currentBusId && typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(`itms_offline_roster_${currentBusId}`, JSON.stringify(dashData.activeRoster));
+          } catch (rosterErr) {
+            console.warn('[OfflineRoster] Failed to cache roster on trip start:', rosterErr);
           }
         }
-
-        const defaultLat = 26.2019;
-        const defaultLng = 91.8615;
-        if (!currentLocation) {
-          setCurrentLocation({ lat: defaultLat, lng: defaultLng, accuracy: 500, isFallback: true } as any);
-          setAccuracy(500);
-        }
-
-        startLocationTracking();
-
-        if (!currentLocation || (currentLocation as any).isFallback) {
-          addToast(`🚀 Trip started! Waiting for authentic device GPS fix before broadcasting.`, 'warning');
-        } else {
-          addToast(`🚀 Trip started successfully for ${selectedShift} shift!`, 'success');
-        }
-      } else {
-        const err = await res.json();
-        addToast(err.error || 'Failed to start trip', 'error');
-        fetchAvailableBusesForSelection();
       }
-    } catch (e) {
-      console.error('Error starting trip:', e);
-      addToast('Network error starting trip', 'error');
+
+      const defaultLat = 26.2019;
+      const defaultLng = 91.8615;
+      if (!currentLocation) {
+        setCurrentLocation({ lat: defaultLat, lng: defaultLng, accuracy: 500, isFallback: true } as any);
+        setAccuracy(500);
+      }
+
+      startLocationTracking();
+
+      if (!currentLocation || (currentLocation as any).isFallback) {
+        addToast(`🚀 Trip started! Waiting for authentic device GPS fix before broadcasting.`, 'warning');
+      } else {
+        addToast(`🚀 Trip started successfully for ${selectedShift} shift!`, 'success');
+      }
+    } catch (error) {
+      addToast(error instanceof Error ? error.message : 'Could not confirm the start.', 'error');
     } finally {
+      tripMutationPending.current = false;
       setInitiatingTrip(false);
     }
   };
 
-  // End trip
   const handleEndTrip = async () => {
-    if (loading) return;
+    if (loading || tripMutationPending.current) return;
     const targetBusId = busData?.busId || busData?.id || selectedBusId;
-
-    if (!currentUser || !targetBusId) {
-      addToast("Missing required bus or user session to end trip", "error");
+    if (!currentUser || !targetBusId || !tripId) {
+      addToast('The active trip could not be identified.', 'error');
       return;
     }
 
+    const deviceId = currentDeviceId.current || getOrCreateDeviceId();
+    tripMutationPending.current = true;
+    setLoading(true);
+
     try {
-      setLoading(true);
-      const idToken = await currentUser.getIdToken();
-      console.log("🏁 Ending trip with data:", {
-        busId: targetBusId,
-        routeId: routeData?.routeId || routeData?.id,
-        driverUid: currentUser.uid
-      });
-
-      // Add timeout to prevent infinite loading
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout
-
+      let confirmed = false;
+      let rejection: string | undefined;
       try {
-        const response = await fetch("/api/driver/end-journey-v2", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            idToken,
-            busId: targetBusId,
-            tripId: tripId || undefined,
-            routeId: routeData?.routeId || routeData?.id,
-          }),
-          signal: controller.signal,
+        const response = await authApiFetch(currentUser, '/api/driver/end-journey-v2', {
+          method: 'POST',
+          retries: 0,
+          body: JSON.stringify({ busId: targetBusId, tripId, deviceId }),
         });
-        clearTimeout(timeoutId);
-
-        let result;
-        try {
-          const text = await response.text();
-          result = text ? JSON.parse(text) : {};
-        } catch (e) {
-          console.warn("Failed to parse response as JSON", e);
-          result = {};
-        }
-
-        if (!response.ok || result?.success !== true) {
-          console.error("❌ End trip API failed:", result?.error);
-          throw new Error(result?.error || result?.message || `Failed to end trip (${response.status})`);
-        }
-
-        // Response is OK
-        console.log("✅ End trip API returned success");
-
-        // CRITICAL: Set flag to prevent checkActiveTrip from overriding
-        manuallyEndedTripRef.current = true;
-        stopLocationTracking();
-        clearOfflineQueue();
-
-        // IMPORTANT: Set states immediately
-        setTripActive(false);
-        setTripId(null);
-        setCurrentLocation(null);
-        setWaitingFlags([]);
-
-        // Auto-exit fullscreen when trip ends
-        setIsFullScreenMap(false);
-
-        addToast(`Trip for ${formatIdForDisplay(busData?.busId || 'Bus')} ended successfully! 🏁`, "success");
-
-        // Clear the bus marker
-        console.log("🗺️ Clearing map markers and resetting view");
-
-        console.log("✅ Trip ended - map cleared (broadcast sent server-side)");
-
-        // Ensure UI updates by forcing a small delay if needed or just letting React handle it
-
-      } catch (fetchError: any) {
-        clearTimeout(timeoutId);
-        if (fetchError.name === 'AbortError') {
-          throw new Error("Request timed out. Please try again.");
-        }
-        throw fetchError;
+        const result = await response.json();
+        confirmed = response.ok && result.success === true;
+        if (!response.ok && response.status < 500) rejection = result.error || 'Could not end the trip.';
+      } catch {
+        // Check authoritative state when the response may have been lost.
       }
 
-      console.log("✅ Trip ended successfully. Ready for next trip.");
+      if (rejection) throw new Error(rejection);
+      const current = confirmed ? null : await readDriverTrip(currentUser, deviceId);
+      if (current?.tripId === tripId) throw new Error('The trip is still active.');
+      if (current) {
+        // A successor exists, so restore that trip through the normal page initialization.
+        window.location.reload();
+        return;
+      }
 
-    } catch (error: any) {
-      console.error("❌ Error ending trip:", error);
-      addToast("Failed to end trip: " + error.message, "error");
-
-      // Even on error, if it was a timeout/network issue, we might want to force stop locally
-      // to render the UI usable again. But safer to let user retry.
+      manuallyEndedTripRef.current = true;
+      tripActiveRef.current = false;
+      tripIdRef.current = null;
+      stopLocationTracking();
+      clearOfflineQueue();
+      setTripActive(false);
+      setTripId(null);
+      setCurrentLocation(null);
+      setWaitingFlags([]);
+      setIsFullScreenMap(false);
+      addToast(confirmed ? 'Trip ended.' : 'The trip is no longer active.', 'success');
+    } catch (error) {
+      addToast(error instanceof Error ? error.message : 'Could not confirm the end of the trip.', 'error');
     } finally {
-      // Small delay to ensure state updates propagate before removing loading screen
-      setTimeout(() => setLoading(false), 500);
+      tripMutationPending.current = false;
+      setLoading(false);
     }
   };
 
@@ -1574,8 +1519,6 @@ export default function DriverLiveTrackingPage() {
       });
 
       if (response.ok) {
-        // Update status to acknowledged but DON'T remove from list
-        // Flag will be removed when distance closes to near zero
         setWaitingFlags((prev) =>
           prev.map((flag) =>
             flag.id === flagId
@@ -1584,14 +1527,18 @@ export default function DriverLiveTrackingPage() {
           )
         );
         addToast("Flag acknowledged - student location tracked until pickup", "success");
+      } else {
+        const err = await response.json().catch(() => ({}));
+        addToast(err.error || "Failed to acknowledge flag", "error");
       }
     } catch (error) {
       console.error("Error acknowledging flag:", error);
+      addToast("Failed to acknowledge flag", "error");
     }
   };
 
   // Mark student as boarded
-  const handleMarkBoarded = useCallback(async (studentId: string) => {
+  const handleMarkBoarded = useCallback(async (flagId: string) => {
     try {
       const idToken = await currentUser?.getIdToken();
       const response = await fetch("/api/driver/mark-boarded", {
@@ -1602,17 +1549,79 @@ export default function DriverLiveTrackingPage() {
         },
         body: JSON.stringify({
           idToken,
-          flagId: studentId,
+          flagId,
         }),
       });
 
       if (response.ok) {
-        setWaitingFlags((prev) => prev.filter((flag) => flag.id !== studentId));
+        setWaitingFlags((prev) => prev.filter((flag) => flag.id !== flagId));
         addToast("Student marked as boarded", "success");
+      } else {
+        const err = await response.json().catch(() => ({}));
+        addToast(err.error || "Failed to mark student as boarded", "error");
       }
     } catch (error) {
       console.error("Error marking student as boarded:", error);
       addToast("Failed to mark student as boarded", "error");
+    }
+  }, [currentUser, addToast]);
+
+  const handleDismissFlag = useCallback(async (flagId: string) => {
+    try {
+      const res = await authApiFetch(currentUser, '/api/driver/dismiss-flag', {
+        method: 'POST',
+        body: JSON.stringify({ flagId }),
+      });
+      if (res.ok) {
+        setWaitingFlags((prev) => prev.filter((flag) => flag.id !== flagId));
+        addToast("Pickup request dismissed", "info");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addToast(err.error || "Failed to dismiss request", "error");
+      }
+    } catch {
+      addToast("Failed to dismiss request", "error");
+    }
+  }, [currentUser, addToast]);
+
+  const handleBlockStudent = useCallback(async (studentUid: string, studentName?: string) => {
+    try {
+      const res = await authApiFetch(currentUser, '/api/driver/pickup-blocks', {
+        method: 'POST',
+        body: JSON.stringify({ studentUid, reason: 'Blocked by driver from pickup queue' }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setWaitingFlags((prev) => prev.filter((f) => (f.student_uid || f.studentUid) !== studentUid));
+        setBlockedStudents((prev) => {
+          const filtered = prev.filter((b) => b.student_uid !== studentUid);
+          return [data.block || { student_uid: studentUid, studentName: studentName || studentUid, reason: 'Blocked by driver from pickup queue' }, ...filtered];
+        });
+        addToast(`Blocked ${studentName || studentUid} from pickup queue (routed to dispatch review)`, "info");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addToast(err.error || "Failed to block student", "error");
+      }
+    } catch {
+      addToast("Failed to block student", "error");
+    }
+  }, [currentUser, addToast]);
+
+  const handleUnblockStudent = useCallback(async (studentUid: string) => {
+    try {
+      const res = await authApiFetch(currentUser, '/api/driver/pickup-blocks', {
+        method: 'DELETE',
+        body: JSON.stringify({ studentUid, reason: 'Driver unblocked student' }),
+      });
+      if (res.ok) {
+        setBlockedStudents((prev) => prev.filter((b) => b.student_uid !== studentUid));
+        addToast("Student unblocked for pickup requests", "success");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        addToast(err.error || "Failed to unblock student", "error");
+      }
+    } catch {
+      addToast("Failed to unblock student", "error");
     }
   }, [currentUser, addToast]);
 
@@ -1765,15 +1774,21 @@ export default function DriverLiveTrackingPage() {
               {/* Left: Live Broadcast Pulse */}
               <div className="flex items-center gap-2.5">
                 <span className="relative flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 shadow-sm shadow-emerald-500/50"></span>
+                  {hasLiveGps && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />}
+                  <span className={`relative inline-flex rounded-full h-3 w-3 ${hasLiveGps ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                 </span>
                 <div className="flex flex-col">
-                  <span className="text-[11px] font-black text-emerald-400 tracking-widest uppercase flex items-center gap-1.5">
-                    Live GPS Broadcast
+                  <span role="status" className={`text-[11px] font-black tracking-widest uppercase ${hasLiveGps ? 'text-emerald-500' : 'text-amber-600 dark:text-amber-400'}`}>
+                    {{
+                      live: 'Live GPS Broadcast',
+                      offline: 'GPS connection interrupted',
+                      rejected: 'GPS update rejected',
+                      stale: 'GPS location stale',
+                      waiting: 'Waiting for an accepted GPS fix',
+                    }[gpsStatus]}
                   </span>
                   <span className="text-[9px] text-slate-400 font-mono">
-                    AdtU ITMS Engine • {accuracy ? `±${Math.round(accuracy)}m` : '3s Broadcast'}
+                    {acceptedAt ? `Last accepted fix: ${new Date(acceptedAt).toLocaleTimeString()}` : 'Location has not reached dispatch yet'}
                   </span>
                 </div>
               </div>
@@ -1924,14 +1939,19 @@ export default function DriverLiveTrackingPage() {
                               </div>
                               <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5 truncate">
                                 <MapPin className="w-3 h-3 shrink-0 text-blue-400" />
-                                <span>{st.stop_name || 'Corridor Stop'}</span>
+                                <span>
+                                  {st.stop_name || 'Roadside Pickup'}
+                                  {typeof st.lat === 'number' && typeof st.lng === 'number'
+                                    ? ` (${st.lat.toFixed(4)}, ${st.lng.toFixed(4)})`
+                                    : ''}
+                                </span>
                               </p>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0">
                               {st.status !== 'acknowledged' && st.status !== 'boarded' && (
                                 <Button
                                   size="sm"
-                                  onClick={() => handleAcknowledgeFlag(st.student_uid || st.studentUid || st.id)}
+                                  onClick={() => handleAcknowledgeFlag(st.id)}
                                   className="bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs h-9 px-3 rounded-xl border border-amber-400/30 cursor-pointer active:scale-95 shadow-sm"
                                 >
                                   Ack
@@ -1939,14 +1959,53 @@ export default function DriverLiveTrackingPage() {
                               )}
                               <Button
                                 size="sm"
-                                onClick={() => handleMarkBoarded(st.student_uid || st.studentUid || st.id)}
+                                onClick={() => handleMarkBoarded(st.id)}
                                 className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-9 px-3 rounded-xl border border-emerald-400/30 cursor-pointer active:scale-95 shadow-sm"
                               >
                                 Boarded
                               </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleDismissFlag(st.id)}
+                                className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs h-9 px-2.5 rounded-xl border border-white/15 cursor-pointer"
+                              >
+                                Dismiss
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleBlockStudent(st.student_uid || st.studentUid || '', st.student_name)}
+                                className="bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 font-bold text-xs h-9 px-2.5 rounded-xl border border-rose-500/30 cursor-pointer"
+                              >
+                                Block
+                              </Button>
                             </div>
                           </div>
                         ))
+                      )}
+                      {blockedStudents.length > 0 && (
+                        <div className="mt-3 pt-3 border-t border-white/10 space-y-2">
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                            Blocked from Queue ({blockedStudents.length})
+                          </p>
+                          {blockedStudents.map((b) => (
+                            <div key={b.student_uid} className="bg-rose-950/30 border border-rose-500/20 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">{b.studentName || b.student_uid}</p>
+                                <p className="text-[11px] text-rose-200/80 truncate">{b.reason}</p>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleUnblockStudent(b.student_uid)}
+                                className="bg-white/10 hover:bg-white/20 text-white text-xs h-8 px-2.5 rounded-lg border border-white/20 cursor-pointer shrink-0"
+                              >
+                                Unblock
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2044,7 +2103,7 @@ export default function DriverLiveTrackingPage() {
               </Button>
 
               <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-3 font-medium">
-                Telemetry and GPS broadcast begin immediately upon start
+                Keep this page visible and your screen on. Browser GPS can stop during calls, app switching, screen lock, or app closure.
               </p>
             </div>
           </div>
@@ -2062,9 +2121,6 @@ export default function DriverLiveTrackingPage() {
             </div>
           </div>
         )}
-
-        {/* PWA Install Prompt */}
-        <PWAInstallPrompt />
 
         {/* Notification Permission Banner */}
 
@@ -2187,29 +2243,41 @@ export default function DriverLiveTrackingPage() {
                     Select Shift
                   </label>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-3 gap-2.5">
                     <button
                       type="button"
                       onClick={() => setSelectedShift('Morning')}
-                      className={`flex items-center justify-center gap-2 p-3 rounded-xl font-medium text-sm border ${selectedShift === 'Morning'
+                      className={`flex items-center justify-center gap-1.5 p-3 rounded-xl font-medium text-xs sm:text-sm border ${selectedShift === 'Morning'
                           ? 'bg-amber-500 text-white border-amber-500 font-semibold'
                           : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
                         }`}
                     >
-                      <Sun className="h-4 w-4" />
-                      Morning Shift
+                      <Sun className="h-4 w-4 shrink-0" />
+                      <span>Morning</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setSelectedShift('Evening')}
-                      className={`flex items-center justify-center gap-2 p-3 rounded-xl font-medium text-sm border ${selectedShift === 'Evening'
+                      className={`flex items-center justify-center gap-1.5 p-3 rounded-xl font-medium text-xs sm:text-sm border ${selectedShift === 'Evening'
                           ? 'bg-indigo-600 text-white border-indigo-600 font-semibold'
                           : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
                         }`}
                     >
-                      <Moon className="h-4 w-4" />
-                      Evening Shift
+                      <Moon className="h-4 w-4 shrink-0" />
+                      <span>Evening</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedShift('Both')}
+                      className={`flex items-center justify-center gap-1.5 p-3 rounded-xl font-medium text-xs sm:text-sm border ${selectedShift === 'Both'
+                          ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                          : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
+                        }`}
+                    >
+                      <Users className="h-4 w-4 shrink-0" />
+                      <span>Both</span>
                     </button>
                   </div>
                 </div>

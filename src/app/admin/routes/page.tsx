@@ -195,7 +195,9 @@ export default function RoutesPage() {
   const router = useRouter();
   const { addToast } = useToast();
   const { theme } = useTheme();
-  const { currentUser } = useAuth();
+  const { currentUser, userData } = useAuth();
+  const isAdmin = userData?.role === "admin";
+  const basePath = isAdmin ? "/admin" : "/moderator";
 
   // Server-side API reads from PostgreSQL — no Firestore client reads
   const { data: routesData, loading: loadingRoutes, refresh: refreshRoutesData } = useApiCollection('routes', {
@@ -653,8 +655,8 @@ export default function RoutesPage() {
                           key={route.id}
                           route={route}
                           theme={theme}
-                          onView={(id) => router.push(`/admin/routes/view/${id}`)}
-                          onEdit={(id) => router.push(`/admin/routes/edit/${id}`)}
+                          onView={(id) => router.push(`${basePath}/routes/view/${id}`)}
+                          onEdit={(id) => router.push(`${basePath}/routes/edit/${id}`)}
                           onDelete={handleDelete}
                         />
                       ))
@@ -758,7 +760,7 @@ export default function RoutesPage() {
           {
             label: "Add New Route",
             icon: Plus,
-            href: "/admin/routes/add",
+            href: `${basePath}/routes/add`,
             color: "bg-emerald-600 text-white",
           },
           {

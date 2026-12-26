@@ -1,3 +1,4 @@
+import { getSystemConfig } from '@/domains/admin';
 import {
 	buildDocumentPayloadFromPayment,
 	DocumentCryptoService,
@@ -110,6 +111,19 @@ async function getBrowser() {
   return browserInstance;
 }
 
+export function formatReceiptCode(payment: any): string {
+  const isOnline = String(payment?.method || '').toLowerCase() === 'online';
+  const isRenewal = String(payment?.purpose || '').toLowerCase() === 'renewal' || Boolean(payment?.is_renewal);
+  const prefix = isOnline
+    ? (isRenewal ? 'ORTN' : 'OADN')
+    : (isRenewal ? 'ORTF' : 'OADF');
+  const rawDate = payment?.approved_at || payment?.transaction_date || payment?.created_at || Date.now();
+  const year = new Date(rawDate).getFullYear() || new Date().getFullYear();
+  const rawId = String(payment?.payment_id || payment?.id || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const shortId = rawId.slice(-6) || '000000';
+  return `${prefix}-${year}-${shortId}`;
+}
+
 export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): Promise<Buffer | null> {
   try {
     const payment = typeof paymentOrId === 'string'
@@ -160,8 +174,71 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
     };
 
     let approvedByDisplay = escapeHtml(getApprovedByDisplay(payment));
+    const isOnlinePayment = String(payment.method || '').toLowerCase() === 'online';
+    const paymentDetailsHtml = isOnlinePayment
+      ? `
+        ${payment.razorpay_payment_id ? `
+        <div style="margin-top: 8px;">
+          <div class="field-label">Payment ID</div>
+          <div class="field-value" style="font-family: monospace; font-size: 11px;">${escapeHtml(payment.razorpay_payment_id)}</div>
+        </div>` : ''}
+        ${payment.razorpay_order_id ? `
+        <div style="margin-top: 8px;">
+          <div class="field-label">Order ID</div>
+          <div class="field-value" style="font-family: monospace; font-size: 11px;">${escapeHtml(payment.razorpay_order_id)}</div>
+        </div>` : ''}
+        ${!payment.razorpay_payment_id && !payment.razorpay_order_id ? `
+        <div style="margin-top: 8px;">
+          <div class="field-label">Transaction ID</div>
+          <div class="field-value" style="font-family: monospace; font-size: 11px;">${escapeHtml(payment.payment_id || 'N/A')}</div>
+        </div>` : ''}
+      `
+      : `
+        <div style="margin-top: 8px;">
+          <div class="field-label">Transaction ID</div>
+          <div class="field-value" style="font-family: monospace; font-size: 11px;">${escapeHtml(payment.offline_transaction_id || payment.payment_id || 'N/A')}</div>
+        </div>
+      `;
+
+    let appName = 'AdtU ITMS';
+    try {
+      const systemConfig = await getSystemConfig();
+      const configuredName = systemConfig?.data?.appName;
+      if (typeof configuredName === 'string' && configuredName.trim().length > 0) {
+        appName = configuredName.trim();
+      }
+    } catch (err) {
+      console.warn('⚠️ Failed to fetch appName from system config for receipt watermark, using fallback:', err);
+    }
+
+    const watermarkYear = new Date().getFullYear();
+    const watermarkSvg = `<svg xmlns='http://www.w3.org/2000/svg' width='250' height='150'><text x='50%' y='50%' font-family='sans-serif' font-weight='800' font-size='12' text-anchor='middle' alignment-baseline='middle' fill='#64748b' transform='rotate(-30 125 75)'>${escapeHtml(appName)} © ${watermarkYear}</text></svg>`;
+    const watermarkDataUri = `data:image/svg+xml,${encodeURIComponent(watermarkSvg)}`;
 
     // Template HTML (Local fonts, fast rendering)
+    const purposeLower = String(payment.purpose || '').toLowerCase();
+    const orderTypeLower = String((payment as any).metadata?.order_type || '').toLowerCase();
+    const isRenewal =
+      purposeLower === 'renewal' ||
+      purposeLower.includes('renewal') ||
+      orderTypeLower === 'renewal' ||
+      Boolean((payment as any).is_renewal);
+    const paymentTypeLabel = isRenewal ? 'Renewal' : 'New Registration';
+    const studentPhone =
+      (payment as any).phone ||
+      (payment as any).student_phone ||
+      (payment as any).contact ||
+      (payment as any).metadata?.phone ||
+      'N/A';
+
+    const leftCardPhoneHtml = isOnlinePayment
+      ? `
+        <div style="margin-top: 8px;">
+          <div class="field-label">Phone Number</div>
+          <div class="field-value">${escapeHtml(studentPhone)}</div>
+        </div>`
+      : '';
+
     const receiptHTML = `
 <!DOCTYPE html>
 <html>
@@ -171,7 +248,7 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 0; background: #ffffff; color: #1e293b; line-height: 1.5; }
     .container { width: 100%; max-width: 800px; margin: 0 auto; padding: 40px 50px; position: relative; }
-    .security-watermark { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; opacity: 0.08; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='250' height='150'%3E%3Ctext x='50%25' y='50%25' font-family='sans-serif' font-weight='800' font-size='12' text-anchor='middle' alignment-baseline='middle' fill='%2364748b' transform='rotate(-30 125 75)'%3EAdtU ITMS System Verified%3C/text%3E%3C/svg%3E"); background-repeat: repeat; }
+    .security-watermark { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; opacity: 0.08; background-image: url("${watermarkDataUri}"); background-repeat: repeat; }
     .header { display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 25px; border-bottom: 2px solid #f1f5f9; margin-bottom: 35px; position: relative; z-index: 2; }
     .brand { max-width: 280px; }
     .brand svg { height: 50px; width: auto; margin-bottom: 0px; }
@@ -188,30 +265,22 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
     .field-value { font-size: 12px; font-weight: 600; }
     .progression-section { 
       margin: 20px 0; 
-      padding: 20px; 
+      padding: 18px 20px; 
       background: #f8fafc; 
-      border-radius: 12px; 
+      border-radius: 10px; 
       border: 1px solid #e2e8f0;
-      position: relative;
-      overflow: hidden;
-    }
-    .progression-section::after {
-      content: "";
-      position: absolute;
-      top: 0; left: 0; width: 4px; height: 100%;
-      background: #0f172a;
     }
     .progression-title { 
       font-size: 9px; 
-      font-weight: 800; 
+      font-weight: 700; 
       color: #64748b; 
       text-transform: uppercase; 
-      margin-bottom: 15px; 
-      letter-spacing: 1px;
+      margin-bottom: 14px; 
+      letter-spacing: 0.75px;
     }
     .summary-box { background: #0f172a; color: #ffffff; padding: 20px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; }
     .amount-value { font-size: 28px; font-weight: 800; }
-    .validity-strip { background: #eff6ff; border-radius: 10px; padding: 12px; margin: 20px 0; font-size: 11px; color: #1e40af; border: 1px solid #dbeafe; }
+    .validity-strip { background: #eff6ff; border-radius: 10px; padding: 12px; margin: 20px 0; font-size: 11px; color: #1e40af; border: 1px solid #dbeafe; text-align: center; }
     .footer { border-top: 1px solid #f1f5f9; padding-top: 20px; margin-top: 40px; font-size: 9px; color: #94a3b8; }
   </style>
 </head>
@@ -231,7 +300,7 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
       <div class="verification-qr"><img src="${qrCodeDataUrl}" /></div>
       <div class="receipt-meta">
         <div class="receipt-label">Receipt ID</div>
-        <div class="receipt-id">${escapeHtml(payment.payment_id)}</div>
+        <div class="receipt-id">${escapeHtml(formatReceiptCode(payment))}</div>
         <div style="margin-top: 10px;">
           <div class="receipt-label">Date</div>
           <div class="field-value">${escapeHtml(dateStr)} | ${escapeHtml(timeStr)}</div>
@@ -247,14 +316,12 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
           <div class="field-label">Enrollment ID</div>
           <div class="field-value">${escapeHtml(payment.student_id) || 'N/A'}</div>
         </div>
+        ${leftCardPhoneHtml}
       </div>
       <div class="info-group">
         <div class="field-label">Method</div>
         <div class="field-value">${escapeHtml(payment.method) || 'Offline'}</div>
-        <div style="margin-top: 8px;">
-          <div class="field-label">Approved By</div>
-          <div class="field-value">${approvedByDisplay}</div>
-        </div>
+        ${paymentDetailsHtml}
       </div>
     </div>
     <div class="progression-section">
@@ -269,9 +336,9 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
           <div class="field-value">${escapeHtml(payment.duration_years) || 1} Year(s)</div>
         </div>
         <div>
-          <div class="field-label">Coverage Status</div>
+          <div class="field-label">Payment Type</div>
           <div class="field-value" style="color: #059669; display: flex; align-items: center; gap: 4px;">
-            Full Session Coverage
+            ${paymentTypeLabel}
           </div>
         </div>
       </div>

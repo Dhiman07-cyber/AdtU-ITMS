@@ -27,7 +27,9 @@ import * as Notification from '@/domains/notification';
 import * as Seat from '@/domains/seat';
 import * as Student from '@/domains/student';
 import { randomUUID } from 'crypto';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { getCurrentBusFee } from '@/lib/bus-fee-service';
+import { resolveCurrentAcademicPolicyRevision, validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
+import { createAuthoritativeFeeSnapshot, readAuthoritativeFeeSnapshot, rupeesToPaise } from '@/lib/payment/fee-snapshot';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import type { Application,ApplicationState,ApplicationType } from '@/lib/types/application';
 import { isUpcomingApplication } from '@/lib/utils/application-eligibility';
@@ -82,6 +84,12 @@ export async function saveDraft(
   formData: Record<string, any>
 ): Promise<{ success: boolean; applicationId?: string; error?: string }> {
   const now = new Date().toISOString();
+  const requestedCycle = formData?.sessionInfo?.sessionStartYear ?? formData?.sessionInfo?.startYear ??
+    formData?.sessionStartYear ?? formData?.startYear;
+  const draftStartYear = Number(requestedCycle);
+  if (requestedCycle === undefined || !Number.isInteger(draftStartYear) || draftStartYear < 2000 || draftStartYear > 2200) {
+    return { success: false, error: 'Select a valid academic cycle before saving the application.' };
+  }
 
   if (applicationId) {
     // Update existing draft
@@ -101,34 +109,34 @@ export async function saveDraft(
       return { success: false, error: 'Cannot edit application in current state' };
     }
 
-    const draftStartYear = Number(
-      formData?.sessionInfo?.sessionStartYear ||
-      formData?.sessionInfo?.startYear ||
-      formData?.sessionStartYear ||
-      formData?.startYear ||
-      new Date().getUTCFullYear()
-    );
+    const policyBinding = await repository.bindAcademicPolicy(applicationId, uid, draftStartYear);
+    if (!policyBinding.success) {
+      const error = policyBinding.code === 'ACADEMIC_POLICY_MISSING'
+        ? `No published academic policy exists for cycle ${draftStartYear}. Ask an administrator to publish one.`
+        : policyBinding.code === 'ACADEMIC_POLICY_RECONCILIATION_REQUIRED'
+          ? 'This legacy application has no recorded academic policy revision. An administrator must reconcile it before editing.'
+          : policyBinding.code === 'APPLICATION_CYCLE_IMMUTABLE'
+            ? 'The academic cycle for this application is already bound and cannot be changed.'
+            : 'The academic policy for this application could not be verified.';
+      return { success: false, error };
+    }
 
     await repository.update(applicationId, {
       formData: formData as any,
       state: 'draft',
       sessionStartYear: draftStartYear,
+      academicPolicyRevisionId: policyBinding.id,
+      academicPolicySnapshot: policyBinding.policy,
+      academicPolicyBoundAt: policyBinding.boundAt,
       updatedAt: now,
     });
 
     return { success: true, applicationId };
   }
 
-  // Create new draft
-  const draftStartYear = Number(
-    formData?.sessionInfo?.sessionStartYear ||
-    formData?.sessionInfo?.startYear ||
-    formData?.sessionStartYear ||
-    formData?.startYear ||
-    new Date().getUTCFullYear()
-  );
+  // Create the draft and bind the applicable revision in one PostgreSQL transaction.
   const newId = `app_${Date.now()}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-  await repository.insert({
+  const insertResult = await repository.insertWithAcademicPolicy({
     applicationId: newId,
     applicantUid: uid,
     formData: formData as any,
@@ -139,7 +147,16 @@ export async function saveDraft(
     createdAt: now,
     updatedAt: now,
     createdBy: uid,
-  } as Partial<Application>);
+  } as Partial<Application>, draftStartYear);
+
+  if (!insertResult.success) {
+    return {
+      success: false,
+      error: insertResult.code === 'ACADEMIC_POLICY_MISSING'
+        ? `No published academic policy exists for cycle ${draftStartYear}. Ask an administrator to publish one.`
+        : 'The application draft could not be saved with a verified academic policy.',
+    };
+  }
 
   return { success: true, applicationId: newId };
 }
@@ -157,6 +174,9 @@ export async function submit(
   }
   if (existing.applicantUid && existing.applicantUid !== uid) {
     return { success: false, error: 'Unauthorized: applicant UID does not match actor', status: 403 };
+  }
+  if (!existing.academicPolicyRevisionId) {
+    return { success: false, error: 'This application has no recorded academic policy revision. An administrator must reconcile it before submission.', status: 409 };
   }
 
   const db = getSupabaseServer();
@@ -217,13 +237,13 @@ export async function submitFinal(
     ''
   ).trim();
 
-  const paymentMode =
+  const requestedPaymentMode =
     body.paymentMode ||
     formData.paymentMode ||
     formData.paymentInfo?.paymentMode ||
     'offline';
 
-  if (paymentMode === 'offline' && offlineTxId) {
+  if (String(requestedPaymentMode).toLowerCase() === 'offline' && offlineTxId) {
     const db = getSupabaseServer();
     const cleanTxId = offlineTxId.trim();
 
@@ -262,15 +282,144 @@ export async function submitFinal(
     }
   }
 
-  const currentYear = new Date().getFullYear();
-  const startYear = Number(
-    formData.sessionStartYear || formData.startYear || formData.session_start_year || formData.start_year ||
-    body.sessionStartYear || body.startYear || currentYear
-  );
+  const rawStartYear = formData.sessionStartYear || formData.sessionInfo?.sessionStartYear || formData.startYear || formData.session_start_year || formData.start_year ||
+    body.sessionStartYear || body.startYear;
+  const rawDurationYears = formData.durationYears || formData.sessionInfo?.durationYears || body.durationYears ||
+    ((formData.sessionEndYear || formData.sessionInfo?.sessionEndYear) && rawStartYear
+      ? Number(formData.sessionEndYear || formData.sessionInfo?.sessionEndYear) - Number(rawStartYear)
+      : undefined);
+  const requestedStartYear = rawStartYear === undefined ? undefined : Number(rawStartYear);
+  const requestedDurationYears = rawDurationYears === undefined ? undefined : Number(rawDurationYears);
+
+  if (requestedStartYear !== undefined && (!Number.isInteger(requestedStartYear) || requestedStartYear < 2000 || requestedStartYear > 2200)) {
+    return { success: false, error: 'A valid academic session year is required.', status: 400 };
+  }
+  if (requestedDurationYears !== undefined && (!Number.isInteger(requestedDurationYears) || requestedDurationYears < 1 || requestedDurationYears > 10)) {
+    return { success: false, error: 'A valid application duration is required.', status: 400 };
+  }
+
+  const paymentMode = String(body.paymentMode || formData.paymentMode || formData.paymentInfo?.paymentMode || 'offline').toLowerCase();
+  if (paymentMode !== 'online' && paymentMode !== 'offline') {
+    return { success: false, error: 'Payment method is invalid.', status: 400 };
+  }
+
+  let startYear = requestedStartYear;
+  let durationYears = requestedDurationYears;
+  let paymentPolicyRevisionId: string | undefined;
+  let paymentFormData = { ...formData };
+
+  if (paymentMode === 'online') {
+    const paymentId = String(formData.paymentInfo?.razorpayPaymentId || formData.paymentId || body.paymentId || '').trim();
+    const orderId = String(formData.paymentInfo?.razorpayOrderId || formData.razorpayOrderId || body.razorpayOrderId || '').trim();
+    let verifiedPayment;
+    try {
+      const Payment = await import('@/domains/payment');
+      verifiedPayment = await Payment.getVerifiedOnlinePayment({ paymentId, orderId, studentUid: uid });
+    } catch (error) {
+      console.error('[application] Could not verify captured online payment:', error);
+      return { success: false, error: 'Payment confirmation is temporarily unavailable. Retry after the payment record is checked.', status: 503 };
+    }
+    if (!verifiedPayment || !verifiedPayment.session_start_year || !verifiedPayment.session_end_year || !verifiedPayment.duration_years) {
+      return { success: false, error: 'A provider-confirmed payment for this student and session is required before submitting the application.', status: 409 };
+    }
+    const policySnapshot = verifiedPayment.metadata?.academic_policy_snapshot;
+    const policyRevisionId = String(verifiedPayment.metadata?.academic_policy_revision_id || '');
+    if (!policyRevisionId || !validateAcademicPolicy(policySnapshot)) {
+      return { success: false, error: 'The payment has no valid immutable academic policy snapshot.', status: 409 };
+    }
+    const paymentFeeSnapshot = readAuthoritativeFeeSnapshot(verifiedPayment.metadata?.fee_snapshot);
+    const expectedPurpose = isRenewal ? 'renewal' : 'new_registration';
+    const paymentOrderType = String(verifiedPayment.metadata?.order_type || verifiedPayment.metadata?.type || '');
+    if (!paymentFeeSnapshot || paymentFeeSnapshot.academicCycleStartYear !== verifiedPayment.session_start_year ||
+        paymentFeeSnapshot.purpose !== expectedPurpose ||
+        (paymentOrderType && paymentOrderType !== expectedPurpose) ||
+        paymentFeeSnapshot.totalAmountPaise !== rupeesToPaise(verifiedPayment.amount)) {
+      return { success: false, error: 'The payment has no matching immutable cycle fee snapshot.', status: 409 };
+    }
+    if (
+      (requestedStartYear !== undefined && requestedStartYear !== verifiedPayment.session_start_year) ||
+      (requestedDurationYears !== undefined && requestedDurationYears !== verifiedPayment.duration_years) ||
+      verifiedPayment.session_end_year !== verifiedPayment.session_start_year + verifiedPayment.duration_years
+    ) {
+      return { success: false, error: 'The payment session does not match the submitted academic session.', status: 409 };
+    }
+    startYear = verifiedPayment.session_start_year;
+    durationYears = verifiedPayment.duration_years;
+    paymentPolicyRevisionId = policyRevisionId;
+    const paymentInfo = formData.paymentInfo && typeof formData.paymentInfo === 'object' ? formData.paymentInfo : {};
+    paymentFormData = {
+      ...formData,
+      durationYears,
+      sessionStartYear: startYear,
+      sessionEndYear: verifiedPayment.session_end_year,
+      totalFee: verifiedPayment.amount,
+      paymentMode: 'online',
+      paymentInfo: {
+        ...paymentInfo,
+        paymentMode: 'online',
+        razorpayPaymentId: verifiedPayment.razorpay_payment_id,
+        razorpayOrderId: verifiedPayment.razorpay_order_id,
+        amountPaid: verifiedPayment.amount,
+        paymentStatus: 'paid',
+        feeSnapshot: paymentFeeSnapshot,
+      },
+    };
+  } else {
+    if (startYear === undefined || durationYears === undefined) {
+      return { success: false, error: 'Academic session and duration are required before submitting an offline payment application.', status: 400 };
+    }
+    const feePurpose = isRenewal ? 'renewal' : 'new_registration';
+    const feeConfig = await getCurrentBusFee(startYear, feePurpose).catch((error) => {
+      console.error('[application] Official fee lookup failed:', error);
+      return null;
+    });
+    if (!feeConfig) {
+      return { success: false, error: 'The official fee is temporarily unavailable. No application or payment record was created.', status: 503 };
+    }
+    const feeSnapshot = createAuthoritativeFeeSnapshot({
+      amountPerYearRupees: feeConfig.amount,
+      academicCycleStartYear: startYear,
+      purpose: feePurpose,
+      feeRevisionId: feeConfig.id,
+      durationYears,
+      feeVersion: feeConfig.version,
+      feeUpdatedAt: feeConfig.updatedAt,
+    });
+    if (!feeSnapshot) {
+      return { success: false, error: 'The official fee configuration is invalid. No application or payment record was created.', status: 503 };
+    }
+    const submittedAmount = formData.paymentInfo?.amountPaid ?? formData.totalFee ?? formData.amount;
+    if (submittedAmount !== undefined && rupeesToPaise(Number(submittedAmount)) !== feeSnapshot.totalAmountPaise) {
+      return { success: false, error: 'The submitted amount does not match the authoritative fee for this session.', status: 409 };
+    }
+    const paymentInfo = formData.paymentInfo && typeof formData.paymentInfo === 'object' ? formData.paymentInfo : {};
+    paymentFormData = {
+      ...formData,
+      durationYears,
+      sessionStartYear: startYear,
+      sessionEndYear: startYear + durationYears,
+      totalFee: feeSnapshot.totalAmountPaise / 100,
+      paymentMode: 'offline',
+      paymentInfo: {
+        ...paymentInfo,
+        paymentMode: 'offline',
+        amountPaid: feeSnapshot.totalAmountPaise / 100,
+        feeSnapshot,
+      },
+    };
+  }
+
+  if (startYear === undefined || durationYears === undefined) {
+    return { success: false, error: 'Academic session and duration are unavailable.', status: 400 };
+  }
 
   let appType: ApplicationType = (body.applicationType || body.application_type) as ApplicationType;
   if (!appType) {
-    if (startYear > currentYear) {
+    const activePolicy = await resolveCurrentAcademicPolicyRevision();
+    if (!activePolicy) {
+      return { success: false, error: 'No unique published policy applies to the current academic session.', status: 409 };
+    }
+    if (startYear > activePolicy.academic_cycle_start_year) {
       appType = 'future';
     } else {
       appType = 'fresh';
@@ -304,27 +453,59 @@ export async function submitFinal(
     applicantUid: uid,
     email,
     state: 'submitted',
-    formData: { ...formData } as any,
+    formData: paymentFormData as any,
     busId,
     routeId,
     stop_name,
     shift,
     sessionStartYear: startYear,
-    sessionEndYear: startYear ? startYear + 1 : undefined,
+    sessionEndYear: startYear + durationYears,
     submittedAt: now,
     createdAt: now,
     updatedAt: now,
-    verifiedBy: formData.paymentInfo?.paymentMode === 'online'
+    verifiedBy: paymentMode === 'online'
       ? 'system_online_payment'
       : 'system_offline_submission_bypass',
     verifiedAt: now,
     needsCapacityReview,
     applicationType: appType,
-    targetSession: body.targetSession || (startYear ? { startYear, endYear: startYear + 1 } : undefined),
+    targetSession: body.targetSession || { startYear, endYear: startYear + durationYears, durationYears },
     eligibleApproval: body.eligibleApproval,
   } as Partial<Application>;
 
-  await repository.upsert(applicationData);
+  const existingApplication = await repository.findByApplicationId(applicationData.applicationId!);
+  if (existingApplication) {
+    if (existingApplication.applicantUid !== uid) {
+      return { success: false, error: 'Application belongs to another user.', status: 409 };
+    }
+    if (existingApplication.state !== 'draft' && existingApplication.state !== 'awaiting_verification') {
+      return { success: false, error: 'Application is already committed and cannot be overwritten.', status: 409 };
+    }
+    if (paymentPolicyRevisionId && existingApplication.academicPolicyRevisionId !== paymentPolicyRevisionId) {
+      return { success: false, error: 'The existing application and payment are bound to different academic policy revisions.', status: 409 };
+    }
+    const binding = await repository.bindAcademicPolicy(applicationData.applicationId!, uid, startYear);
+    if (!binding.success) {
+      return { success: false, error: 'The existing application policy binding must be reconciled before submission.', status: 409 };
+    }
+    await repository.upsert({
+      ...applicationData,
+      academicPolicyRevisionId: binding.id,
+      academicPolicySnapshot: binding.policy,
+      academicPolicyBoundAt: binding.boundAt,
+    });
+  } else {
+    const inserted = await repository.insertWithAcademicPolicy(applicationData, startYear, paymentPolicyRevisionId);
+    if (!inserted.success) {
+      return {
+        success: false,
+        error: inserted.code === 'ACADEMIC_POLICY_MISSING'
+          ? `No published academic policy exists for cycle ${startYear}. Ask an administrator to publish one.`
+          : 'The application could not be committed with an authoritative academic policy.',
+        status: inserted.code === 'ACADEMIC_POLICY_MISSING' ? 409 : 500,
+      };
+    }
+  }
 
   return { success: true, applicationId: applicationData.applicationId };
 }
@@ -425,10 +606,128 @@ export async function approve(
 
   const app = rpcResult.application;
 
-  // Intercept upcoming applications: verifying an upcoming application MUST NOT create a student
-  // profile or consume bus capacity. It transitions state to 'verified_upcoming' only.
-  const deadlineConfig = await getDeadlineConfig().catch(() => undefined);
-  if (isUpcomingApplication(app, new Date(), deadlineConfig) && app.state === 'submitted') {
+  const appFormData = app.form_data && typeof app.form_data === 'object' ? app.form_data : {};
+  const appPaymentInfo = appFormData.paymentInfo && typeof appFormData.paymentInfo === 'object' ? appFormData.paymentInfo : {};
+  const appPaymentMode = String(app.payment_mode || appPaymentInfo.paymentMode || appFormData.paymentMode || 'offline').toLowerCase();
+  const releaseApprovalLock = async () => {
+    try {
+      await db.rpc('release_application_lock', { p_application_id: applicationId });
+    } catch {
+      // The application lock also expires through the existing database lease.
+    }
+  };
+  const deadlineConfig = app.academic_policy_snapshot;
+  if (!app.academic_policy_revision_id || !validateAcademicPolicy(deadlineConfig)) {
+    await releaseApprovalLock();
+    return {
+      success: false,
+      error: 'Application approval is blocked because its immutable academic policy revision is missing or invalid.',
+      status: 409,
+    };
+  }
+
+  if (appPaymentMode === 'online') {
+    const paymentId = String(app.payment_id || appFormData.paymentId || appPaymentInfo.razorpayPaymentId || '').trim();
+    const orderId = String(appPaymentInfo.razorpayOrderId || appFormData.razorpayOrderId || '').trim();
+    const startYear = Number(app.session_start_year || appFormData.sessionStartYear || 0);
+    const endYear = Number(app.session_end_year || appFormData.sessionEndYear || 0);
+    const durationYears = Number(appFormData.durationYears || (endYear > startYear ? endYear - startYear : 0));
+    if (
+      !Number.isInteger(startYear) || startYear < 2000 ||
+      !Number.isInteger(durationYears) || durationYears < 1 || durationYears > 10 ||
+      endYear !== startYear + durationYears
+    ) {
+      await releaseApprovalLock();
+      return { success: false, error: 'Application approval requires a complete, consistent academic session.', status: 409 };
+    }
+    let confirmedPayment = null;
+    try {
+      const Payment = await import('@/domains/payment');
+      confirmedPayment = await Payment.getVerifiedOnlinePayment({
+        paymentId,
+        orderId,
+        studentUid: app.applicant_uid,
+        sessionStartYear: startYear,
+        sessionEndYear: endYear,
+        durationYears,
+      });
+    } catch (error) {
+      console.error('[application] Online payment verification lookup failed:', error);
+    }
+    if (!confirmedPayment) {
+      await releaseApprovalLock();
+      return { success: false, error: 'Application approval is blocked until a matching provider-confirmed payment is available.', status: 409 };
+    }
+  } else if (appPaymentMode === 'offline') {
+    const feeSnapshot = readAuthoritativeFeeSnapshot(appPaymentInfo.feeSnapshot);
+    const startYear = Number(app.session_start_year || appFormData.sessionStartYear || 0);
+    const endYear = Number(app.session_end_year || appFormData.sessionEndYear || 0);
+    const durationYears = Number(appFormData.durationYears || appFormData.sessionEndYear - appFormData.sessionStartYear);
+    const submittedAmount = appPaymentInfo.amountPaid ?? appFormData.totalFee;
+    if (
+      !feeSnapshot || feeSnapshot.durationYears !== durationYears ||
+      !Number.isInteger(startYear) || startYear < 2000 || endYear !== startYear + durationYears ||
+      (submittedAmount !== undefined && rupeesToPaise(Number(submittedAmount)) !== feeSnapshot.totalAmountPaise)
+    ) {
+      await releaseApprovalLock();
+      return { success: false, error: 'Application approval is blocked until the authoritative offline fee snapshot is present and consistent.', status: 409 };
+    }
+  } else {
+    await releaseApprovalLock();
+    return { success: false, error: 'Application payment method is invalid.', status: 409 };
+  }
+
+  // Intercept upcoming applications (respecting admin startYear/endYear overrides):
+  // verifying an upcoming application MUST NOT create a student profile or consume
+  // bus capacity. It transitions state to 'verified_upcoming' only.
+  const effectiveOverrideStart = overrides?.startYear ? Number(overrides.startYear) : 0;
+  const effectiveOverrideEnd = overrides?.endYear
+    ? Number(overrides.endYear)
+    : effectiveOverrideStart > 0
+    ? effectiveOverrideStart + 1
+    : 0;
+  const effectiveAppForEligibility = effectiveOverrideStart > 0
+    ? {
+        ...app,
+        session_start_year: effectiveOverrideStart,
+        session_end_year: effectiveOverrideEnd,
+        sessionStartYear: effectiveOverrideStart,
+        sessionEndYear: effectiveOverrideEnd,
+        form_data: {
+          ...appFormData,
+          sessionStartYear: effectiveOverrideStart,
+          sessionEndYear: effectiveOverrideEnd,
+          sessionInfo: {
+            ...(appFormData.sessionInfo || {}),
+            sessionStartYear: effectiveOverrideStart,
+            sessionEndYear: effectiveOverrideEnd,
+          },
+        },
+        formData: {
+          ...appFormData,
+          sessionStartYear: effectiveOverrideStart,
+          sessionEndYear: effectiveOverrideEnd,
+          sessionInfo: {
+            ...(appFormData.sessionInfo || {}),
+            sessionStartYear: effectiveOverrideStart,
+            sessionEndYear: effectiveOverrideEnd,
+          },
+        },
+      }
+    : app;
+
+  if (isUpcomingApplication(effectiveAppForEligibility, new Date(), deadlineConfig) && app.state === 'submitted') {
+    if (effectiveOverrideStart > 0) {
+      await db
+        .from('applications')
+        .update({
+          session_start_year: effectiveOverrideStart,
+          session_end_year: effectiveOverrideEnd,
+          form_data: effectiveAppForEligibility.form_data,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('application_id', applicationId);
+    }
     try {
       await db.rpc('release_application_lock', { p_application_id: applicationId });
     } catch {}
@@ -498,6 +797,71 @@ export async function approve(
     };
   }
 
+  // Record an administrator-verified offline payment before any student or
+  // seat entitlement can be committed. A retry uses the application ID as a
+  // stable ledger key and is accepted only when the existing immutable facts
+  // match exactly.
+  if (appPaymentMode === 'offline') {
+    const feeSnapshot = readAuthoritativeFeeSnapshot(appPaymentInfo.feeSnapshot);
+    const startYear = Number(app.session_start_year || appFormData.sessionStartYear || 0);
+    const endYear = Number(app.session_end_year || appFormData.sessionEndYear || 0);
+    const validDuration = Boolean(
+      feeSnapshot && startYear >= 2000 && endYear === startYear + feeSnapshot.durationYears
+    );
+    if (!validDuration || !deadlineConfig) {
+      await releaseApprovalLock();
+      return {
+        success: false,
+        error: 'Offline payment approval is blocked because the saved fee, session, or academic validity configuration is unavailable.',
+        status: 409,
+      };
+    }
+
+    const validUntil = calculateValidUntilDate(startYear, feeSnapshot!.durationYears, deadlineConfig);
+    const studentId = appFormData.enrollmentId || app.enrollment_id || app.enrollmentId;
+    const studentName = appFormData.fullName || app.full_name || '';
+    if (!studentId || !studentName) {
+      await releaseApprovalLock();
+      return { success: false, error: 'Offline payment approval requires the student identity and enrollment record.', status: 409 };
+    }
+
+    try {
+      const Payment = await import('@/domains/payment');
+      await Payment.createOfflinePaymentAtApproval({
+        paymentId: `offline_application_${applicationId}`,
+        studentId,
+        studentUid: app.applicant_uid,
+        studentName,
+        amount: feeSnapshot!.totalAmountPaise / 100,
+        durationYears: feeSnapshot!.durationYears,
+        sessionStartYear: startYear,
+        sessionEndYear: endYear,
+        validUntil: validUntil.toISOString(),
+        transactionId: appPaymentInfo.paymentReference || appFormData.transactionId || '',
+        paidAt: appPaymentInfo.paidAt || appFormData.paidAt
+          ? new Date(appPaymentInfo.paidAt || appFormData.paidAt)
+          : new Date(),
+        receipt: appPaymentInfo.paymentEvidenceUrl || appFormData.receiptImageUrl || '',
+        approverUserId: approverData.uid,
+        approverName: approverData.name,
+        approverEmpId: '',
+        approverRole: approverData.role,
+        purpose: app.application_type === 'renewal' || app.application_type === 'renewal_after_soft_block'
+          ? 'renewal'
+          : 'new_registration',
+        metadata: { fee_snapshot: feeSnapshot, application_id: applicationId },
+      });
+    } catch (error) {
+      console.error('[application] Verified offline payment ledger write failed before entitlement commit:', error);
+      await releaseApprovalLock();
+      return {
+        success: false,
+        error: 'The verified payment could not be recorded safely. No student or transport entitlement was granted; retry after the ledger is available.',
+        status: 503,
+      };
+    }
+  }
+
   const isRenewal = app.application_type === 'renewal' || app.application_type === 'renewal_after_soft_block';
   let seatCompensation: { busId: string; studentId: string; shift: string } | null = null;
 
@@ -517,15 +881,13 @@ export async function approve(
       const fd = app.form_data || {};
       const durationYears = Number(fd.durationYears || fd.targetSession?.durationYears || 1);
       const now = new Date();
-      const deadlineConfig = await getDeadlineConfig();
-
       // Compute renewal validity (max-of-old-and-new invariant)
       const existingValidUntil = (student as any).validUntil
         ? new Date((student as any).validUntil)
         : null;
-      let baseYear = now.getUTCFullYear();
-      if (existingValidUntil && existingValidUntil > now) {
-        baseYear = (student as any).sessionEndYear || existingValidUntil.getUTCFullYear();
+      const baseYear = Number((student as any).sessionEndYear);
+      if (!Number.isInteger(baseYear) || baseYear < 2000) {
+        throw new Error('Student is missing the stored academic session required for renewal.');
       }
       const newValidUntil = calculateValidUntilDate(baseYear, durationYears, deadlineConfig);
       const finalValidUntil = (existingValidUntil && existingValidUntil > newValidUntil)
@@ -763,10 +1125,104 @@ export async function approveUnauth(
  * 4. Notification (idempotent)
  * 5. Finalize RPC (delete application)
  */
+/**
+ * Strip one-time/rejected payment proof fields while preserving all student,
+ * academic, contact, medical, and route selections for easy re-application.
+ */
+function sanitizeFormDataForReapply(rawFormData: Record<string, any> | null | undefined): Record<string, any> | null {
+  if (!rawFormData || typeof rawFormData !== 'object') return null;
+
+  const cloned: Record<string, any> = { ...rawFormData };
+  const pi = cloned.paymentInfo && typeof cloned.paymentInfo === 'object' ? cloned.paymentInfo : {};
+  const rawMode = String(pi.paymentMode || cloned.paymentMode || '').toLowerCase();
+  const razorpayPaymentId = String(pi.razorpayPaymentId || cloned.razorpayPaymentId || '').trim();
+  const razorpayOrderId = String(pi.razorpayOrderId || cloned.razorpayOrderId || '').trim();
+  const isOnlinePaid = rawMode === 'online' && Boolean(razorpayPaymentId);
+
+  // Force a fresh profile photo upload on reapply (old asset is deleted from Cloudinary on rejection)
+  delete cloned.profile_photo_url;
+  delete cloned.receiptImageUrl;
+  cloned.profilePhotoUrl = '';
+
+  if (isOnlinePaid) {
+    // Preserve verified online payment details so the student is not asked to pay again
+    cloned.paymentInfo = {
+      ...pi,
+      paymentMode: 'online',
+      razorpayPaymentId,
+      razorpayOrderId: razorpayOrderId || pi.razorpayOrderId || '',
+      paymentEvidenceProvided: true,
+      paymentEvidenceUrl: '',
+      paymentStatus: pi.paymentStatus || 'paid',
+    };
+  } else {
+    // Offline payment: preserve UTR reference and payment date/time, but clear the deleted receipt image
+    delete cloned.paymentId;
+    delete cloned.razorpayOrderId;
+    delete cloned.razorpayPaymentId;
+    delete cloned.paymentDetails;
+
+    const offlineReference = String(pi.paymentReference || cloned.transactionId || '').trim();
+    const offlinePaidAt = pi.paidAt || cloned.paidAt || '';
+
+    cloned.paymentInfo = {
+      paymentMode: rawMode === 'offline' ? 'offline' : '',
+      amountPaid: 0,
+      paymentEvidenceProvided: false,
+      paymentReference: offlineReference,
+      paymentEvidenceUrl: '',
+      ...(offlinePaidAt ? { paidAt: offlinePaidAt } : {}),
+    };
+  }
+
+  cloned.declarationAccepted = false;
+  return cloned;
+}
+
+/**
+ * Best-effort deletion of rejected application assets (profile photo + offline receipt)
+ * from Cloudinary. Only called AFTER the rejection is finalized in PostgreSQL.
+ */
+async function deleteRejectedApplicationAssets(app: Record<string, any>): Promise<void> {
+  const fd = app?.form_data && typeof app.form_data === 'object' ? app.form_data : {};
+  const paymentInfo = fd.paymentInfo && typeof fd.paymentInfo === 'object' ? fd.paymentInfo : {};
+
+  const candidateUrls = Array.from(
+    new Set(
+      [
+        fd.profilePhotoUrl,
+        fd.profile_photo_url,
+        app?.profile_photo_url,
+        paymentInfo.paymentEvidenceUrl,
+        fd.receiptImageUrl,
+      ].filter((u): u is string => typeof u === 'string' && u.includes('cloudinary'))
+    )
+  );
+
+  if (candidateUrls.length === 0) return;
+
+  try {
+    const { deleteAsset, extractPublicId } = await import('@/lib/cloudinary-server');
+    await Promise.allSettled(
+      candidateUrls.map(async (url) => {
+        const publicId = extractPublicId(url);
+        if (!publicId) return;
+        const ok = await deleteAsset(publicId, 'image');
+        if (!ok) {
+          console.warn('[application.reject] Cloudinary delete returned false for publicId:', publicId);
+        }
+      })
+    );
+  } catch (err) {
+    console.error('[application.reject] Failed to delete Cloudinary assets:', err);
+  }
+}
+
 export async function reject(
   applicationId: string,
   rejectorData: { uid: string; name: string; role: string },
-  reason: string
+  reason: string,
+  options?: { appBaseUrl?: string }
 ): Promise<{ success: boolean; error?: string; status?: number }> {
   const db = getSupabaseServer();
 
@@ -832,7 +1288,13 @@ export async function reject(
       }
     }
 
-    // Step 3b: Audit (idempotent)
+    // Step 3a-ii: Delete rejected profile photo & offline receipt from Cloudinary (best-effort, after DB finalization)
+    await deleteRejectedApplicationAssets(app);
+
+    const reapplyFormData = sanitizeFormDataForReapply(app.form_data);
+
+    // Step 3b: Audit (idempotent) — also stores sanitized form_data snapshot so
+    // the student's re-application form can be pre-filled on any device.
     await createAuditEvent({
       category: 'applications',
       action: 'application_rejected',
@@ -844,7 +1306,10 @@ export async function reject(
       target_type: 'application',
       target_id: app.applicant_uid,
       target_name: app.full_name || '',
-      metadata: { reason },
+      metadata: {
+        reason,
+        ...(reapplyFormData ? { formData: reapplyFormData } : {}),
+      },
     });
 
     // Step 3c: Notification (dispatched ONLY after database finalization succeeds)
@@ -855,6 +1320,7 @@ export async function reject(
         studentEmail: app.email || app.applicant_email,
         reason,
         rejectedBy: rejectorData.name,
+        appBaseUrl: options?.appBaseUrl,
       }).catch(err => console.error('Rejection email failed:', err));
     }
 
@@ -872,9 +1338,10 @@ export async function reject(
 export async function rejectUnauth(
   studentUid: string,
   moderatorData: { uid: string; name: string; role: string },
-  reason: string
+  reason: string,
+  options?: { appBaseUrl?: string }
 ): Promise<{ success: boolean; error?: string; status?: number }> {
-  return reject(studentUid, moderatorData, reason);
+  return reject(studentUid, moderatorData, reason, options);
 }
 
 /**
@@ -905,6 +1372,46 @@ export async function checkApplication(uid: string): Promise<{
  */
 export async function getMyApplication(uid: string): Promise<Application | null> {
   return repository.findByApplicantUid(uid);
+}
+
+/**
+ * Retrieve the most recent rejected application snapshot for a student from
+ * immutable audit_events so their re-application form can be pre-filled across devices.
+ */
+export async function getLatestRejectedApplication(uid: string): Promise<{
+  formData: Record<string, any>;
+  reason: string;
+  rejectedAt: string | null;
+  rejectedBy: string | null;
+} | null> {
+  try {
+    const db = getSupabaseServer();
+    const { data, error } = await db
+      .from('audit_events')
+      .select('metadata, actor_name, created_at')
+      .eq('category', 'applications')
+      .eq('action', 'application_rejected')
+      .eq('target_id', uid)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) return null;
+
+    const metadata = (data.metadata || {}) as Record<string, any>;
+    const sanitized = sanitizeFormDataForReapply(metadata.formData);
+    if (!sanitized) return null;
+
+    return {
+      formData: sanitized,
+      reason: typeof metadata.reason === 'string' ? metadata.reason : '',
+      rejectedAt: typeof data.created_at === 'string' ? data.created_at : null,
+      rejectedBy: typeof data.actor_name === 'string' ? data.actor_name : null,
+    };
+  } catch (err) {
+    console.warn('Could not load latest rejected application snapshot:', err);
+    return null;
+  }
 }
 
 /**
@@ -1001,9 +1508,13 @@ async function buildStudentData(
 ): Promise<Record<string, any>> {
   const fd = app.form_data || app.formData || {};
   const si = fd.sessionInfo || {};
-  const startYear = overrides?.startYear || si.sessionStartYear || fd.sessionStartYear || new Date().getFullYear();
-  const endYear = overrides?.endYear || si.sessionEndYear || fd.sessionEndYear || (startYear + 1);
-  const durationYears = Math.max(1, endYear - startYear);
+  const startYear = Number(overrides?.startYear ?? app.session_start_year ?? si.sessionStartYear ?? fd.sessionStartYear);
+  const endYear = Number(overrides?.endYear ?? app.session_end_year ?? si.sessionEndYear ?? fd.sessionEndYear);
+  const durationYears = endYear - startYear;
+  if (!Number.isInteger(startYear) || startYear < 2000 || !Number.isInteger(endYear) || endYear <= startYear ||
+      !Number.isInteger(durationYears) || durationYears > 10) {
+    throw new Error('Application is missing an authoritative academic session.');
+  }
 
   const busId = overrides?.busId || app.bus_id || app.busId || fd.busId || fd.bus_id || fd.selectedBus;
   const routeId = app.route_id || app.routeId || fd.routeId || fd.route_id || fd.selectedRoute;
@@ -1018,7 +1529,10 @@ async function buildStudentData(
   const email = app.email || fd.email || '';
   const enrollmentId = app.enrollment_id || app.enrollmentId || fd.enrollmentId || '';
 
-  const deadlineConfig = await getDeadlineConfig();
+  const deadlineConfig = app.academic_policy_snapshot;
+  if (!app.academic_policy_revision_id || !validateAcademicPolicy(deadlineConfig)) {
+    throw new Error('Application has no valid immutable academic policy revision.');
+  }
   const validUntilDate = calculateValidUntilDate(startYear, durationYears, deadlineConfig);
   const validUntilStr = validUntilDate.toISOString();
   const blockDates = computeBlockDatesFromValidUntil(validUntilDate, deadlineConfig);
@@ -1045,6 +1559,9 @@ async function buildStudentData(
     shift,
     sessionStartYear: startYear,
     sessionEndYear: endYear,
+    academicPolicyRevisionId: app.academic_policy_revision_id,
+    academicPolicySnapshot: app.academic_policy_snapshot,
+    academicPolicyBoundAt: app.academic_policy_bound_at,
     sessionDuration: String(durationYears),
     semester: app.semester || fd.semester || '',
     durationYears,
@@ -1062,32 +1579,13 @@ async function postCommitApprovalSideEffects(
   applicationType?: 'new' | 'renewal'
 ): Promise<void> {
   const tasks: Array<Promise<unknown>> = [];
-  const purpose: 'new_registration' | 'renewal' = applicationType === 'renewal' ? 'renewal' : 'new_registration';
 
-  // Payment (online: idempotent via upsertPayment; offline: session-level duplicate check via createPayment)
-  // H2: All payment operations go through Payment domain public API — no internal implementation leakage.
-  let amount = Number(
-    app.amount_paid ||
-    app.form_data?.paymentInfo?.amountPaid ||
-    app.form_data?.totalFee ||
-    app.form_data?.amount ||
-    0
-  );
-
-  const paymentMode =
+  const paymentMode = String(
     app.payment_mode ||
     app.form_data?.paymentInfo?.paymentMode ||
     app.form_data?.paymentMode ||
-    'offline';
-  const studentIdVal = app.form_data?.enrollmentId || app.enrollment_id || app.enrollmentId || studentData.enrollmentId;
-  const studentNameVal = app.form_data?.fullName || app.full_name || studentData.fullName;
-  const deadlineConfig = await getDeadlineConfig().catch(() => null);
-  const startYear = studentData.sessionStartYear ||
-    (studentData.sessionEndYear ? studentData.sessionEndYear - (studentData.durationYears || 1) : new Date().getFullYear());
-  const duration = studentData.durationYears || 1;
-  const fallbackValidUntilDate = deadlineConfig
-    ? calculateValidUntilDate(startYear, duration, deadlineConfig)
-    : new Date(Date.UTC(studentData.sessionEndYear || (new Date().getFullYear() + 1), 5, 30, 23, 59, 59, 999));
+    'offline'
+  ).toLowerCase();
 
   if (paymentMode === 'online') {
     const resolvedPaymentId =
@@ -1100,108 +1598,60 @@ async function postCommitApprovalSideEffects(
 
     tasks.push(
       (async () => {
-        const { paymentsSupabaseService } = await import('@/lib/services/payments-supabase');
-        if (resolvedPaymentId) {
-          const existingPayment = await paymentsSupabaseService.getPaymentById(resolvedPaymentId);
-          if (existingPayment && existingPayment.status === 'Completed') {
-            await paymentsSupabaseService.updatePaymentMetadata(resolvedPaymentId, {
-              entitlement_status: 'active',
-              approved_by: approverData.name || approverData.uid,
-              application_id: app.application_id,
-              approved_at: new Date().toISOString(),
-            }).catch(() => null);
-            return;
-          }
-        }
-
-        const { upsertApprovalPayment } = await import('@/domains/payment');
-        await upsertApprovalPayment({
-          paymentId: resolvedPaymentId || `pay_${Date.now()}`,
-          studentId: studentIdVal,
+        const Payment = await import('@/domains/payment');
+        const payment = await Payment.getVerifiedOnlinePayment({
+          paymentId: resolvedPaymentId || undefined,
+          orderId: app.form_data?.paymentInfo?.razorpayOrderId || undefined,
           studentUid: app.applicant_uid,
-          studentName: studentNameVal,
-          amount: amount > 0 ? amount : 50000,
-          method: 'Online',
-          status: 'Completed',
-          sessionStartYear: studentData.sessionStartYear,
-          sessionEndYear: studentData.sessionEndYear,
-          durationYears: studentData.durationYears,
-          validUntil: studentData.validUntil
-            ? new Date(studentData.validUntil)
-            : fallbackValidUntilDate,
-          razorpayPaymentId: resolvedPaymentId || app.form_data?.paymentInfo?.razorpayPaymentId || app.payment_id,
-          razorpayOrderId: app.form_data?.paymentInfo?.razorpayOrderId,
-          approvedAt: new Date(),
+          sessionStartYear: Number(app.session_start_year || app.form_data?.sessionStartYear),
+          sessionEndYear: Number(app.session_end_year || app.form_data?.sessionEndYear),
+          durationYears: Number(
+            app.form_data?.durationYears ||
+            (Number(app.session_end_year || app.form_data?.sessionEndYear) - Number(app.session_start_year || app.form_data?.sessionStartYear))
+          ),
         });
-      })().catch(err => { console.error('Payment upsert failed:', err); })
-    );
-  } else {
-    tasks.push(
-      (async () => {
-        let finalAmount = amount;
-        if (finalAmount <= 0) {
-          try {
-            const { getCurrentBusFee } = await import('@/lib/bus-fee-service');
-            const feeConfig = await getCurrentBusFee();
-            finalAmount = (feeConfig?.amount || 0) * (studentData.durationYears || 1);
-          } catch {
-            finalAmount = 0;
-          }
-        }
-
-        const { createOfflinePaymentAtApproval } = await import('@/domains/payment');
-        const paymentPayload = {
-          studentId: studentIdVal,
+        if (!payment) throw new Error('Provider-confirmed payment is no longer available for entitlement binding.');
+        const activated = await Payment.markVerifiedOnlineEntitlementActive({
+          paymentId: payment.payment_id,
           studentUid: app.applicant_uid,
-          studentName: studentNameVal,
-          amount: finalAmount,
-          durationYears: studentData.durationYears,
-          sessionStartYear: studentData.sessionStartYear,
-          sessionEndYear: studentData.sessionEndYear,
-          validUntil: studentData.validUntil || fallbackValidUntilDate.toISOString(),
-          transactionId: app.form_data?.paymentInfo?.paymentReference || app.form_data?.transactionId || '',
-          paidAt: app.form_data?.paymentInfo?.paidAt || app.form_data?.paidAt
-            ? new Date(app.form_data?.paymentInfo?.paidAt || app.form_data?.paidAt)
-            : new Date(),
-          receipt: app.form_data?.paymentInfo?.paymentEvidenceUrl || app.form_data?.receiptImageUrl || '',
-          approverUserId: approverData.uid,
-          approverName: approverData.name,
-          approverEmpId: '',
-          approverRole: approverData.role,
-          purpose,
-        };
-
-        try {
-          await createOfflinePaymentAtApproval(paymentPayload);
-        } catch (errFirst) {
-          console.warn('Initial createOfflinePaymentAtApproval failed, retrying once...', errFirst);
-          await createOfflinePaymentAtApproval(paymentPayload);
-        }
-      })().catch(err => { console.error('Offline payment creation failed after retry:', err); })
+          metadata: {
+            approved_by: approverData.name || approverData.uid,
+            application_id: app.application_id,
+            approved_at: new Date().toISOString(),
+            application_type: applicationType,
+          },
+        });
+        if (!activated) throw new Error('Verified payment entitlement metadata could not be updated.');
+      })().catch(err => { console.error('Verified online payment entitlement metadata update failed:', err); })
     );
   }
 
-  // Cross-process entitlement cache invalidation (L1 memory + L2 Redis student:assign:<uid> + WS1 broadcast)
+  // Cross-process entitlement & fleet capacity cache invalidation
   tasks.push(
     (async () => {
       const { invalidateStudentAssignmentCache } = await import('@/domains/student');
+      const { invalidateBusCache } = await import('@/domains/fleet');
+      const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
       await invalidateStudentAssignmentCache(app.applicant_uid);
-    })().catch(err => { console.error('Student assignment cache invalidation failed:', err); })
+      invalidateBusCache();
+      invalidateCapacityCache();
+    })().catch(err => { console.error('Approval cache invalidation failed:', err); })
   );
 
   // Audit (idempotent)
+  const approvedTargetName = app.full_name?.trim() || app.application_id;
   tasks.push(
     createAuditEvent({
       category: 'applications',
       action: 'application_approved',
-      summary: `Application approved: ${app.full_name || ''}`,
+      summary: `Application approved: ${approvedTargetName}`,
       severity: 'high',
       actor_id: approverData.uid,
       actor_name: approverData.name,
       actor_role: approverData.role,
       target_type: 'student',
       target_id: app.applicant_uid,
-      target_name: app.full_name || '',
+      target_name: approvedTargetName,
       metadata: { applicationId: app.application_id },
     })
   );

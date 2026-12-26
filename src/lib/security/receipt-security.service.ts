@@ -20,19 +20,24 @@ import crypto from 'crypto';
 // CONFIGURATION
 // ============================================================================
 
-// SECURITY: RECEIPT_SECRET must be configured in production.
-// Falling back to random bytes would break verification across serverless instances.
-const RECEIPT_SECRET = (() => {
+// Receipt keys are runtime configuration; importing an API route during a
+// production build must not require the deployment secret.
+let devReceiptSecret: string | undefined;
+
+function getReceiptSecret(): string {
     const secret = process.env.RECEIPT_SIGNING_SECRET || process.env.ENCRYPTION_SECRET_KEY;
-    if (!secret) {
-        if (process.env.NODE_ENV === 'production') {
-            throw new Error('FATAL: RECEIPT_SIGNING_SECRET or ENCRYPTION_SECRET_KEY must be set in production');
-        }
-        console.warn('⚠️ Receipt signing secret not configured — using ephemeral key (dev only)');
-        return crypto.randomBytes(32).toString('hex');
+    if (secret) return secret;
+
+    if (process.env.NODE_ENV === 'production') {
+        throw new Error('FATAL: RECEIPT_SIGNING_SECRET or ENCRYPTION_SECRET_KEY must be set in production');
     }
-    return secret;
-})();
+
+    if (!devReceiptSecret) {
+        console.warn('⚠️ Receipt signing secret not configured — using ephemeral key (dev only)');
+        devReceiptSecret = crypto.randomBytes(32).toString('hex');
+    }
+    return devReceiptSecret;
+}
 const RECEIPT_EXPIRY_DAYS = 365 * 5; // Receipts valid for 5 years
 
 function safeEqualString(a: unknown, b: string): boolean {
@@ -133,7 +138,7 @@ export function generateReceiptSignature(
     const payloadString = JSON.stringify(compactPayload);
 
     // Create HMAC signature
-    const hmac = crypto.createHmac('sha256', RECEIPT_SECRET);
+    const hmac = crypto.createHmac('sha256', getReceiptSecret());
     hmac.update(payloadString);
     const signature = hmac.digest('hex').substring(0, 32); // 32 hex chars = 128-bit security
 
@@ -177,7 +182,7 @@ export function verifyReceiptSignature(token: string): ReceiptPayload | null {
             const { s: signature, ...payload } = signedPayload;
 
             // Recreate signature to verify
-            const hmac = crypto.createHmac('sha256', RECEIPT_SECRET);
+            const hmac = crypto.createHmac('sha256', getReceiptSecret());
             hmac.update(JSON.stringify(payload));
             const expectedSig = hmac.digest('hex').substring(0, 32);
 
@@ -210,7 +215,7 @@ export function verifyReceiptSignature(token: string): ReceiptPayload | null {
             // LEGACY FORMAT: Full payload with 'sig'
             const { sig, ...payload } = signedPayload;
 
-            const hmac = crypto.createHmac('sha256', RECEIPT_SECRET);
+            const hmac = crypto.createHmac('sha256', getReceiptSecret());
             hmac.update(JSON.stringify(payload));
             const expectedSig = hmac.digest('hex').substring(0, 16);
 
@@ -251,13 +256,13 @@ export function quickValidateReceiptToken(token: string): boolean {
 
         if (isCompact) {
             const { s: signature, ...payload } = decoded;
-            const hmac = crypto.createHmac('sha256', RECEIPT_SECRET);
+            const hmac = crypto.createHmac('sha256', getReceiptSecret());
             hmac.update(JSON.stringify(payload));
             const expectedSig = hmac.digest('hex').substring(0, 32);
             return safeEqualString(signature, expectedSig);
         } else {
             const { sig, ...payload } = decoded;
-            const hmac = crypto.createHmac('sha256', RECEIPT_SECRET);
+            const hmac = crypto.createHmac('sha256', getReceiptSecret());
             hmac.update(JSON.stringify(payload));
             const expectedSig = hmac.digest('hex').substring(0, 16);
             return safeEqualString(sig, expectedSig);
@@ -289,7 +294,7 @@ export function generateInvisibleWatermark(
 
     // Create issuer signature
     const issuerSignature = crypto
-        .createHmac('sha256', RECEIPT_SECRET)
+        .createHmac('sha256', getReceiptSecret())
         .update(`ADTU:ITMS:${receiptId}:${studentUid}`)
         .digest('hex')
         .substring(0, 32);
@@ -309,7 +314,7 @@ export function verifyInvisibleWatermark(watermark: InvisibleWatermark): boolean
     try {
         // Recreate issuer signature
         const expectedSignature = crypto
-            .createHmac('sha256', RECEIPT_SECRET)
+            .createHmac('sha256', getReceiptSecret())
             .update(`ADTU:ITMS:${watermark.receiptId}:${watermark.studentUid}`)
             .digest('hex')
             .substring(0, 32);

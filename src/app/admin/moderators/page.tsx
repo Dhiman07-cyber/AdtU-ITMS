@@ -391,11 +391,15 @@ export default function ModeratorManagementHub() {
     if (!activePermissions) return;
     setActivePermissions((prev: any) => {
       const cat = prev?.[categoryKey] || {};
+      const nextValue = !cat[permKey];
       return {
         ...prev,
         [categoryKey]: {
           ...cat,
-          [permKey]: !cat[permKey],
+          [permKey]: nextValue,
+          ...(categoryKey === 'applications' && permKey === 'canApprove'
+            ? { canReject: nextValue }
+            : {}),
         },
       };
     });
@@ -650,7 +654,7 @@ export default function ModeratorManagementHub() {
           {/* Desktop Toolbar */}
           <div className="hidden md:flex items-center gap-2 shrink-0">
             <Link href="/admin/moderators/add">
-              <Button className="bg-pink-600 hover:bg-pink-700 text-white border border-pink-700 shadow-sm transition-all duration-200 hover:scale-105 hover:shadow-lg rounded-lg px-3 py-1.5 text-xs h-9 cursor-pointer gap-1.5">
+              <Button className="bg-blue-600 hover:bg-blue-700 text-white border border-blue-700 shadow-sm transition-all duration-200 hover:scale-105 hover:shadow-lg rounded-lg px-3 py-1.5 text-xs h-9 cursor-pointer gap-1.5">
                 <Plus className="h-4 w-4" />
                 <span>Add Moderator</span>
               </Button>
@@ -772,7 +776,7 @@ export default function ModeratorManagementHub() {
                     <TableRowLoader rows={5} />
                   </div>
                 ) : filteredModerators.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-muted-foreground space-y-1">
+                  <div className="h-full min-h-[200px] p-8 flex flex-col items-center justify-center text-center text-xs text-muted-foreground space-y-1">
                     <ShieldAlert className="w-8 h-8 mx-auto text-muted-foreground/60" />
                     <p className="font-semibold text-foreground">No moderators found</p>
                     <p>Try clearing search or filters.</p>
@@ -947,7 +951,7 @@ export default function ModeratorManagementHub() {
                     className={cn(
                       "h-8 px-3 text-xs font-semibold rounded-lg cursor-pointer flex items-center gap-1.5",
                       (selectedModerator.status || "active").toLowerCase() === "active"
-                        ? "bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 dark:text-rose-400 border-rose-500/30"
+                        ? "bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border-blue-500/30"
                         : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
                     )}
                   >
@@ -1191,12 +1195,13 @@ export default function ModeratorManagementHub() {
                                   </p>
                                 </div>
 
-                                <Switch
-                                  checked={isGranted}
-                                  onCheckedChange={() => handleTogglePermission(catKey, permKey)}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className={cn("shrink-0 scale-90", theme.switchActive)}
-                                />
+                                <div onClick={(e) => e.stopPropagation()} className="shrink-0 flex items-center">
+                                  <Switch
+                                    checked={isGranted}
+                                    onCheckedChange={() => handleTogglePermission(catKey, permKey)}
+                                    className={cn("shrink-0 scale-90", theme.switchActive)}
+                                  />
+                                </div>
                               </div>
                             );
                           })}
@@ -1227,7 +1232,7 @@ export default function ModeratorManagementHub() {
                   size="sm"
                   onClick={handleSavePermissions}
                   disabled={savingPermissions || !hasUnsavedChanges}
-                  className="h-7 px-3.5 text-xs font-semibold bg-pink-600 hover:bg-pink-700 text-white rounded-lg shadow-sm cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  className="h-7 px-3.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-sm cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                 >
                   {savingPermissions ? (
                     <>
@@ -1320,7 +1325,7 @@ export default function ModeratorManagementHub() {
               className={cn(
                 "text-xs font-semibold text-white",
                 statusConfirmItem?.targetStatus === "suspended"
-                  ? "bg-rose-600 hover:bg-rose-700"
+                  ? "bg-blue-600 hover:bg-blue-700"
                   : "bg-emerald-600 hover:bg-emerald-700"
               )}
             >
@@ -1394,7 +1399,7 @@ export default function ModeratorManagementHub() {
             label: "Add New Moderator",
             icon: Plus,
             href: "/admin/moderators/add",
-            color: "bg-pink-600 text-white",
+            color: "bg-blue-600 text-white",
           },
           {
             label: "Export Directory",

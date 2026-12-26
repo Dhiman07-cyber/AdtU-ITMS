@@ -21,19 +21,27 @@ import * as tripService from '@/domains/trip';
 import { appLogger } from '@/lib/logger';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
-import { getSupabaseServer } from '@/lib/supabase-server';
 import { setCachedDeviceSession } from '@/lib/services/device-session-cache';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 const InitiateTripSchema = z.object({
   busId: z.string().min(1).max(100),
-  // Accept both 'Morning'/'Evening' (from web) and 'morning'/'evening' (from mobile)
+  // Accept 'Morning'/'Evening'/'Both' (any casing)
   shift: z.string()
     .transform(s => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase())
-    .pipe(z.enum(['Morning', 'Evening'])),
+    .pipe(z.enum(['Morning', 'Evening', 'Both'])),
   deviceId: z.string().max(256).optional(),
 });
+
+const startFailureStatus: Readonly<Record<string, number>> = {
+  VALIDATION_ERROR: 400,
+  DRIVER_NOT_AUTHORIZED: 403,
+  LOCKED_BY_OTHER: 409,
+  DEVICE_SESSION_CONFLICT: 409,
+  DRIVER_ASSIGNMENT_CONFLICT: 409,
+  SUPABASE_ERROR: 503,
+};
 
 export const POST = withSecurity(
   async (request, { auth, body, requestId }) => {
@@ -41,9 +49,16 @@ export const POST = withSecurity(
     const { busId, shift, deviceId } = body as z.infer<typeof InitiateTripSchema>;
     const driverUid = auth.uid;
 
-    const requestDeviceId = deviceId || (request instanceof Request ? request.headers.get('x-device-id') : (request as any).headers?.get?.('x-device-id')) || undefined;
-
-    const result = await tripService.startTrip({ driverId: driverUid, busId, shift, deviceId: requestDeviceId });
+    const requestDeviceId = (deviceId || request.headers.get('x-device-id'))?.trim();
+    if (!requestDeviceId || requestDeviceId.length > 256) {
+      return NextResponse.json(
+        { success: false, error: 'A valid device identifier is required', errorCode: 'DEVICE_ID_REQUIRED' },
+        { status: 400 },
+      );
+    }
+    const result = await tripService.startTrip({
+      driverId: driverUid, busId, shift, deviceId: requestDeviceId, requireRegisteredDevice: true,
+    });
 
     const latencyMs = Date.now() - startTime;
 
@@ -51,18 +66,12 @@ export const POST = withSecurity(
       appLogger.warn('trip', 'initiate_trip_failed', {
         driverId: driverUid, busId, shift, reason: result.reason, errorCode: result.errorCode, latencyMs,
       });
-      return NextResponse.json(
-        { success: false, error: result.reason, errorCode: result.errorCode },
-        { status: ['LOCKED_BY_OTHER', 'DEVICE_SESSION_CONFLICT'].includes(result.errorCode || '') ? 409 : 500 },
-      );
+      const status = startFailureStatus[result.errorCode || ''] ?? 500;
+      const error = status >= 500 ? 'Trip start is temporarily unavailable.' : result.reason;
+      return NextResponse.json({ success: false, error, errorCode: result.errorCode }, { status });
     }
 
-    // Seamless Device Handover:
-    // deviceId was passed into acquire_trip_lock and persisted to public.buses.driver_device_session
-    // and active_trips.device_id atomically in 0ms. Prime the in-memory cache directly.
-    if (requestDeviceId) {
-      setCachedDeviceSession(driverUid, requestDeviceId, Date.now());
-    }
+    setCachedDeviceSession(driverUid, requestDeviceId, Date.now());
 
     appLogger.info('trip', 'initiate_trip_success', {
       driverId: driverUid, busId, tripId: result.tripId, routeId: result.routeId, shift: result.shift, latencyMs,
@@ -72,7 +81,8 @@ export const POST = withSecurity(
       success: true,
       message: 'Trip started successfully',
       tripId: result.tripId,
-      busId,
+      ownershipGeneration: result.ownershipGeneration,
+      busId: result.busId ?? busId,
       routeId: result.routeId,
       shift: result.shift,
       timestamp: new Date().toISOString(),

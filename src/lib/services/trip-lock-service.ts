@@ -23,8 +23,6 @@ import { getBusIdVariations } from '@/lib/utils';
 // while zero-wait atomic handover allows Driver 2 to take over immediately with zero delay.
 const HEARTBEAT_TIMEOUT_SECONDS = 1800;
 const LOCK_TTL_SECONDS = 1800;
-const HEARTBEAT_MIN_WRITE_INTERVAL_MS = 45 * 1000;
-const heartbeatWriteCache = new Map<string, number>();
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : 'Unknown error';
@@ -54,25 +52,45 @@ export interface CanOperateResult {
 export interface StartTripResult {
     success: boolean;
     tripId?: string;
+    ownershipGeneration?: number;
+    busId?: string;
     alreadyActive?: boolean;
     routeId?: string;
     shift?: string;
     reason?: string;
-    errorCode?: 'DEVICE_SESSION_CONFLICT' | 'LOCKED_BY_OTHER' | 'SUPABASE_ERROR' | 'VALIDATION_ERROR';
+    errorCode?: 'DEVICE_SESSION_CONFLICT' | 'DRIVER_ASSIGNMENT_CONFLICT' | 'LOCKED_BY_OTHER' | 'SUPABASE_ERROR' | 'VALIDATION_ERROR';
     handover?: boolean;
     previousDriverId?: string;
     previousTripId?: string;
+    previousTrips?: Array<{ tripId: string; busId: string; driverId: string; removedFlags: RemovedTripFlag[] }>;
+}
+
+export interface RemovedTripFlag {
+    id: string;
+    student_uid: string;
+    bus_id: string;
 }
 
 export interface EndTripResult {
     success: boolean;
     alreadyEnded?: boolean;
     reason?: string;
+    status?: 403 | 409 | 503;
+    busId?: string;
+    routeId?: string;
+    durationSeconds?: number;
+    removedFlags?: RemovedTripFlag[];
 }
 
 export interface HeartbeatResult {
     success: boolean;
     reason?: string;
+    status?: 409 | 503;
+    updated?: boolean;
+    busId?: string;
+    deviceId?: string | null;
+    lastHeartbeat?: string;
+    expiresAt?: string;
 }
 
 /**
@@ -150,7 +168,8 @@ export class TripLockService {
         routeId: string,
         shift: 'morning' | 'evening' | 'both',
         tripId: string,
-        deviceId?: string
+        deviceId?: string,
+        requireRegisteredDevice = false
     ): Promise<StartTripResult> {
         const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;
         if (!idPattern.test(driverId) || !idPattern.test(busId) || !idPattern.test(routeId) || !idPattern.test(tripId)) {
@@ -159,7 +178,7 @@ export class TripLockService {
 
         try {
             const { data: result, error: rpcError } = await this.supabase
-                .rpc('acquire_trip_lock', {
+                .rpc(requireRegisteredDevice ? 'acquire_registered_trip_lock' : 'acquire_trip_lock', {
                     p_trip_id: tripId,
                     p_bus_id: busId,
                     p_driver_id: driverId,
@@ -176,7 +195,10 @@ export class TripLockService {
 
             if (!result?.success) {
                 if (result?.error === 'DEVICE_SESSION_CONFLICT') {
-                    return { success: false, reason: 'Another device owns this trip.', errorCode: 'DEVICE_SESSION_CONFLICT' };
+                    return { success: false, reason: 'The device does not own this trip or its registration is inactive.', errorCode: 'DEVICE_SESSION_CONFLICT' };
+                }
+                if (result?.error === 'DRIVER_ASSIGNMENT_CONFLICT') {
+                    return { success: false, reason: 'Your bus assignment or driver status changed. Refresh and try again.', errorCode: 'DRIVER_ASSIGNMENT_CONFLICT' };
                 }
                 if (result?.error === 'LOCKED_BY_OTHER') {
                     return {
@@ -191,17 +213,20 @@ export class TripLockService {
             return {
                 success: true,
                 tripId: result.tripId || tripId,
+                ownershipGeneration: result.ownershipGeneration,
+                busId: result.busId,
                 alreadyActive: result.alreadyActive === true,
                 routeId: result.routeId,
                 shift: result.shift,
                 handover: result.handover === true,
                 previousDriverId: result.previousDriverId,
                 previousTripId: result.previousTripId,
+                previousTrips: result.previousTrips,
             };
 
         } catch (error: unknown) {
             appLogger.error('trip-lock', 'start_trip_error', { busId, driverId, tripId, error: getErrorMessage(error) });
-            return { success: false, reason: getErrorMessage(error) };
+            return { success: false, reason: 'Trip start is temporarily unavailable.', errorCode: 'SUPABASE_ERROR' };
         }
     }
 
@@ -209,233 +234,99 @@ export class TripLockService {
      * Update heartbeat for an active trip
      *
      * D9: Uses PostgreSQL RPC for heartbeat extension. No Firestore transaction needed.
-     * The heartbeat write cache prevents excessive database writes.
+     * PostgreSQL checks ownership, expiry and the shared write interval.
      */
     async heartbeat(
         tripId: string,
         driverId: string,
-        busId: string
+        busId: string,
+        ttlSeconds = LOCK_TTL_SECONDS,
+        deviceId?: string | null
     ): Promise<HeartbeatResult> {
-        const now = new Date();
-        const cacheKey = `${tripId}:${driverId}:${busId}`;
-        const lastWrite = heartbeatWriteCache.get(cacheKey) || 0;
-
-        if (now.getTime() - lastWrite < HEARTBEAT_MIN_WRITE_INTERVAL_MS) {
-            return { success: true };
-        }
-
         try {
             const { data: result, error: rpcError } = await this.supabase
-                .rpc('extend_trip_lock', {
+                .rpc(deviceId === undefined ? 'extend_trip_lock' : 'extend_registered_trip_lock', {
                     p_trip_id: tripId,
                     p_driver_id: driverId,
                     p_bus_id: busId,
-                    p_ttl_seconds: LOCK_TTL_SECONDS,
+                    p_ttl_seconds: ttlSeconds,
+                    ...(deviceId !== undefined ? { p_device_id: deviceId } : {}),
                 });
 
             if (rpcError) {
                 appLogger.error('trip-lock', 'extend_lock_rpc_error', { tripId, driverId, busId, error: rpcError.message });
-                return { success: false, reason: 'Failed to update heartbeat' };
+                return { success: false, reason: 'Heartbeat service is temporarily unavailable', status: 503 };
             }
 
             if (!result?.success) {
-                return { success: false, reason: result?.error || 'Active trip not found' };
+                return { success: false, reason: result?.error || 'Active trip not found', status: 409 };
             }
 
-            heartbeatWriteCache.set(cacheKey, now.getTime());
-            if (heartbeatWriteCache.size > 5000) {
-                const firstKey = heartbeatWriteCache.keys().next().value;
-                if (firstKey) heartbeatWriteCache.delete(firstKey);
-            }
-
-            return { success: true };
+            return {
+                success: true,
+                updated: result.updated,
+                busId: result.busId,
+                deviceId: result.deviceId,
+                lastHeartbeat: result.lastHeartbeat,
+                expiresAt: result.expiresAt,
+            };
 
         } catch (error: unknown) {
             appLogger.error('trip-lock', 'heartbeat_error', { tripId, driverId, busId, error: getErrorMessage(error) });
-            return { success: false, reason: getErrorMessage(error) };
+            return { success: false, reason: 'Heartbeat service is temporarily unavailable', status: 503 };
         }
     }
 
     /**
-     * End a trip cleanly (IDEMPOTENT + OWNERSHIP VERIFIED)
-     * Updates active_trips to 'ended' status instead of deleting (audit trail).
-     *
-     * D9: Uses PostgreSQL RPC for lock release. No Firestore lock to release.
+     * End a trip and archive its history in the authoritative transaction.
      */
     async endTrip(
         tripId: string,
         driverId?: string | null,
         busId = '',
         minDurationSeconds = 0,
-        endedReason = 'completed'
+        endedReason = 'completed',
+        deviceId?: string | null
     ): Promise<EndTripResult> {
         try {
-            // Stage 1: Call 5-parameter signature
-            let result: any = null;
-            let rpcError: any = null;
+            const { data: result, error: rpcError } = await this.supabase.rpc(deviceId === undefined ? 'end_trip_atomically' : 'end_registered_trip', {
+                p_trip_id: tripId,
+                p_bus_id: busId,
+                p_driver_id: driverId || null,
+                p_min_duration_seconds: minDurationSeconds,
+                p_ended_reason: endedReason,
+                ...(deviceId !== undefined ? { p_device_id: deviceId } : {}),
+            });
 
-            const rpcCall = await this.supabase
-                .rpc('end_trip_atomically', {
-                    p_trip_id: tripId,
-                    p_bus_id: busId,
-                    p_driver_id: driverId || null,
-                    p_min_duration_seconds: minDurationSeconds,
-                    p_ended_reason: endedReason,
-                });
-            result = rpcCall.data;
-            rpcError = rpcCall.error;
-
-            // Fallback 1 (Legacy 3-Arg RPC): If rpcError occurs and rpcError.code === 'PGRST202' or schema cache error
-            const isMissingRpcError = rpcError && (
-                rpcError.code === 'PGRST202' ||
-                rpcError.code === '42883' ||
-                rpcError.message?.includes('end_trip_atomically') ||
-                rpcError.message?.includes('schema cache')
-            );
-
-            if (isMissingRpcError) {
-                appLogger.warn('trip-lock', 'end_trip_fallback_3arg', { tripId, driverId, busId, error: rpcError.message });
-                const retry3Arg = await this.supabase
-                    .rpc('end_trip_atomically', {
-                        p_trip_id: tripId,
-                        p_bus_id: busId,
-                        p_driver_id: driverId || null,
-                    });
-                result = retry3Arg.data;
-                rpcError = retry3Arg.error;
-            }
-
-            // Fallback 2 (Direct Atomic Table Transition): If the RPC is still missing in schema OR if post-check shows row is still lingering in active_trips
-            const isStillMissingRpc = rpcError && (
-                rpcError.code === 'PGRST202' ||
-                rpcError.code === '42883' ||
-                rpcError.message?.includes('end_trip_atomically') ||
-                rpcError.message?.includes('schema cache')
-            );
-
-            let needDirectCleanup = isStillMissingRpc;
-            if (!needDirectCleanup && !rpcError && tripId) {
-                // F-TRP-01: Match strictly by trip_id (never OR bus_id, which can match a handed-over driver's new trip)
-                let checkQuery: any = this.supabase
-                    .from('active_trips')
-                    .select('trip_id, driver_id');
-                if (typeof checkQuery?.eq === 'function') {
-                    checkQuery = checkQuery.eq('trip_id', tripId);
-                    if (driverId) {
-                        checkQuery = checkQuery.eq('driver_id', driverId);
-                    }
-                }
-                if (typeof checkQuery?.limit === 'function') {
-                    checkQuery = checkQuery.limit(1);
-                }
-                const { data: lingering } = typeof checkQuery?.maybeSingle === 'function'
-                    ? await checkQuery.maybeSingle()
-                    : { data: null };
-                if (lingering) {
-                    needDirectCleanup = true;
-                }
-            }
-
-            if (rpcError && !needDirectCleanup) {
+            if (rpcError) {
                 appLogger.error('trip-lock', 'end_trip_rpc_error', { tripId, driverId, busId, error: rpcError.message });
-                return { success: false, reason: rpcError.message || 'Database error during end_trip_atomically' };
+                return { success: false, reason: rpcError.message || 'Database error during end_trip_atomically', status: 503 };
             }
 
-            if (needDirectCleanup) {
-                appLogger.warn('trip-lock', 'end_trip_fallback_direct_cleanup', { tripId, driverId, busId, rpcError: rpcError?.message });
-
-                // F-TRP-01: Query active_trips strictly by trip_id (and driver_id when supplied) — NEVER OR bus_id
-                let activeRowQuery: any = this.supabase
-                    .from('active_trips')
-                    .select('*');
-                if (typeof activeRowQuery?.eq === 'function') {
-                    activeRowQuery = activeRowQuery.eq('trip_id', tripId);
-                    if (driverId) {
-                        activeRowQuery = activeRowQuery.eq('driver_id', driverId);
-                    }
-                }
-                const { data: activeRows } = typeof activeRowQuery?.then === 'function' ? await activeRowQuery : { data: null };
-                const activeRow = (activeRows && activeRows.length > 0) ? activeRows[0] : null;
-
-                if (!activeRow) {
-                    return { success: true, alreadyEnded: true };
-                }
-
-                // Delete strictly by matched trip_id (and driver_id when supplied)
-                let deleteQuery: any = this.supabase.from('active_trips').delete();
-                if (typeof deleteQuery?.eq === 'function') {
-                    deleteQuery = deleteQuery.eq('trip_id', activeRow.trip_id);
-                    if (driverId) {
-                        deleteQuery = deleteQuery.eq('driver_id', driverId);
-                    }
-                }
-                if (typeof deleteQuery?.then === 'function') await deleteQuery;
-
-                // Update driver_profiles setting trip_active = false, active_trip_id = null, updated_at = now
-                const effectiveDriverId = driverId || activeRow?.driver_id;
-                if (effectiveDriverId) {
-                    const profileUpdate: any = this.supabase
-                        .from('driver_profiles')
-                        .update({
-                            trip_active: false,
-                            active_trip_id: null,
-                            updated_at: new Date().toISOString(),
-                        });
-                    if (typeof profileUpdate?.eq === 'function') {
-                        await profileUpdate.eq('uid', effectiveDriverId);
-                    }
-                }
-
-                // Delete waiting_flags strictly for this trip_id
-                let flagDelete: any = this.supabase.from('waiting_flags').delete();
-                if (typeof flagDelete?.eq === 'function') {
-                    flagDelete = flagDelete.eq('trip_id', activeRow.trip_id);
-                }
-                if (typeof flagDelete?.then === 'function') await flagDelete;
-
-                // Upsert the archived trip row into driver_trip_history (onConflict: 'trip_id')
-                if (activeRow) {
-                    const now = new Date();
-                    const startTime = activeRow.start_time ? new Date(activeRow.start_time) : now;
-                    const durationSeconds = Math.max(0, Math.floor((now.getTime() - startTime.getTime()) / 1000));
-                    const historyUpsert: any = this.supabase
-                        .from('driver_trip_history')
-                        .upsert({
-                            trip_id: activeRow.trip_id || tripId,
-                            bus_id: activeRow.bus_id || busId,
-                            driver_id: effectiveDriverId || activeRow.driver_id,
-                            route_id: activeRow.route_id,
-                            shift: activeRow.shift,
-                            status: endedReason === 'force_ended' ? 'terminated_early' : 'completed',
-                            ended_reason: endedReason,
-                            start_time: activeRow.start_time || now.toISOString(),
-                            end_time: now.toISOString(),
-                            duration_seconds: durationSeconds,
-                        }, { onConflict: 'trip_id' });
-                    if (typeof historyUpsert?.then === 'function') await historyUpsert;
-                }
-
-                heartbeatWriteCache.delete(`${tripId}:${driverId}:${busId}`);
-                return { success: true, alreadyEnded: false };
+            if (result?.success !== true) {
+                const status = result?.status === 403 || result?.status === 409 ? result.status : 503;
+                const reason = typeof result?.error === 'string' ? result.error : 'Trip termination was not confirmed';
+                return { success: false, reason, status };
             }
 
-            if (result?.alreadyEnded) {
-                appLogger.info('trip-lock', 'end_trip_idempotent', { tripId, driverId, busId });
-            }
-
-            heartbeatWriteCache.delete(`${tripId}:${driverId}:${busId}`);
-            return { success: true, alreadyEnded: result?.alreadyEnded === true };
-
+            return {
+                success: true,
+                alreadyEnded: result.alreadyEnded === true,
+                busId: result.busId,
+                routeId: result.routeId,
+                durationSeconds: result.durationSeconds,
+                removedFlags: result.removedFlags,
+            };
         } catch (error: unknown) {
             appLogger.error('trip-lock', 'end_trip_error', { tripId, driverId, busId, error: getErrorMessage(error) });
-            return { success: false, reason: getErrorMessage(error) };
+            return { success: false, reason: getErrorMessage(error), status: 503 };
         }
     }
 
     /**
      * Get active trip for a bus across all busId variations
      */
-    async getActiveTrip(busId: string) {
+    async getActiveTrip(busId: string, throwOnError = false) {
         const busVariations = getBusIdVariations(busId);
         let query: any = this.supabase
             .from('active_trips')
@@ -458,6 +349,7 @@ export class TripLockService {
 
         if (error) {
             appLogger.error('trip-lock', 'get_active_trip_error', { busId, error: (error as any).message || String(error) });
+            if (throwOnError) throw error;
             return null;
         }
 

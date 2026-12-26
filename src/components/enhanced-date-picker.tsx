@@ -107,8 +107,14 @@ export default function EnhancedDatePicker({
 
   const generateYearOptions = () => {
     const currentYear = new Date().getFullYear();
+    const isDob =
+      validationType === 'dob-student' ||
+      validationType === 'dob-driver' ||
+      validationType === 'dob-moderator';
+    const maxYear = isDob || validationType === 'joining' ? currentYear : currentYear + 10;
+    const minYear = 1920;
     const years: number[] = [];
-    for (let year = currentYear + 10; year >= 1920; year--) {
+    for (let year = maxYear; year >= minYear; year--) {
       years.push(year);
     }
     return years;
@@ -292,13 +298,12 @@ export default function EnhancedDatePicker({
               readOnly={!allowManualInput || locked}
               disabled={locked}
               required={required}
-              className={`pr-9 text-xs ${className || 'h-10'} border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:border-slate-400 focus:ring-1 focus:ring-slate-400 transition-all rounded-md shadow-xs ${
+              className={`pr-9 text-xs ${className || 'h-10'} border-slate-200 dark:border-slate-800 bg-white dark:bg-transparent text-slate-900 dark:text-slate-100 focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-all rounded-md shadow-xs ${
                 locked ? 'opacity-60 cursor-not-allowed bg-slate-50 dark:bg-slate-800' : ''
               }`}
-              onClick={(e) => {
+              onClick={() => {
                 if (locked) return;
-                if (!allowManualInput) {
-                  e.preventDefault();
+                if (!allowManualInput && !isOpen) {
                   setIsOpen(true);
                 }
               }}
@@ -371,8 +376,8 @@ export default function EnhancedDatePicker({
                                 type="button"
                                 className={`block w-full text-left px-3 py-1.5 text-xs transition-colors ${
                                   index === currentMonth.getMonth()
-                                    ? 'bg-slate-900 text-white font-medium dark:bg-slate-100 dark:text-slate-900'
-                                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    ? 'bg-rose-600 text-white font-medium dark:bg-blue-600 dark:text-white'
+                                    : 'text-slate-700 dark:text-slate-300 hover:bg-rose-50 dark:hover:bg-slate-800'
                                 }`}
                                 onClick={() => handleMonthChange(index)}
                               >
@@ -393,8 +398,8 @@ export default function EnhancedDatePicker({
                                 type="button"
                                 className={`block w-full text-left px-3 py-1.5 text-xs transition-colors ${
                                   year === getYear(currentMonth)
-                                    ? 'bg-slate-900 text-white font-medium dark:bg-slate-100 dark:text-slate-900'
-                                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    ? 'bg-rose-600 text-white font-medium dark:bg-blue-600 dark:text-white'
+                                    : 'text-slate-700 dark:text-slate-300 hover:bg-rose-50 dark:hover:bg-slate-800'
                                 }`}
                                 onClick={() => handleYearChange(year)}
                               >
@@ -439,11 +444,11 @@ export default function EnhancedDatePicker({
                             !isCurrentMonth
                               ? 'text-slate-300 dark:text-slate-600'
                               : isSelected
-                              ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-xs'
+                              ? 'bg-rose-600 text-white dark:bg-blue-600 dark:text-white font-semibold shadow-xs'
                               : eligible
-                              ? 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              ? 'text-slate-700 dark:text-slate-300 hover:bg-rose-50 dark:hover:bg-slate-800'
                               : 'text-slate-300 dark:text-slate-600 bg-slate-50 dark:bg-slate-800/30 cursor-not-allowed line-through opacity-40'
-                          } ${isToday && !isSelected ? 'ring-1 ring-slate-400 dark:ring-slate-500' : ''}`}
+                          } ${isToday && !isSelected ? 'ring-1 ring-rose-400 dark:ring-blue-500' : ''}`}
                           onClick={() => handleDateSelect(day)}
                         >
                           {day.getDate()}
@@ -471,7 +476,7 @@ export default function EnhancedDatePicker({
                       const today = new Date();
                       handleDateSelect(today);
                     }}
-                    className="h-7 px-3 text-[11px] font-medium bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 flex-1 rounded-md transition-colors"
+                    className="h-7 px-3 text-[11px] font-medium bg-rose-600 hover:bg-rose-700 text-white dark:bg-blue-600 dark:hover:bg-blue-500 dark:text-white flex-1 rounded-md transition-colors"
                   >
                     Today
                   </Button>

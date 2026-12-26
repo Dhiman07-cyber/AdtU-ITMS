@@ -1,4 +1,5 @@
 import { getBusById } from '@/domains/fleet';
+import { getCachedDriverDisplay } from '@/lib/services/driver-display-cache';
 import * as routeService from '@/domains/route';
 import { getByUid } from '@/domains/student';
 import { getTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
@@ -9,60 +10,6 @@ import { getSupabaseServer } from '@/lib/supabase-server';
 import { isShiftCompatible, getBusIdVariations } from '@/lib/utils';
 import { isWaitingFlagExpired } from '@/lib/waiting-flag-helpers';
 import { NextResponse } from 'next/server';
-
-interface CachedDriverDisplay {
-    uid: string;
-    fullName: string;
-    phone: string | null;
-    profilePhotoUrl: string | null;
-    joiningDate?: string | null;
-    expiresAtMs: number;
-}
-
-const DRIVER_DISPLAY_TTL_MS = 60 * 1000; // 60-second L1 cache
-const MAX_DRIVER_CACHE = 200;
-const driverDisplayCache = new Map<string, CachedDriverDisplay>();
-
-export function clearDriverDisplayCache(): void {
-    driverDisplayCache.clear();
-}
-
-async function getCachedDriverDisplay(driverUid: string, supabase: any): Promise<CachedDriverDisplay | null> {
-    const cached = driverDisplayCache.get(driverUid);
-    if (cached && Date.now() < cached.expiresAtMs) {
-        return cached;
-    }
-
-    try {
-        const { data: driverRow } = await supabase
-            .from('driver_profiles')
-            .select('uid, full_name, phone, profile_photo_url, joining_date, status')
-            .eq('uid', driverUid)
-            .maybeSingle();
-
-        if (driverRow) {
-            const entry: CachedDriverDisplay = {
-                uid: driverRow.uid,
-                fullName: driverRow.full_name || 'Driver',
-                phone: driverRow.phone || null,
-                profilePhotoUrl: driverRow.profile_photo_url || null,
-                joiningDate: driverRow.joining_date || null,
-                expiresAtMs: Date.now() + DRIVER_DISPLAY_TTL_MS,
-            };
-
-            if (driverDisplayCache.size >= MAX_DRIVER_CACHE) {
-                const oldest = driverDisplayCache.keys().next().value;
-                if (oldest) driverDisplayCache.delete(oldest);
-            }
-            driverDisplayCache.set(driverUid, entry);
-            return entry;
-        }
-    } catch (err) {
-        console.warn('Failed to query driver_profiles for driver display:', err);
-    }
-
-    return null;
-}
 
 /**
  * GET /api/student/dashboard-data
@@ -157,43 +104,38 @@ export const GET = withSecurity(
             });
         }
 
-        // FIX 21: Bus Lookup Across ID Variations & bus_number
+        // FIX 21 & 22: Parallelize Bus Lookup and Student Route Lookup
         const rawBusId = studentData.busId || studentData.bus_id || studentData.assignedBusId;
-        let busData: any = null;
-        if (rawBusId) {
+        const studentRouteCandidate = studentData.routeId || studentData.route_id || studentData.assignedRouteId;
+
+        async function lookupBus(): Promise<any | null> {
+            if (!rawBusId) return null;
             const busVariations = getBusIdVariations(rawBusId);
             const { data: busesById } = await supabase
                 .from('buses')
                 .select('*')
                 .in('id', busVariations.length > 0 ? busVariations : [rawBusId])
                 .limit(1);
-            busData = busesById?.[0] || null;
+            let found = busesById?.[0] || null;
 
-            if (!busData && busVariations.length > 0) {
+            if (!found && busVariations.length > 0) {
                 const { data: busesByNum } = await supabase
                     .from('buses')
                     .select('*')
                     .in('bus_number', busVariations)
                     .limit(1);
-                busData = busesByNum?.[0] || null;
+                found = busesByNum?.[0] || null;
             }
-            if (!busData) {
-                busData = await getBusById(rawBusId).catch(() => null);
+            if (!found) {
+                found = await getBusById(rawBusId).catch(() => null);
             }
-            if (busData?.id) {
-                studentData.busId = busData.id;
-                studentData.bus_id = busData.id;
-            }
+            return found;
         }
-        const canonicalBusId = busData?.id || rawBusId;
 
-        // FIX 22: Route Lookup Fallback to bus.route_id & Route ID Variations
-        const rawRouteId = studentData.routeId || studentData.route_id || studentData.assignedRouteId || busData?.routeId || busData?.route_id;
-        let dbRoute: any = null;
-        if (rawRouteId) {
-            const cleanRoute = String(rawRouteId).replace(/^route_/i, '').trim();
+        async function lookupRoute(candidate: string): Promise<any | null> {
+            const cleanRoute = candidate.replace(/^route_/i, '').trim();
             const routeVariations = Array.from(new Set([
-                String(rawRouteId).trim(),
+                candidate.trim(),
                 `route_${cleanRoute}`,
                 cleanRoute,
                 `Route-${cleanRoute}`,
@@ -205,30 +147,52 @@ export const GET = withSecurity(
                 .select('*')
                 .in('id', routeVariations)
                 .limit(1);
-            dbRoute = routesById?.[0] || null;
+            if (routesById?.[0]) return routesById[0];
 
-            if (!dbRoute) {
-                const { data: routesByName } = await supabase
-                    .from('routes')
-                    .select('*')
-                    .in('route_name', routeVariations)
-                    .limit(1);
-                dbRoute = routesByName?.[0] || null;
-            }
-            if (!dbRoute) {
-                dbRoute = await routeService.getById(rawRouteId).catch(() => null);
-            }
-            if (dbRoute?.id) {
-                studentData.routeId = dbRoute.id;
-                studentData.route_id = dbRoute.id;
-            }
+            const { data: routesByName } = await supabase
+                .from('routes')
+                .select('*')
+                .in('route_name', routeVariations)
+                .limit(1);
+            if (routesByName?.[0]) return routesByName[0];
+
+            return await routeService.getById(candidate).catch(() => null);
+        }
+
+        const [busRes, initialRouteRes] = await Promise.all([
+            lookupBus(),
+            typeof studentRouteCandidate === 'string' && studentRouteCandidate.trim().length > 0
+                ? lookupRoute(studentRouteCandidate)
+                : Promise.resolve(null),
+        ]);
+
+        let busData: any = busRes;
+        if (busData?.id) {
+            studentData.busId = busData.id;
+            studentData.bus_id = busData.id;
+        }
+        const canonicalBusId = busData?.id || rawBusId;
+
+        const busRouteCandidate = busData?.routeId || busData?.route_id;
+        const routeCandidates = Array.from(
+            new Set([studentRouteCandidate, busRouteCandidate].filter((v): v is string => typeof v === 'string' && v.trim().length > 0))
+        );
+
+        let dbRoute: any = initialRouteRes;
+        if (!dbRoute && typeof busRouteCandidate === 'string' && busRouteCandidate.trim().length > 0 && busRouteCandidate !== studentRouteCandidate) {
+            dbRoute = await lookupRoute(busRouteCandidate);
         }
 
         // 2. Parallelize trip snapshot and waiting flag reads:
         const [tripSnapshot, waitingFlagRes] = await Promise.all([
             canonicalBusId ? getSharedBusTripSnapshot(canonicalBusId) : Promise.resolve(null),
-            supabase.from('waiting_flags').select('id, student_uid, bus_id, status, trip_id, stop_name, created_at, expires_at').eq('student_uid', uid).in('status', ['raised', 'acknowledged', 'waiting']).limit(1)
+            supabase.from('waiting_flags').select('id, student_uid, bus_id, status, trip_id, stop_name, created_at, expires_at, dispatch_review').eq('student_uid', uid).in('status', ['raised', 'acknowledged', 'waiting']).limit(1)
         ]);
+
+        // Final fallback: if neither student nor bus row resolved a route, try the active trip's route_id
+        if (!dbRoute && tripSnapshot?.tripData?.routeId && !routeCandidates.includes(tripSnapshot.tripData.routeId)) {
+            dbRoute = await lookupRoute(tripSnapshot.tripData.routeId);
+        }
 
         // Process Bus & Route (normalize snake_case PG columns to camelCase while preserving raw fields)
         const bus = busData ? {
@@ -241,7 +205,7 @@ export const GET = withSecurity(
             currentMembers: busData.current_members ?? busData.currentMembers ?? 0,
             morningLoad: busData.morning_load ?? busData.morningLoad ?? 0,
             eveningLoad: busData.evening_load ?? busData.eveningLoad ?? 0,
-            primaryDriverUid: busData.primary_driver_uid || busData.driver_uid || busData.assigned_driver_id || busData.primaryDriverUid,
+            primaryDriverUid: busData.primary_driver_uid || busData.driver_uid || busData.primaryDriverUid,
             driverName: busData.driver_name || busData.driverName,
         } : null;
         const route = dbRoute ? {
@@ -294,7 +258,7 @@ export const GET = withSecurity(
             }
         } else {
             // Bus is Off-Duty: resolve Primary Driver
-            let primaryDriverUid = bus?.primaryDriverUid || bus?.driverUID || bus?.primary_driver_uid || bus?.driver_uid || bus?.assigned_driver_id;
+            let primaryDriverUid = bus?.primaryDriverUid || bus?.driverUID || bus?.primary_driver_uid || bus?.driver_uid;
 
             // Fallback: look up driver_profiles assigned to this bus if buses.primary_driver_uid is unset
             if (!primaryDriverUid && canonicalBusId) {
@@ -352,7 +316,7 @@ export const GET = withSecurity(
 
         const flagCandidate = waitingFlagRes?.data?.[0];
         const isFlagExpired = isWaitingFlagExpired(flagCandidate);
-        const activeWaitingFlag = (isTripActive && flagCandidate && !isFlagExpired)
+        const activeWaitingFlag = (isTripActive && tripData && flagCandidate && !isFlagExpired && flagCandidate.trip_id === tripData.tripId)
             ? flagCandidate
             : null;
 

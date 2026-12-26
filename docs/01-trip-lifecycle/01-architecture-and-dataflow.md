@@ -6,6 +6,28 @@
 
 ---
 
+## Current implementation
+
+The driver cockpit marks GPS live only after the location API confirms acceptance for the current trip and the accepted fix is still fresh. A network outage, rejected update or expired fix clears the live indicator even if trip ownership remains active. The student pickup screen distinguishes a saved request from an acknowledgement by the driver. Saving a request or attempting relay delivery does not establish that the driver has seen it.
+
+| Component | Responsibility |
+| --- | --- |
+| Next.js | Authenticated HTTP ingress, operations and role-specific UI. The location update route runs the shared GPS pipeline in the application process. |
+| Standalone Node.js | WebSocket authentication, subscriptions and delivery. The relay verifies the current trip generation and fix identity against PostgreSQL before publishing. |
+| PostgreSQL | Durable trip, pickup, device, assignment, audit and payment state. The unlogged fix table owns one current coordinate per active trip. Crash recovery clears the fix, and a fresh validated location restores it. |
+| Redis | Trip-scoped quality and replay guards, private pickup points, rate limits and ephemeral coordination. Terminal pickup cleanup retries start from a PostgreSQL queue. |
+| MapLibre and PMTiles | Basemap and fixed route overlays. The static route geometry and live marker use separate data. |
+
+The current entry points are the driver live tracking page, the student tracking page, the driver initiate-trip API, and the student trip-status API. The diagrams and performance figures below describe earlier implementations. [Driver](../../src/app/driver/live-tracking/page.tsx), [student](../../src/app/student/track-bus/page.tsx), [start](../../src/app/api/driver/initiate-trip/route.ts), [status](../../src/app/api/student/trip-status/route.ts), [remediation ledger](./12-alpha-remediation-ledger.md)
+
+The recovery view reads the bus trip, current fix, latest pickup outcome and durable ownership generation in one database snapshot. A terminal or expired trip still has its last generation, which lets the student client reject late responses from a previous trip. The student and fleet views clear the marker when the authoritative snapshot has no fix. Student sockets share one client and carry telemetry or prompt a status refresh. The student API returns only that student's pickup outcome, and active pickup coordinates remain in private Redis. WebSocket replay remains process-local. Periodic snapshots recover current business state after a missed publication. [Migration](../../supabase/migrations/20261226_trip_snapshot_recovery.sql), [read service](../../src/lib/services/trip-snapshot-cache.ts), [student socket hook](../../src/hooks/useBusLocation.ts)
+
+The web GPS pipeline uses ordinary Redis to coordinate jump, speed and replay checks across web instances. Production fails closed when that admission layer is unavailable. Web and relay readiness report HTTP 503 when ordinary Redis is absent or unreachable. Process liveness is independent. The GPS memory guard is available only in explicit development or test and is process-local. PostgreSQL still fences the accepted fix by current bus, trip, device, ownership generation and capture time. [Redis admission](../../src/domains/gps/services/gps-redis-guard.ts), [web readiness](../../src/app/api/health/route.ts), [independent workers](../../tests/live-integration/gps-redis-readiness.mjs)
+
+Trip start and explicit completion enqueue PostgreSQL notification work in the lifecycle transaction. The request may attempt immediate delivery, and the existing Node relay checks for recoverable preparation every 15 seconds. A one-minute lease allows retry while resolving current bus and shift recipients. A separate durable handoff prevents repeat sends when Firebase acceptance is unknown. Pending alerts older than 15 minutes are skipped, and the worker prunes metadata after one day. Audible or displayed receipt requires separate provider and device evidence. Private pickup and trace storage reuse a request connection to the existing non-persistent endpoint per application process. GPS quality, pub/sub and private storage keep their respective connection and authorization boundaries. [Notification migration](../../supabase/migrations/20261227_trip_notification_jobs.sql), [worker](../../src/domains/trip/services/trip-notification.service.ts), [private runtime](../../src/domains/gps/services/pickup-runtime.ts)
+
+---
+
 # PART 2: Driver Trip Initiation — From "Start Trip" Button Press to Lock Acquisition & Cache Priming
 
 ### 2.1 Sub-Domain Architecture & Exact Execution Pipeline

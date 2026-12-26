@@ -14,16 +14,18 @@ export default function StudentApplyPage() {
       return;
     }
 
-    // Redirect to main apply page
+    // Redirect directly to application form
     if (!loading && currentUser) {
-      router.push('/apply');
+      router.replace('/apply/form');
     }
   }, [currentUser, userData, loading, router]);
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 pt-20 pb-12 space-y-6 animate-pulse">
-      <div className="h-24 rounded-2xl bg-slate-200/60 dark:bg-zinc-800/60" />
-      <div className="h-80 rounded-2xl bg-slate-200/40 dark:bg-zinc-900/50 border border-slate-200/60 dark:border-zinc-800/60" />
+    <div className="min-h-[60vh] w-full max-w-md mx-auto px-4 pt-20 pb-12 flex items-center justify-center">
+      <div className="w-full rounded-2xl bg-white dark:bg-[#0c0e1a] border border-rose-200/70 dark:border-zinc-800 p-6 text-center space-y-2 shadow-sm">
+        <p className="text-sm font-semibold text-slate-900 dark:text-white">Opening application form...</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Redirecting you to the form.</p>
+      </div>
     </div>
   );
 }

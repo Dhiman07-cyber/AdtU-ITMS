@@ -97,11 +97,20 @@ interface StudentReassignmentTabProps {
   onOpenHistory?: () => void;
   initialThreshold?: number;
   onThresholdChange?: (val: number) => void;
+  initialBusId?: string | null;
+  initialShift?: "morning" | "evening";
 }
 
 export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, StudentReassignmentTabProps>(
   function StudentReassignmentTab(
-    { onSelectedStudentsChange, onOverloadedCountChange, initialThreshold = 0, onThresholdChange },
+    {
+      onSelectedStudentsChange,
+      onOverloadedCountChange,
+      initialThreshold = 0,
+      onThresholdChange,
+      initialBusId = null,
+      initialShift = "morning",
+    },
     ref
   ) {
     const { currentUser } = useAuth();
@@ -116,8 +125,15 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
     const [selectedBusId, setSelectedBusId] = useState<string | null>(null);
     const [selectedStudents, setSelectedStudents] = useState<Set<string>>(new Set());
     const [threshold, setThreshold] = useState<number>(initialThreshold);
-    const [shiftFilter, setShiftFilter] = useState<"morning" | "evening">("morning");
+    const [shiftFilter, setShiftFilter] = useState<"morning" | "evening">(initialShift);
     const [searchTerm, setSearchTerm] = useState("");
+
+    // Keep shift filter synced if URL param changes
+    useEffect(() => {
+      if (initialShift === "morning" || initialShift === "evening") {
+        setShiftFilter(initialShift);
+      }
+    }, [initialShift]);
 
     // Modal & snackbar state
     const [showSuggestions, setShowSuggestions] = useState(false);
@@ -263,7 +279,11 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
         });
 
         setBuses(busData);
-        setSelectedBusId((prev) => (prev && busData.some((b) => b.id === prev) ? prev : null));
+        setSelectedBusId((prev) => {
+          if (prev && busData.some((b) => b.id === prev)) return prev;
+          if (initialBusId && busData.some((b) => b.id === initialBusId)) return initialBusId;
+          return null;
+        });
         return busData;
       } catch (error) {
         console.error("Error fetching buses:", error);
@@ -272,7 +292,7 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
       } finally {
         if (!silent) setLoading(false);
       }
-    }, [currentUser]);
+    }, [currentUser, initialBusId]);
 
     useEffect(() => {
       fetchBusData();
@@ -673,10 +693,10 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
                           style={{ width: `${Math.min(loadPercentage, 100)}%` }}
                           className={cn(
                             "h-full rounded-full transition-all duration-500",
-                            loadPercentage >= 100
+                            bus.capacity - count <= 0
                               ? "bg-red-500"
-                              : loadPercentage >= 90
-                              ? "bg-amber-500"
+                              : bus.capacity - count <= 10
+                              ? "bg-amber-400"
                               : "bg-blue-500"
                           )}
                         />

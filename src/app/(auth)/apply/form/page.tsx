@@ -1,19 +1,36 @@
 "use client";
 
+import dynamic from 'next/dynamic';
 import FormStepper from './components/FormStepper';
 import Step1Personal from './steps/Step1Personal';
-import Step2Academic from './steps/Step2Academic';
-import Step3Bus from './steps/Step3Bus';
-import Step4ServicePayment from './steps/Step4ServicePayment';
-import Step5Review from './steps/Step5Review';
 
 import { trackEvent } from '@/components/Analytics';
 import ApplyFormNavbar from '@/components/ApplyFormNavbar';
 import ErrorBoundary from '@/components/ErrorBoundary';
-import ProfileImageAddModal from '@/components/ProfileImageAddModal';
+import StudentAccessBlockScreen from '@/components/StudentAccessBlockScreen';
 import { Button } from '@/components/ui/button';
+
+// Code-split non-initial wizard steps and heavy modals so Step 1 or Application Received paints immediately
+const StepSkeleton = () => (
+  <div className="space-y-4 py-4 animate-pulse">
+    <div className="h-6 w-48 rounded-lg bg-slate-200/70 dark:bg-slate-800/70" />
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="h-11 rounded-xl bg-slate-200/50 dark:bg-slate-800/50" />
+      <div className="h-11 rounded-xl bg-slate-200/50 dark:bg-slate-800/50" />
+      <div className="h-11 rounded-xl bg-slate-200/50 dark:bg-slate-800/50" />
+      <div className="h-11 rounded-xl bg-slate-200/50 dark:bg-slate-800/50" />
+    </div>
+  </div>
+);
+const Step2Academic = dynamic(() => import('./steps/Step2Academic'), { ssr: false, loading: StepSkeleton });
+const Step3Bus = dynamic(() => import('./steps/Step3Bus'), { ssr: false, loading: StepSkeleton });
+const Step4ServicePayment = dynamic(() => import('./steps/Step4ServicePayment'), { ssr: false, loading: StepSkeleton });
+const Step5Review = dynamic(() => import('./steps/Step5Review'), { ssr: false, loading: StepSkeleton });
+const ProfileImageAddModal = dynamic(() => import('@/components/ProfileImageAddModal'), { ssr: false });
+const ContactSupportSection = dynamic(() => import('@/components/ContactSupportSection'), { ssr: false });
 import { Dialog,DialogContent,DialogDescription,DialogFooter,DialogHeader,DialogTitle } from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/auth-context';
+import { useAppName } from '@/hooks/useAppName';
 import { useToast } from '@/contexts/toast-context';
 import { useDebouncedStorage } from '@/hooks/useDebouncedStorage';
 import {
@@ -30,11 +47,16 @@ import {
 import { Route } from '@/lib/types';
 import { ApplicationFormData,ApplicationState } from '@/lib/types/application';
 import { uploadImage } from '@/lib/upload';
+import { getSafeIdToken } from '@/lib/user-service';
 import {
 	CheckCircle,
+	Clock,
 	Info,
-	RotateCcw
+	RefreshCw,
+	RotateCcw,
+	X
 } from 'lucide-react';
+import Link from 'next/link';
 import { usePathname,useRouter } from 'next/navigation';
 import { useCallback,useEffect,useMemo,useRef,useState } from 'react';
 
@@ -46,7 +68,17 @@ const STEP_LABELS = [
   { num: 5, title: "Review Information" }
 ];
 
-const APPLICATION_DRAFT_EXCLUDED_FIELDS = ['profilePhotoUrl', 'paymentInfo.paymentEvidenceUrl'];
+const APPLICATION_DRAFT_EXCLUDED_FIELDS: string[] = [];
+
+const SUBMITTED_APP_STATES = [
+  'submitted',
+  'pending',
+  'awaiting_verification',
+  'verified_upcoming',
+  'pending_seat_allocation',
+];
+
+const PENDING_APP_HINT_KEY = 'adtu_bus_pending_app';
 
 const revokeBlobUrl = (url?: string | null) => {
   if (url?.startsWith('blob:')) {
@@ -54,8 +86,30 @@ const revokeBlobUrl = (url?: string | null) => {
   }
 };
 
+/**
+ * Convert a base64 data: URL to a File without using fetch().
+ * fetch('data:...') is blocked by strict CSP connect-src policies.
+ */
+const dataUrlToFile = (dataUrl: string, fallbackName: string): File => {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Invalid image data');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/data:([^;]+);base64/i);
+  const mime = mimeMatch ? mimeMatch[1].trim() : 'image/jpeg';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], fallbackName, { type: mime });
+};
+
 function ApplicationFormContent() {
-  const { currentUser, userData, loading } = useAuth();
+  const { currentUser, userData, loading, hasPendingApp, signOut } = useAuth();
+  const appName = useAppName();
   const router = useRouter();
   const pathname = usePathname();
   const { showToast } = useToast();
@@ -65,97 +119,57 @@ function ApplicationFormContent() {
   const TOTAL_STEPS = 5;
 
   const scrollToFormTop = useCallback(() => {
-    requestAnimationFrame(() => {
-      window.scrollTo({ top: 0, behavior: 'auto' });
-    });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+    const main = document.querySelector('main');
+    if (main) main.scrollTop = 0;
   }, []);
 
-  // Helper function to get initial form data from localStorage
-  const getInitialFormData = (): ApplicationFormData => {
-    const defaultData: ApplicationFormData = {
-      fullName: '',
-      email: currentUser?.email || '',
-      phoneNumber: '',
-      alternatePhone: '',
-      enrollmentId: '',
-      gender: '',
-      dob: '',
-      age: '',
-      profilePhotoUrl: '',
-      faculty: '',
-      department: '',
-      semester: '',
-      address: '',
-      parentName: '',
-      parentPhone: '',
-      bloodGroup: '',
-      routeId: '',
-      stop_name: '',
-      busId: '',
-      busAssigned: '',
-      shift: '',
-      sessionInfo: {
-        sessionStartYear: new Date().getFullYear(),
-        durationYears: 1,
-        sessionEndYear: new Date().getFullYear() + 1,
-        feeEstimate: 0
-      },
-      paymentInfo: {
-        paymentMode: 'offline',
-        amountPaid: 0,
-        paymentEvidenceProvided: false,
-        paymentReference: '',
-        paymentEvidenceUrl: ''
-      },
-      declarationAccepted: false
-    };
+  // Deterministic initial form data so SSR and client initial render always match (no hydration mismatch).
+  const getInitialFormData = (): ApplicationFormData => ({
+    fullName: '',
+    email: '',
+    phoneNumber: '',
+    alternatePhone: '',
+    enrollmentId: '',
+    gender: '',
+    dob: '',
+    age: '',
+    profilePhotoUrl: '',
+    faculty: '',
+    department: '',
+    semester: '',
+    address: '',
+    parentName: '',
+    parentPhone: '',
+    bloodGroup: '',
+    routeId: '',
+    stop_name: '',
+    busId: '',
+    busAssigned: '',
+    shift: '',
+    sessionInfo: {
+      sessionStartYear: 0,
+      durationYears: 1,
+      sessionEndYear: 0,
+      feeEstimate: 0
+    },
+    paymentInfo: {
+      paymentMode: '' as any,
+      amountPaid: 0,
+      paymentEvidenceProvided: false,
+      paymentReference: '',
+      paymentEvidenceUrl: ''
+    },
+    declarationAccepted: false
+  });
 
-    // Try to load from localStorage synchronously
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('applicationDraft');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          console.log('“¬ [Apply Form] Loaded draft from localStorage on init', Object.keys(parsed).length, 'fields');
-          return {
-            ...defaultData,
-            ...parsed,
-            // Always reset sensitive/transient fields
-            declarationAccepted: false,
-            // Preserve email from currentUser
-            email: currentUser?.email || parsed.email || '',
-            // Reset session info to current year
-            sessionInfo: {
-              ...defaultData.sessionInfo,
-              ...(parsed.sessionInfo || {}),
-              durationYears: 1,
-              sessionStartYear: new Date().getFullYear(),
-              sessionEndYear: new Date().getFullYear() + 1
-            }
-          };
-        }
-      } catch (error) {
-        console.error('❌ [Apply Form] Error loading draft from localStorage:', error);
-      }
-    }
-
-    return defaultData;
-  };
-
-  const getInitialApplicationState = () => {
-    if (typeof window !== 'undefined') {
-      try {
-        const storedState = localStorage.getItem('applicationState');
-        return (storedState as ApplicationState) || 'noDoc';
-      } catch (error) {
-        console.error('❌ [Apply Form] Error loading application state:', error);
-      }
-    }
-    return 'noDoc' as ApplicationState;
-  };
-
-  // Form state - Initialize with data from localStorage
+  // Form state - deterministic on SSR & first client render; hydrated from localStorage in useEffect below.
   const [formData, setFormData] = useState<ApplicationFormData>(getInitialFormData);
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [hasLocalDraft, setHasLocalDraft] = useState(false);
+  const [statusResolved, setStatusResolved] = useState(false);
 
   const goToNextStep = useCallback(() => {
     if (currentStep < TOTAL_STEPS) {
@@ -179,20 +193,23 @@ function ApplicationFormContent() {
     }
   }, [scrollToFormTop]);
 
-  // Profile photo state
+  // Profile photo state (hydrated from localStorage draft after mount)
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [finalImageUrl, setFinalImageUrl] = useState<string | null>(null);
   const [imagePosition, setImagePosition] = useState({ x: 0, y: 0, scale: 1 });
   const [profilePhotoFile, setProfilePhotoFile] = useState<File | null>(null);
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>('');
+  const [photoModalMode, setPhotoModalMode] = useState<'add' | 'edit'>('add');
+  const cyclePoliciesRef = useRef<Map<number, any>>(new Map());
 
   const [applicationId, setApplicationId] = useState<string>('');
 
-  // Initialize application state from localStorage
-  const [applicationState, setApplicationState] = useState<ApplicationState>(getInitialApplicationState());
+  // Initialize application state deterministically; hydrated from localStorage after mount.
+  const [applicationState, setApplicationState] = useState<ApplicationState>('noDoc');
 
   const [routes, setRoutes] = useState<Route[]>([]);
   const [buses, setBuses] = useState<any[]>([]);
+  const [availableAcademicCycles, setAvailableAcademicCycles] = useState<Array<{ cycleStartYear: number; revision: number }>>([]);
   const [hoveredRoute, setHoveredRoute] = useState<string | null>(null);
   const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [facultySelected, setFacultySelected] = useState(false);
@@ -247,31 +264,74 @@ function ApplicationFormContent() {
   // Auto-save formData changes (debounced) - ONLY save, don't read
   const lastSavedData = useRef<string>('');
 
+  // Hydrate saved draft and application state from localStorage after mount (prevents SSR hydration mismatch)
   useEffect(() => {
-    if (debouncedAutoSave.current) {
-      clearTimeout(debouncedAutoSave.current);
+    try {
+      const storedState = localStorage.getItem('applicationState');
+      if (storedState) {
+        setApplicationState(storedState as ApplicationState);
+        if (SUBMITTED_APP_STATES.includes(storedState)) {
+          setIsSubmitted(true);
+          setStatusResolved(true);
+        }
+      }
+
+      const stored = localStorage.getItem('applicationDraft');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && (parsed.fullName || parsed.enrollmentId || parsed.phoneNumber)) {
+          setHasLocalDraft(true);
+        }
+        const defaultData = getInitialFormData();
+        const hydrated: ApplicationFormData = {
+          ...defaultData,
+          ...parsed,
+          declarationAccepted: false,
+          email: currentUser?.email || parsed.email || '',
+          sessionInfo: {
+            ...defaultData.sessionInfo,
+            ...(parsed.sessionInfo || {}),
+            durationYears: Number(parsed.sessionInfo?.durationYears) || 1,
+            sessionStartYear: Number(parsed.sessionInfo?.sessionStartYear) || 0,
+            sessionEndYear: Number(parsed.sessionInfo?.sessionEndYear) || 0,
+          }
+        };
+        setFormData(hydrated);
+        lastSavedData.current = JSON.stringify(hydrated);
+
+        const persistedPhoto =
+          hydrated.profilePhotoUrl && !hydrated.profilePhotoUrl.startsWith('blob:')
+            ? hydrated.profilePhotoUrl
+            : '';
+        if (persistedPhoto) {
+          setProfilePhotoUrl(persistedPhoto);
+          setFinalImageUrl(persistedPhoto);
+        }
+
+        const persistedReceipt =
+          hydrated.paymentInfo?.paymentEvidenceUrl && !hydrated.paymentInfo.paymentEvidenceUrl.startsWith('blob:')
+            ? hydrated.paymentInfo.paymentEvidenceUrl
+            : '';
+        if (persistedReceipt) {
+          setReceiptPreview(persistedReceipt);
+        }
+      }
+    } catch (error) {
+      console.error('❌ [Apply Form] Error hydrating draft from localStorage:', error);
+    } finally {
+      setDraftHydrated(true);
     }
+  }, []);
 
-    debouncedAutoSave.current = setTimeout(() => {
-      const dataString = JSON.stringify(formData);
-      // Only save if data actually changed
-      if (dataString !== lastSavedData.current) {
-        console.log('¾ [Apply Form] Auto-saving to localStorage...', {
-          fullName: formData.fullName,
-          phoneNumber: formData.phoneNumber,
-          gender: formData.gender
-        });
-        storage.save(formData);
-        lastSavedData.current = dataString;
-      }
-    }, 500);
-
-    return () => {
-      if (debouncedAutoSave.current) {
-        clearTimeout(debouncedAutoSave.current);
-      }
-    };
-  }, [formData, storage]);
+  useEffect(() => {
+    if (!draftHydrated) return;
+    const dataString = JSON.stringify(formData);
+    // Only save if data actually changed
+    if (dataString !== lastSavedData.current) {
+      storage.save(formData);
+      lastSavedData.current = dataString;
+    }
+  }, [formData, storage, draftHydrated]);
 
   // Mobile detection
   useEffect(() => {
@@ -281,36 +341,114 @@ function ApplicationFormContent() {
 
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [existingApplication, setExistingApplication] = useState<any>(null);
+  const [rejectedNotice, setRejectedNotice] = useState<{ reason: string; rejectedAt?: string | null } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshCooldown, setRefreshCooldown] = useState(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (refreshCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setRefreshCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [refreshCooldown]);
 
   const handleRefreshStatus = async () => {
-    if (!currentUser) return;
+    if (!currentUser || isRefreshing || refreshCooldown > 0) return;
     setIsRefreshing(true);
+    const startedAt = Date.now();
+    const MIN_REFRESH_DURATION_MS = 5000;
+    let shouldRedirectToStudent = false;
+    let nextState: ApplicationState | null = null;
+    let released = false;
+
+    const finishRefresh = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(hardStopTimer);
+      if (shouldRedirectToStudent) {
+        try {
+          localStorage.removeItem('applicationState');
+          localStorage.removeItem('adtu_bus_needs_app');
+          localStorage.removeItem(PENDING_APP_HINT_KEY);
+          localStorage.setItem('adtu_bus_session_hint', 'student');
+        } catch {
+          // ignore storage errors
+        }
+        window.location.replace('/student');
+        return;
+      }
+      if (!isMountedRef.current) return;
+      if (nextState) {
+        setApplicationState(nextState);
+      }
+      setRefreshCooldown(25);
+      setIsRefreshing(false);
+    };
+
+    // Hard safety net: never leave the card stuck in refreshing state
+    const hardStopTimer = setTimeout(finishRefresh, 9000);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
     try {
+      let tokenTimer: ReturnType<typeof setTimeout> | undefined;
+      const token = await Promise.race([
+        getSafeIdToken(currentUser),
+        new Promise<string>((_, reject) => {
+          tokenTimer = setTimeout(() => reject(new Error('Token lookup timed out')), 4500);
+        }),
+      ]).finally(() => {
+        if (tokenTimer) clearTimeout(tokenTimer);
+      });
+
       const response = await fetch('/api/applications/check', {
         headers: {
-          'Authorization': `Bearer ${await currentUser.getIdToken()}`
-        }
+          'Authorization': `Bearer ${token}`
+        },
+        cache: 'no-store',
+        signal: controller.signal,
       });
       if (response.ok) {
         const data = await response.json();
-        if (data.hasApplication) {
-          setApplicationState(data.state);
-          if (data.state === 'approved') {
-            router.push('/student');
+        if (data.authenticated === true) {
+          if (data.isActiveStudent || data.state === 'approved') {
+            shouldRedirectToStudent = true;
+            // Redirect immediately on approval instead of forcing a 5s wait
+            finishRefresh();
+            return;
+          } else if (data.hasApplication && data.state) {
+            nextState = data.state as ApplicationState;
+            if (SUBMITTED_APP_STATES.includes(data.state)) {
+              localStorage.setItem('applicationState', data.state);
+              localStorage.setItem(PENDING_APP_HINT_KEY, '1');
+            }
           }
         }
       }
     } catch (error) {
       console.error('Error refreshing status:', error);
     } finally {
-      setIsRefreshing(false);
+      clearTimeout(timer);
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < MIN_REFRESH_DURATION_MS && !released) {
+        await new Promise((resolve) => setTimeout(resolve, MIN_REFRESH_DURATION_MS - elapsed));
+      }
+      finishRefresh();
     }
   };
 
   // Persistence for application state and verification state
   useEffect(() => {
-    if (applicationState !== 'noDoc' && applicationState !== 'submitted') {
+    if (applicationState !== 'noDoc') {
       localStorage.setItem('applicationState', applicationState);
     }
   }, [applicationState]);
@@ -343,7 +481,12 @@ function ApplicationFormContent() {
       formData.address && (finalImageUrl || profilePhotoUrl)),
     2: !!(formData.faculty && formData.department && formData.semester && formData.enrollmentId),
     3: !!(formData.routeId && formData.stop_name && formData.shift),
-    4: paymentCompleted,
+    4: paymentCompleted || Boolean(
+      formData.paymentInfo?.paymentMode === 'online' && formData.paymentInfo?.razorpayPaymentId
+    ) || Boolean(
+      formData.paymentInfo?.paymentMode === 'offline' &&
+      (receiptPreview || formData.paymentInfo?.paymentEvidenceUrl)
+    ),
   }), [
     formData.fullName,
     formData.gender,
@@ -359,13 +502,17 @@ function ApplicationFormContent() {
     formData.routeId,
     formData.stop_name,
     formData.shift,
+    formData.paymentInfo?.paymentMode,
+    formData.paymentInfo?.razorpayPaymentId,
+    formData.paymentInfo?.paymentEvidenceUrl,
+    receiptPreview,
     finalImageUrl,
     profilePhotoUrl,
     paymentCompleted,
   ]);
 
   const [visitedSteps, setVisitedSteps] = useState<number[]>([1]);
-  const hasInitializedRef = useRef(false);
+  const initializedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     setVisitedSteps(prev => {
@@ -380,94 +527,194 @@ function ApplicationFormContent() {
   }, [currentStep]);
 
 
+  // If AuthContext already confirmed a pending application, switch immediately to
+  // the Application Received view without waiting for /api/applications/check.
+  useEffect(() => {
+    if (hasPendingApp) {
+      setIsSubmitted(true);
+      setStatusResolved(true);
+      setLoadingResources(false);
+    }
+  }, [hasPendingApp]);
+
   // Auth check & redirection effect (stable dependencies)
   useEffect(() => {
     if (!loading && !currentUser) {
-      console.log('🔄 No user, redirecting to login');
-      router.push('/login');
+      router.replace('/login');
       return;
     }
 
     if (userData && userData.role) {
-      console.log('🔄 User has role, redirecting to dashboard');
-      router.push(`/${userData.role}`);
+      router.replace(`/${userData.role}`);
       return;
     }
-  }, [loading, currentUser, userData, router]);
 
-  // Form initialization effect (guaranteed once via hasInitializedRef)
+    // Stamp the lightweight applicant hint so cold opens on `/` jump straight
+    // back to `/apply/form` before first paint.
+    if (currentUser && !userData?.role && !isSubmitted) {
+      try {
+        localStorage.setItem('adtu_bus_needs_app', '1');
+        localStorage.setItem('adtu_bus_session_hint', 'apply');
+      } catch {}
+    }
+  }, [loading, currentUser, userData, router, isSubmitted]);
+
+  // Safety net: never leave the page stuck on the status-checking skeleton
+  // even if Firebase Auth / IndexedDB or getIdToken stalls after pull-to-refresh.
+  useEffect(() => {
+    if (statusResolved || isSubmitted) return;
+    const timer = setTimeout(() => {
+      setStatusResolved(true);
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [statusResolved, isSubmitted]);
+
+  // Form initialization effect (parallelized for fast load, guaranteed once per user uid)
   useEffect(() => {
     const checkExistingApplication = async () => {
-      if (!currentUser || loading || userData?.role || hasInitializedRef.current) return;
-      hasInitializedRef.current = true;
+      if (!currentUser || loading || userData?.role || initializedUidRef.current === currentUser.uid) return;
+      initializedUidRef.current = currentUser.uid;
 
-      console.log('📋 Checking existing application for user:', currentUser.uid);
+      const localStateBeforeCheck = (() => {
+        try { return localStorage.getItem('applicationState'); } catch { return null; }
+      })();
+      const likelySubmitted = Boolean(
+        hasPendingApp || (localStateBeforeCheck && SUBMITTED_APP_STATES.includes(localStateBeforeCheck))
+      );
 
+      // Only kick off heavy form resources (routes, buses, academic policy) immediately
+      // when the user is NOT already in a submitted state.
+      let resourcesPromise: Promise<void> | null = likelySubmitted ? null : loadResources();
+      let isAlreadySubmitted = false;
+
+      const checkController = new AbortController();
+      const checkTimer = setTimeout(() => checkController.abort(), 8000);
       try {
-        const response = await fetch('/api/applications/check', {
-          headers: {
-            'Authorization': `Bearer ${await currentUser.getIdToken()}`
-          }
+        let tokenTimer: ReturnType<typeof setTimeout> | undefined;
+        const token = await Promise.race([
+          getSafeIdToken(currentUser),
+          new Promise<string>((_, reject) => {
+            tokenTimer = setTimeout(() => reject(new Error('Token lookup timed out')), 5000);
+          }),
+        ]).finally(() => {
+          if (tokenTimer) clearTimeout(tokenTimer);
         });
+
+        // When not already submitted, fetch check & my-application in PARALLEL (eliminates sequential roundtrip)
+        const [response, draftPromiseResult] = await Promise.all([
+          fetch('/api/applications/check', {
+            headers: { 'Authorization': `Bearer ${token}` },
+            cache: 'no-store',
+            signal: checkController.signal,
+          }),
+          likelySubmitted ? Promise.resolve(null) : loadDraftOrExisting(token),
+        ]);
+        void draftPromiseResult;
 
         if (response.ok) {
           const data = await response.json();
-          // If application exists and is not rejected/draft (so submitted, approved, verified), show status card
-          if (data.hasApplication && data.state !== 'rejected' && data.state !== 'draft' && data.state !== 'noDoc') {
-            console.log('✅ User has existing application in state:', data.state);
-
-            // Show toast only once
-            if (!toastShownRef.current) {
-              showToast("Application already submitted. Waiting for approval.", "info");
-              toastShownRef.current = true;
+          // Only trust server answers when authentication actually succeeded.
+          // Never wipe local submitted state on an unauthenticated or failed check.
+          if (data.authenticated === true) {
+            if (data.isActiveStudent || data.state === 'approved') {
+              localStorage.removeItem('applicationState');
+              localStorage.removeItem(PENDING_APP_HINT_KEY);
+              localStorage.removeItem('applicationDraft');
+              storage.clear();
+              router.replace('/student');
+              return;
             }
-
-            setApplicationId(data.applicationId);
-            setApplicationState(data.state);
-            setIsSubmitted(true);
-            setLoadingResources(false);
-            return;
+            if (data.hasApplication && SUBMITTED_APP_STATES.includes(data.state)) {
+              isAlreadySubmitted = true;
+              setApplicationId(data.applicationId);
+              setApplicationState(data.state);
+              setIsSubmitted(true);
+              storage.clear();
+              try {
+                localStorage.setItem('applicationState', data.state);
+                localStorage.setItem(PENDING_APP_HINT_KEY, '1');
+                localStorage.setItem('adtu_bus_session_hint', 'apply');
+                localStorage.removeItem('applicationDraft');
+              } catch {}
+              setLoadingResources(false);
+              return;
+            }
+            // Server positively confirmed this authenticated user has NO live submitted application
+            const localState = localStorage.getItem('applicationState');
+            if (localState && SUBMITTED_APP_STATES.includes(localState)) {
+              localStorage.removeItem('applicationState');
+              localStorage.removeItem(PENDING_APP_HINT_KEY);
+              setIsSubmitted(false);
+              setApplicationState('noDoc');
+            }
+            // If we skipped resources/draft because we thought it was submitted, load them now
+            if (likelySubmitted) {
+              resourcesPromise = loadResources();
+              await Promise.allSettled([resourcesPromise, loadDraftOrExisting(token)]);
+            }
           }
         }
       } catch (error) {
         console.error('Error checking existing application:', error);
+      } finally {
+        clearTimeout(checkTimer);
+        setStatusResolved(true);
       }
 
-      console.log('✅ Loading application form resources (once)...');
-      loadResources();
-      loadDraftOrExisting();
+      if (!isAlreadySubmitted && resourcesPromise) {
+        await resourcesPromise;
+      }
     };
 
     checkExistingApplication();
-  }, [loading, currentUser, userData]);
+  }, [loading, currentUser, userData, hasPendingApp, router, storage]);
 
 
 
   const loadResources = async () => {
     try {
-      // Load routes, buses, fees and deadline config in parallel
-      const [routesData, busesData, feesRes, deadlineRes] = await Promise.all([
+      // Load routes, buses and published cycle policies in parallel.
+      const [routesData, busesData, deadlineRes] = await Promise.all([
         getAllRoutes(),
         getAllBuses(),
-        fetch(`/api/settings/bus-fees?t=${Date.now()}`, { cache: 'no-store' }),
-        fetch('/api/settings/deadline-config')
+        fetch('/api/academic-policy?available=true', { cache: 'no-store' })
       ]);
 
       console.log('🛣️ Loaded routes:', routesData);
       setRoutes(routesData);
       setBuses(busesData);
 
-      if (feesRes.ok) {
-        const feesData = await feesRes.json();
-        const fee = feesData.fees || feesData.amount || 0;
-        console.log('💰 Loaded bus fee from API:', fee);
-        setBusFees(fee);
-      }
-
       if (deadlineRes.ok) {
         const deadlineData = await deadlineRes.json();
-        setDeadlineConfig(deadlineData.config || deadlineData);
-        console.log("📅 [Apply Form] Fetched deadline config:", deadlineData.config || deadlineData);
+        const cycles = Array.isArray(deadlineData.cycles) ? deadlineData.cycles : [];
+        cyclePoliciesRef.current.clear();
+        cycles.forEach((cycle: any) => {
+          cyclePoliciesRef.current.set(Number(cycle.cycleStartYear), cycle.policy);
+        });
+        setAvailableAcademicCycles(cycles.map((cycle: any) => ({
+          cycleStartYear: Number(cycle.cycleStartYear), revision: Number(cycle.revision),
+        })));
+        const current = cycles.find((cycle: any) => Number(cycle.cycleStartYear) === Number(deadlineData.currentCycleStartYear));
+        if (current) {
+          setDeadlineConfig(current.policy);
+          setFormData((previous) => {
+            const selectedCycle = Number(previous.sessionInfo.sessionStartYear);
+            const selectedIsAvailable = cycles.some((cycle: any) => Number(cycle.cycleStartYear) === selectedCycle);
+            if (applicationId || selectedIsAvailable) return previous;
+            return {
+              ...previous,
+              sessionInfo: {
+                ...previous.sessionInfo,
+                sessionStartYear: current.cycleStartYear,
+                sessionEndYear: current.cycleStartYear + previous.sessionInfo.durationYears,
+              },
+            };
+          });
+        } else {
+          setDeadlineConfig(null);
+        }
+      } else {
+        setDeadlineConfig(null);
       }
 
     } catch (error) {
@@ -478,15 +725,47 @@ function ApplicationFormContent() {
     }
   };
 
-  const loadDraftOrExisting = async () => {
+  useEffect(() => {
+    const cycleStartYear = Number(formData.sessionInfo.sessionStartYear);
+    if (!Number.isInteger(cycleStartYear) || cycleStartYear < 2000 || cycleStartYear > 2200) {
+      setBusFees(0);
+      setDeadlineConfig(null);
+      return;
+    }
+    let cancelled = false;
+    const cachedPolicy = cyclePoliciesRef.current.get(cycleStartYear);
+    if (cachedPolicy) {
+      setDeadlineConfig(cachedPolicy);
+    }
+    void Promise.all([
+      fetch(`/api/settings/bus-fees?cycleStartYear=${cycleStartYear}&purpose=new_registration`, { cache: 'no-store' }),
+      cachedPolicy
+        ? Promise.resolve(null)
+        : fetch(`/api/academic-policy?cycleStartYear=${cycleStartYear}`, { cache: 'no-store' }),
+    ]).then(async ([feeResponse, policyResponse]) => {
+      const [feeData, policyData] = await Promise.all([
+        feeResponse.ok ? feeResponse.json() : Promise.resolve(null),
+        policyResponse && policyResponse.ok ? policyResponse.json() : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+      setBusFees(typeof feeData?.amount === 'number' ? feeData.amount : 0);
+      if (!cachedPolicy) {
+        setDeadlineConfig(policyData?.policy || null);
+      }
+    }).catch((error) => {
+      if (cancelled) return;
+      console.error('Failed to resolve the selected cycle policy and fee:', error);
+      setBusFees(0);
+      setDeadlineConfig(null);
+    });
+    return () => { cancelled = true; };
+  }, [formData.sessionInfo.sessionStartYear]);
+
+  const loadDraftOrExisting = async (preFetchedToken?: string) => {
     try {
-      // Note: Draft data is now loaded synchronously during initialization
-      // This function only handles loading existing applications from database
-
-      console.log('“‹ Checking for existing application in database...');
-
       // Check for existing application in database
-      const token = await currentUser?.getIdToken();
+      const token = preFetchedToken || await currentUser?.getIdToken();
+      if (!token) return;
       const response = await fetch('/api/applications/my-application', {
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -498,20 +777,130 @@ function ApplicationFormContent() {
           setApplicationId(data.application.applicationId);
           setApplicationState(data.application.state);
 
-          // Only update formData if there's an actual application (not just draft)
-          if (data.application.state !== 'noDoc' && data.application.state !== 'draft') {
-            setFormData(data.application.formData);
-            setReceiptPreview(data.application.formData.paymentInfo.paymentEvidenceUrl || '');
+          if (data.application.state !== 'noDoc') {
+            const loaded = { ...data.application.formData };
+            if (!loaded.age && loaded.dob) {
+              const dobDate = new Date(loaded.dob);
+              if (!Number.isNaN(dobDate.getTime())) {
+                const diffMs = Date.now() - dobDate.getTime();
+                const computedAge = Math.floor(diffMs / (365.25 * 24 * 60 * 60 * 1000));
+                if (computedAge > 0 && computedAge < 120) {
+                  loaded.age = String(computedAge);
+                }
+              }
+            }
+            setFormData(loaded);
+            setReceiptPreview(loaded.paymentInfo?.paymentEvidenceUrl || '');
             setReceiptFile(null);
-            setProfilePhotoUrl(data.application.formData.profilePhotoUrl || '');
+            setProfilePhotoUrl(loaded.profilePhotoUrl || '');
+            setFinalImageUrl(loaded.profilePhotoUrl || null);
 
 
 
             if (data.application.state === 'verified' || data.application.state === 'submitted') {
-              showToast('Application already submitted. Waiting for approval.', 'info');
               return;
             }
           }
+        } else if (data.rejectedApplication?.formData) {
+          const isExplicitReapply =
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).get('reapply') === 'true';
+
+          let hasActiveLocalDraft = false;
+          try {
+            const rawDraft = localStorage.getItem('applicationDraft');
+            if (rawDraft) {
+              const parsed = JSON.parse(rawDraft);
+              hasActiveLocalDraft = Boolean(parsed?.fullName || parsed?.enrollmentId || parsed?.phoneNumber);
+            }
+          } catch {
+            hasActiveLocalDraft = false;
+          }
+
+          if (isExplicitReapply || !hasActiveLocalDraft) {
+            const base = getInitialFormData();
+            const raw = data.rejectedApplication.formData;
+            const rawPi = raw.paymentInfo && typeof raw.paymentInfo === 'object' ? raw.paymentInfo : {};
+            const rawMode = String(rawPi.paymentMode || raw.paymentMode || '').toLowerCase();
+            const rawRazorpayId = String(rawPi.razorpayPaymentId || raw.razorpayPaymentId || '').trim();
+            const isOnlineRestored = rawMode === 'online' && Boolean(rawRazorpayId);
+            const restoredOfflineRef = String(rawPi.paymentReference || raw.transactionId || '').trim();
+            const restoredPaidAt = rawPi.paidAt || raw.paidAt || '';
+
+            const merged: ApplicationFormData = {
+              ...base,
+              ...raw,
+              profilePhotoUrl: '',
+              sessionInfo: {
+                ...base.sessionInfo,
+                ...(raw.sessionInfo || {}),
+              },
+              paymentInfo: isOnlineRestored
+                ? {
+                    ...base.paymentInfo,
+                    ...rawPi,
+                    paymentMode: 'online',
+                    razorpayPaymentId: rawRazorpayId,
+                    razorpayOrderId: rawPi.razorpayOrderId || raw.razorpayOrderId || '',
+                    paymentEvidenceProvided: true,
+                    paymentEvidenceUrl: '',
+                    paymentStatus: rawPi.paymentStatus || 'paid',
+                  }
+                : {
+                    ...base.paymentInfo,
+                    paymentMode: (rawMode === 'offline' ? 'offline' : '') as any,
+                    amountPaid: 0,
+                    paymentEvidenceProvided: false,
+                    paymentReference: restoredOfflineRef,
+                    paymentEvidenceUrl: '',
+                    ...(restoredPaidAt ? { paidAt: restoredPaidAt } : {}),
+                  },
+              declarationAccepted: false,
+            };
+
+            if (!merged.age && merged.dob) {
+              const dobDate = new Date(merged.dob);
+              if (!Number.isNaN(dobDate.getTime())) {
+                const diffMs = Date.now() - dobDate.getTime();
+                const computedAge = Math.floor(diffMs / (365.25 * 24 * 60 * 60 * 1000));
+                if (computedAge > 0 && computedAge < 120) {
+                  merged.age = String(computedAge);
+                }
+              }
+            }
+
+            setFormData(merged);
+            setReceiptPreview('');
+            setReceiptFile(null);
+            setProfilePhotoUrl('');
+            setFinalImageUrl(null);
+            setProfilePhotoFile(null);
+
+            if (isOnlineRestored) {
+              setUseOnlinePayment(true);
+              setPaymentCompleted(true);
+              setApplicationState('verified');
+              setPaymentDetails({
+                razorpayPaymentId: rawRazorpayId,
+                razorpayOrderId: rawPi.razorpayOrderId || raw.razorpayOrderId || '',
+                amount: rawPi.amountPaid || raw.totalFee || 0,
+                paymentStatus: rawPi.paymentStatus || 'paid',
+                paymentMethod: rawPi.paymentMethod || 'online',
+                paymentTime: rawPi.paymentTime || '',
+              });
+            } else {
+              setUseOnlinePayment(false);
+              setPaymentCompleted(false);
+              setPaymentDetails(null);
+            }
+            storage.save(merged);
+            showToast('Previous application details have been pre-filled. Please review and update before re-applying.', 'info');
+          }
+
+          setRejectedNotice({
+            reason: data.rejectedApplication.reason || 'Please review your details and submit again.',
+            rejectedAt: data.rejectedApplication.rejectedAt || null,
+          });
         }
       }
     } catch (error) {
@@ -545,7 +934,6 @@ function ApplicationFormContent() {
   }, []);
 
   const handleProfileImageUpdate = async (newImageUrl: string, file?: File) => {
-    // Update local preview and form data
     setProfilePhotoUrl(newImageUrl);
     setFinalImageUrl(newImageUrl);
 
@@ -555,8 +943,17 @@ function ApplicationFormContent() {
       setProfilePhotoFile(null);
     }
 
-    // We update the form data with the blob URL for now, but will replace it on submit if file exists
-    setFormData(prev => ({ ...prev, profilePhotoUrl: newImageUrl }));
+    setFormData(prev => {
+      const next = { ...prev, profilePhotoUrl: newImageUrl };
+      if (typeof window !== 'undefined' && newImageUrl && !newImageUrl.startsWith('blob:')) {
+        try {
+          storage.save(next);
+        } catch {
+          // ignore localStorage write errors
+        }
+      }
+      return next;
+    });
   };
 
   const handleImageRemove = () => {
@@ -790,15 +1187,17 @@ function ApplicationFormContent() {
     // Service Selection
     if (!formData.shift) return false;
     if (!formData.routeId) return false;
+    if (!formData.busId) return false;
+    if (!formData.stop_name) return false;
 
     // Session Duration
     if (!formData.sessionInfo.durationYears || formData.sessionInfo.durationYears === 0) return false;
 
     // Profile Photo
-    if (!formData.profilePhotoUrl) return false;
+    if (!formData.profilePhotoUrl && !profilePhotoUrl && !profilePhotoFile) return false;
 
     return true;
-  }, [formData]);
+  }, [formData, profilePhotoUrl, profilePhotoFile]);
 
   const handleSaveDraft = async () => {
     setSaving(true);
@@ -1033,9 +1432,9 @@ function ApplicationFormContent() {
       busAssigned: '',
       shift: 'Morning',
       sessionInfo: {
-        sessionStartYear: new Date().getFullYear(),
+        sessionStartYear: 0,
         durationYears: 1,
-        sessionEndYear: new Date().getFullYear() + 1,
+        sessionEndYear: 0,
         feeEstimate: 0
       },
       paymentInfo: {
@@ -1111,9 +1510,9 @@ function ApplicationFormContent() {
         busAssigned: '',
         shift: '',
         sessionInfo: {
-          sessionStartYear: new Date().getFullYear(),
+          sessionStartYear: 0,
           durationYears: 1,
-          sessionEndYear: new Date().getFullYear() + 1,
+          sessionEndYear: 0,
           feeEstimate: 0
         },
         paymentInfo: currentPaymentInfo, // Key: Preserve this!
@@ -1182,13 +1581,25 @@ function ApplicationFormContent() {
       // First, handle profile photo upload if we have a file waiting
       // Uses priority: 1. Raw file (new upload), 2. Nested state, 3. Standalone state
       let finalProfilePhotoUrl = formData.profilePhotoUrl || profilePhotoUrl;
+      let photoFileToUpload = profilePhotoFile;
 
-      if (profilePhotoFile) {
+      if (!photoFileToUpload && finalProfilePhotoUrl && finalProfilePhotoUrl.startsWith('data:')) {
+        try {
+          photoFileToUpload = dataUrlToFile(finalProfilePhotoUrl, 'profile-photo.jpg');
+        } catch (err) {
+          console.error('Failed to decode persisted profile photo:', err);
+          showToast('Could not read your saved profile photo. Please re-select it and try again.', 'error');
+          setSubmitting(false);
+          return;
+        }
+      }
+
+      if (photoFileToUpload) {
         // Show uploading toast - REMOVED per user request
         // const uploadToast = showToast('Uploading profile photo...', 'info');
 
         try {
-          const uploadedUrl = await uploadImage(profilePhotoFile);
+          const uploadedUrl = await uploadImage(photoFileToUpload);
           if (uploadedUrl) {
             finalProfilePhotoUrl = uploadedUrl;
             console.log('œ… Profile photo uploaded successfully:', finalProfilePhotoUrl);
@@ -1203,9 +1614,9 @@ function ApplicationFormContent() {
         }
       }
 
-      // Safety check: Ensure we never submit a blob URL
-      if (finalProfilePhotoUrl && finalProfilePhotoUrl.startsWith('blob:')) {
-        console.error('Attempted to submit blob URL for profile photo');
+      // Safety check: Ensure we never submit a blob/data URL (must be an uploaded Cloudinary URL)
+      if (finalProfilePhotoUrl && (finalProfilePhotoUrl.startsWith('blob:') || finalProfilePhotoUrl.startsWith('data:'))) {
+        console.error('Attempted to submit non-uploaded URL for profile photo');
         showToast('Profile photo upload invalid. Please re-select your photo.', 'error');
         setSubmitting(false);
         return;
@@ -1243,17 +1654,31 @@ function ApplicationFormContent() {
       let receiptUrl = formData.paymentInfo.paymentEvidenceUrl || '';
       let receiptProvided = formData.paymentInfo.paymentEvidenceProvided;
 
-      if (receiptFile) {
+      // If receiptPreview is a persisted data URL (after refresh/reopen) and receiptFile is gone,
+      // convert it to a File so we upload it normally instead of sending a giant base64 JSON body.
+      let fileToUpload = receiptFile;
+      if (!fileToUpload && receiptUrl.startsWith('data:')) {
+        try {
+          fileToUpload = dataUrlToFile(receiptUrl, 'payment-receipt.jpg');
+        } catch (err) {
+          console.error('Failed to decode persisted payment receipt:', err);
+          showToast('Could not read your saved payment receipt. Please re-upload it and try again.', 'error');
+          setSubmitting(false);
+          return;
+        }
+      }
+
+      if (fileToUpload) {
         console.log('“¤ Uploading receipt during form submission...');
 
         // Mobile optimization: Check file size and compress if needed
-        if (receiptFile.size > 2 * 1024 * 1024) { // 2MB threshold for mobile
+        if (fileToUpload.size > 2 * 1024 * 1024) { // 2MB threshold for mobile
           console.log('š ï¸  Large file detected on mobile, this might cause issues');
           showToast('Large file detected. Upload may take longer on mobile.', 'info');
         }
 
         const formDataUpload = new FormData();
-        formDataUpload.append('file', receiptFile);
+        formDataUpload.append('file', fileToUpload);
 
         // Mobile-specific retry logic
         let uploadSuccess = false;
@@ -1318,27 +1743,53 @@ function ApplicationFormContent() {
         }
       }
 
-      // Submit application with verification code ID
-      console.log('“¤ Sending final application data to /api/applications/submit-final...');
-      const response = await fetch('/api/applications/submit-final', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          formData: {
-            ...formData,
-            profilePhotoUrl: finalProfilePhotoUrl,
-            paymentInfo: {
-              ...formData.paymentInfo,
-              paymentEvidenceUrl: receiptUrl,
-              paymentEvidenceProvided: receiptProvided
-            }
+      // Submit application with verification code ID (30s timeout so UI never spins forever)
+      const submitController = new AbortController();
+      const submitTimeoutId = setTimeout(() => submitController.abort(), 30000);
+      let response: Response;
+      try {
+        response = await fetch('/api/applications/submit-final', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
           },
-          needsCapacityReview: capacityCheckResult?.needsCapacityReview || false
-        })
-      });
+          signal: submitController.signal,
+          body: JSON.stringify({
+            ...(applicationId ? { applicationId } : {}),
+            formData: {
+              ...formData,
+              sessionInfo: {
+                ...formData.sessionInfo,
+                durationYears: Number(formData.sessionInfo?.durationYears) || 1,
+                sessionStartYear:
+                  Number(formData.sessionInfo?.sessionStartYear) ||
+                  availableAcademicCycles[0]?.cycleStartYear ||
+                  new Date().getFullYear(),
+                sessionEndYear:
+                  Number(formData.sessionInfo?.sessionEndYear) ||
+                  ((Number(formData.sessionInfo?.sessionStartYear) ||
+                    availableAcademicCycles[0]?.cycleStartYear ||
+                    new Date().getFullYear()) + (Number(formData.sessionInfo?.durationYears) || 1)),
+              },
+              profilePhotoUrl: finalProfilePhotoUrl,
+              paymentInfo: {
+                ...formData.paymentInfo,
+                paymentEvidenceUrl: receiptUrl.startsWith('data:') ? '' : receiptUrl,
+                paymentEvidenceProvided: receiptProvided
+              }
+            },
+            needsCapacityReview: capacityCheckResult?.needsCapacityReview || false
+          })
+        });
+      } catch (fetchErr: any) {
+        if (fetchErr?.name === 'AbortError') {
+          throw new Error('Submission timed out. Please check your connection and try again.');
+        }
+        throw fetchErr;
+      } finally {
+        clearTimeout(submitTimeoutId);
+      }
 
       console.log('“¥ Response received from submit-final:', {
         status: response.status,
@@ -1392,6 +1843,9 @@ function ApplicationFormContent() {
           }
         }
 
+        // Cancel any pending debounced draft write so unmount/refresh cannot resurrect the draft
+        storage.clear();
+
         // Final execution of key removal
         keysToRemove.forEach(key => localStorage.removeItem(key));
         console.log(`Cleared ${keysToRemove.length} application-related localStorage keys.`);
@@ -1404,8 +1858,19 @@ function ApplicationFormContent() {
           URL.revokeObjectURL(receiptPreview);
         }
 
-        // Redirect to welcome/info page
-        router.push('/apply');
+        // Persist submitted state immediately and switch straight to the Application Received view
+        // (avoids bouncing through /apply/status -> /apply/form which flashed Step 1 on refresh).
+        if (data?.applicationId) {
+          setApplicationId(data.applicationId);
+        }
+        setApplicationState('submitted');
+        setIsSubmitted(true);
+        try {
+          localStorage.setItem('applicationState', 'submitted');
+          localStorage.setItem(PENDING_APP_HINT_KEY, '1');
+          localStorage.removeItem('applicationDraft');
+        } catch {}
+        scrollToFormTop();
       } else {
         let errorData;
         try {
@@ -1453,6 +1918,11 @@ function ApplicationFormContent() {
   };
 
   useEffect(() => {
+    // Do not revert a submitted/pending application back to 'verified' from stale localStorage flags.
+    if (isSubmitted || SUBMITTED_APP_STATES.includes(applicationState)) {
+      return;
+    }
+
     console.log('CHECKING VERIFICATION STATE ON LOAD...');
 
     // Check for completed payment (both online and offline) and verification state
@@ -1475,42 +1945,35 @@ function ApplicationFormContent() {
         )
       });
 
-      // First check if verification was completed (most reliable)
+      // Check verification flags (do NOT return early — always sync paymentInfo from payment session!)
       if (verificationCompleted === 'true' && savedApplicationState === 'verified') {
         console.log('œ… RESTORING VERIFICATION STATE from localStorage flags');
         setApplicationState('verified');
         setPaymentCompleted(true);
-        return;
-      }
-
-      // Check backup verification state
-      if (backupVerificationState) {
+      } else if (backupVerificationState) {
         try {
           const backupData = JSON.parse(backupVerificationState);
           if (backupData.verified && backupData.userId === currentUser.uid) {
             console.log('œ… RESTORING VERIFICATION STATE from backup data');
             setApplicationState('verified');
             setPaymentCompleted(true);
-            // Restore primary flags if missing
             localStorage.setItem('verificationCompleted', 'true');
             localStorage.setItem('applicationState', 'verified');
-            return;
           }
         } catch (e) {
           console.warn('š ï¸  Failed to parse backup verification state:', e);
         }
       }
 
-      // Fallback to payment session check
-      console.log('”„ Checking payment session as fallback...');
+      // Always sync formData.paymentInfo from the payment session so Step 5 and submission
+      // never remain stuck on a stale/default 'offline' mode after a completed online payment.
       const completedPayment = hasCompletedPayment(currentUser.uid, 'new_registration');
-      if (completedPayment) {
-        console.log('³ Found completed payment, checking session...');
+      const session = getCurrentPaymentSession();
+      if (completedPayment || (session && session.userId === currentUser.uid && session.purpose === 'new_registration' && session.status === 'completed')) {
         setPaymentCompleted(true);
-        const session = getCurrentPaymentSession();
         if (session) {
           console.log('“¦ Payment session found:', session);
-          // Handle online payment
+          // Handle online payment — sync BOTH UI state AND formData.paymentInfo
           if (session.paymentMode === 'online' && session.razorpayPaymentId) {
             setPaymentDetails({
               paymentId: session.razorpayPaymentId,
@@ -1519,12 +1982,35 @@ function ApplicationFormContent() {
             });
             setUseOnlinePayment(true);
             setApplicationState('verified');
+            setFormData(prev => ({
+              ...prev,
+              paymentInfo: {
+                ...prev.paymentInfo,
+                paymentMode: 'online',
+                amountPaid: prev.paymentInfo?.amountPaid || session.amount || 0,
+                paymentEvidenceProvided: true,
+                razorpayPaymentId: session.razorpayPaymentId,
+                razorpayOrderId: session.razorpayOrderId,
+                paymentStatus: 'success',
+                paymentTime: (prev.paymentInfo as any)?.paymentTime || session.updatedAt || session.createdAt,
+              }
+            }));
             console.log('œ… Restored online payment verification from localStorage');
           }
-          // Handle offline payment
+          // Handle offline payment — sync BOTH UI state AND formData.paymentInfo
           else if (session.paymentMode === 'offline' && session.offlinePaymentId) {
             setUseOnlinePayment(false);
             setApplicationState('verified');
+            setFormData(prev => ({
+              ...prev,
+              paymentInfo: {
+                ...prev.paymentInfo,
+                paymentMode: 'offline',
+                amountPaid: prev.paymentInfo?.amountPaid || session.amount || 0,
+                paymentReference: prev.paymentInfo?.paymentReference || session.offlinePaymentId || '',
+                paidAt: prev.paymentInfo?.paidAt || session.paidAt || '',
+              }
+            }));
             console.log('œ… Restored offline payment verification from localStorage');
           }
         } else {
@@ -1538,75 +2024,179 @@ function ApplicationFormContent() {
     }
 
     console.log('🔄 VERIFICATION STATE CHECK COMPLETED');
-  }, [currentUser]);
-
-  if (loading || (currentUser && loadingResources)) {
-    return (
-      <div className="min-h-screen bg-[#05060e] text-white">
-        <ApplyFormNavbar />
-        <div className="max-w-4xl mx-auto px-4 pt-28 pb-16 space-y-6 animate-pulse">
-          <div className="h-10 w-64 bg-white/10 rounded-xl" />
-          <div className="h-96 bg-white/5 border border-white/10 rounded-2xl" />
-        </div>
-      </div>
-    );
-  }
+  }, [currentUser, isSubmitted, applicationState]);
 
   if (isSubmitted) {
-    return (
-      <div className="min-h-screen bg-[#05060e] dark:bg-[#05060e] overflow-x-hidden">
-        <ApplyFormNavbar />
-        <div className="apply-received-container relative z-10 pt-20 sm:pt-28 pb-16 min-h-[calc(100vh-80px)] flex items-center justify-center px-4">
+    if (applicationState === 'verified_upcoming' || applicationState === 'pending_seat_allocation') {
+      const isUpcoming = applicationState === 'verified_upcoming';
+      const studentFirstName = (formData?.fullName || currentUser?.displayName || 'Student').trim().split(/\s+/)[0];
+      return (
+        <div className="min-h-screen bg-[#FFF6F3] dark:bg-[#05060e] text-slate-900 dark:text-white overflow-x-hidden transition-colors duration-200">
+          <ApplyFormNavbar isSubmitted={true} />
+          <div className="apply-received-container relative z-10 pt-14 flex flex-col items-center w-full">
+            <div className="w-full min-h-[calc(100dvh-56px)] flex items-center justify-center px-4 py-6 sm:py-8">
+              <div className="w-full max-w-[440px] mx-auto">
+                <div className={`apply-received-shell ${isRefreshing ? 'is-refreshing' : ''}`}>
+                <div className="apply-received-card bg-white dark:bg-[#0c0e1a] border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 sm:p-8 shadow-sm flex flex-col justify-between gap-5 overflow-hidden">
+                  {/* Header */}
+                  <div className="flex flex-col items-center text-center">
+                    <div className="apply-received-icon-container mb-4">
+                      <div className={`h-14 w-14 rounded-2xl flex items-center justify-center border shadow-sm ${
+                        isUpcoming
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-500/30'
+                          : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-500/30'
+                      }`}>
+                        {isUpcoming ? (
+                          <CheckCircle className="h-7 w-7 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Clock className="h-7 w-7 text-amber-600 dark:text-amber-400" />
+                        )}
+                      </div>
+                    </div>
 
-          <div className="w-full max-w-[420px] relative z-10">
-            {/* Clean Card: larger sizing, solid styling, no heavy shadows or blurs */}
-            <div className="apply-received-card bg-[#0c0e1a] border border-slate-900 rounded-[2rem] p-8 sm:p-10 shadow-2xl min-h-[560px] flex flex-col justify-between overflow-hidden">
+                    <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight mb-1.5">
+                      {isUpcoming ? 'Application Verified' : 'Seat Queue Active'}
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-sm">
+                      {isUpcoming
+                        ? `Great news, ${studentFirstName}! Your application is approved for the upcoming session.`
+                        : `Your application is approved and waiting for a seat to open up.`}
+                    </p>
+                  </div>
+
+                  {/* Status Info Box */}
+                  <div className={`w-full rounded-2xl p-4 border text-xs sm:text-sm leading-relaxed ${
+                    isUpcoming
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/50 text-amber-900 dark:text-amber-200'
+                  }`}>
+                    {isUpcoming
+                      ? 'Your payment is saved and verified. Transport access and your bus pass will activate automatically when the upcoming session begins.'
+                      : 'Your payment remains valid. You will be assigned a seat automatically once capacity becomes available on your route.'}
+                  </div>
+
+                  {/* Progress Timeline */}
+                  <div className="w-full bg-slate-50 dark:bg-[#080a13] border border-slate-200/80 dark:border-slate-900 rounded-2xl p-4">
+                    <div className="flex items-center justify-between relative px-2">
+                      <div className="absolute top-[15px] left-8 right-8 h-[2px] bg-slate-200 dark:bg-slate-800 z-0" />
+                      <div className="absolute top-[15px] left-8 right-1/2 h-[2px] bg-emerald-500 z-0" />
+
+                      <div className="relative z-10 flex flex-col items-start gap-1.5">
+                        <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-950/80 border-2 border-emerald-500 flex items-center justify-center">
+                          <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tracking-wider uppercase">Submitted</span>
+                      </div>
+
+                      <div className="relative z-10 flex flex-col items-center gap-1.5">
+                        <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-950/80 border-2 border-emerald-500 flex items-center justify-center">
+                          <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tracking-wider uppercase">Verified</span>
+                      </div>
+
+                      <div className="relative z-10 flex flex-col items-end gap-1.5">
+                        <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center ${
+                          isUpcoming
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 animate-pulse'
+                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 animate-pulse'
+                        }`}>
+                          <div className={`w-2.5 h-2.5 rounded-full ${isUpcoming ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                        </div>
+                        <span className={`text-[10px] font-bold tracking-wider uppercase ${isUpcoming ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                          {isUpcoming ? 'Activation' : 'Seat Queue'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Refresh Status Button (matches Application Received) */}
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={handleRefreshStatus}
+                      disabled={isRefreshing || refreshCooldown > 0}
+                      className={`flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full border transition-all duration-200 cursor-pointer ${
+                        isRefreshing
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-blue-950/40 dark:border-blue-500/40 dark:text-blue-300'
+                          : refreshCooldown > 0
+                          ? 'bg-slate-100 border-slate-200 text-slate-400 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-500 cursor-not-allowed'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                      <span>
+                        {isRefreshing
+                          ? 'Checking status...'
+                          : refreshCooldown > 0
+                          ? `Refresh in ${refreshCooldown}s`
+                          : 'Refresh Status'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              </div>
+            </div>
+
+            {/* Embedded Contact & Support Section (below fold on scroll, matching Application Received) */}
+            <div className="w-full px-4 pb-10">
+              <ContactSupportSection compact />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-[#FFF6F3] dark:bg-[#05060e] text-slate-900 dark:text-white overflow-x-hidden transition-colors duration-200">
+        <ApplyFormNavbar isSubmitted={true} />
+        <div className="apply-received-container relative z-10 pt-14 flex flex-col items-center w-full">
+          <div className="w-full min-h-[calc(100dvh-56px)] flex items-center justify-center px-4 py-6 sm:py-8">
+            <div className="w-full max-w-[440px] mx-auto">
+            <div className={`apply-received-shell ${isRefreshing ? 'is-refreshing' : ''}`}>
+            <div className="apply-received-card bg-white dark:bg-[#0c0e1a] border border-slate-200 dark:border-slate-800 rounded-[2rem] p-7 sm:p-10 shadow-sm min-h-[560px] flex flex-col justify-between overflow-hidden">
 
               {/* Header Container */}
               <div className="flex flex-col items-center text-center pt-2">
-                {/* Icon Container */}
                 <div className="apply-received-icon-container mb-6">
-                  <div className="apply-received-icon-box h-16 w-16 bg-[#161a30] border border-emerald-500/20 rounded-2xl flex items-center justify-center shadow-md">
-                    <CheckCircle className="h-8 w-8 text-emerald-400" />
+                  <div className="apply-received-icon-box h-16 w-16 bg-emerald-50 dark:bg-[#161a30] border border-emerald-200 dark:border-emerald-500/20 rounded-2xl flex items-center justify-center shadow-sm">
+                    <CheckCircle className="h-8 w-8 text-emerald-600 dark:text-emerald-400" />
                   </div>
                 </div>
 
-                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2">
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight mb-2">
                   Application Received
                 </h1>
 
-                <p className="text-xs sm:text-sm text-slate-400 leading-relaxed max-w-sm px-2">
-                  Your registration has been securely submitted to the <span className="text-indigo-400 font-medium">AdtU Bus Services</span> team.
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-sm px-2">
+                  Your registration has been securely submitted to the <span className="text-slate-900 dark:text-white font-semibold">{appName}</span> team.
                 </p>
               </div>
 
               {/* Status Progress Timeline */}
-              <div className="apply-received-timeline w-full bg-[#080a13] border border-slate-900 rounded-2xl p-5 shadow-inner my-5">
+              <div className="apply-received-timeline w-full bg-rose-50/50 dark:bg-[#080a13] border border-rose-200/60 dark:border-slate-900 rounded-2xl p-5 my-5">
                 <div className="flex items-center justify-between relative px-2">
-                  {/* Connecting Line */}
-                  <div className="absolute top-[15px] left-8 right-8 h-[2px] bg-slate-800 z-0"></div>
-                  <div className="absolute top-[15px] left-8 right-1/2 h-[2px] bg-gradient-to-r from-emerald-500 to-indigo-500 z-0"></div>
+                  <div className="absolute top-[15px] left-8 right-8 h-[2px] bg-rose-200 dark:bg-slate-800 z-0"></div>
+                  <div className="absolute top-[15px] left-8 right-1/2 h-[2px] bg-gradient-to-r from-emerald-500 to-rose-500 dark:to-blue-500 z-0"></div>
 
-                  {/* Step 1: Submitted */}
                   <div className="relative z-10 flex flex-col items-start gap-1.5">
-                    <div className="w-8 h-8 rounded-full bg-emerald-950/80 border-2 border-emerald-500 flex items-center justify-center">
-                      <CheckCircle className="w-4 h-4 text-emerald-400" />
+                    <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-950/80 border-2 border-emerald-500 flex items-center justify-center">
+                      <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     </div>
-                    <span className="text-[10px] font-bold text-emerald-400 tracking-wider uppercase">Submitted</span>
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tracking-wider uppercase">Submitted</span>
                   </div>
 
-                  {/* Step 2: Under Review - slow blink dot (animate-pulse) */}
                   <div className="relative z-10 flex flex-col items-center gap-1.5">
-                    <div className="w-8 h-8 rounded-full bg-indigo-950/80 border-2 border-indigo-500/80 flex items-center justify-center animate-pulse">
-                      <div className="w-2.5 h-2.5 rounded-full bg-indigo-400"></div>
+                    <div className="w-8 h-8 rounded-full bg-rose-100 dark:bg-blue-950/80 border-2 border-rose-500 dark:border-blue-500/80 flex items-center justify-center animate-pulse">
+                      <div className="w-2.5 h-2.5 rounded-full bg-rose-600 dark:bg-blue-400"></div>
                     </div>
-                    <span className="text-[10px] font-bold text-indigo-300 tracking-wider uppercase">Review</span>
+                    <span className="text-[10px] font-bold text-rose-700 dark:text-blue-300 tracking-wider uppercase">Review</span>
                   </div>
 
-                  {/* Step 3: Approved */}
                   <div className="relative z-10 flex flex-col items-end gap-1.5">
-                    <div className="w-8 h-8 rounded-full bg-[#111322] border-2 border-slate-800 flex items-center justify-center">
-                      <div className="w-2 h-2 rounded-full bg-slate-700"></div>
+                    <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-[#111322] border-2 border-slate-300 dark:border-slate-800 flex items-center justify-center">
+                      <div className="w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-700"></div>
                     </div>
                     <span className="text-[10px] font-bold text-slate-500 tracking-wider uppercase">Approved</span>
                   </div>
@@ -1614,14 +2204,14 @@ function ApplicationFormContent() {
               </div>
 
               {/* Next Steps Section */}
-              <div className="apply-received-steps w-full bg-[#101326]/30 border border-slate-900 rounded-xl p-5 flex gap-3.5 items-start mb-5">
-                <div className="p-2 bg-indigo-500/10 rounded-xl shrink-0 border border-indigo-500/20 shadow-inner mt-0.5">
-                  <Info className="w-4 h-4 text-indigo-400" />
+              <div className="apply-received-steps w-full bg-rose-50/40 dark:bg-blue-950/20 border border-rose-200/60 dark:border-blue-900/50 rounded-xl p-5 flex gap-3.5 items-start mb-5">
+                <div className="p-2 bg-rose-100 dark:bg-blue-500/10 rounded-xl shrink-0 border border-rose-200 dark:border-blue-500/20 mt-0.5">
+                  <Info className="w-4 h-4 text-rose-600 dark:text-blue-400" />
                 </div>
                 <div className="text-left">
-                  <h4 className="text-[10px] font-bold text-indigo-300 tracking-wider uppercase mb-1">Next Steps</h4>
-                  <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed font-light">
-                    Our team has received your application, and will review and verify it in the next <span className="text-indigo-200 font-semibold">2-3 business working days</span>. Once approved, you will get access to your student dashboard.
+                  <h4 className="text-[10px] font-bold text-rose-700 dark:text-blue-300 tracking-wider uppercase mb-1">Next Steps</h4>
+                  <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Our team has received your application, and will review and verify it in the next <span className="text-slate-900 dark:text-blue-200 font-semibold">2-3 business working days</span>. Once approved, you will get access to your student dashboard.
                   </p>
                 </div>
               </div>
@@ -1631,34 +2221,71 @@ function ApplicationFormContent() {
                 <button
                   type="button"
                   onClick={handleRefreshStatus}
-                  disabled={isRefreshing}
-                  className="flex items-center gap-2 px-5 py-2.5 text-xs text-slate-400 hover:text-slate-200 font-medium bg-[#080a13] hover:bg-[#121528] active:scale-[0.98] transition-all rounded-full border border-slate-900 shadow-inner cursor-pointer"
+                  disabled={isRefreshing || refreshCooldown > 0}
+                  className={`flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-full border transition-all duration-200 ${
+                    isRefreshing
+                      ? 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-blue-950/40 dark:border-blue-500/40 dark:text-blue-300'
+                      : 'bg-slate-50 dark:bg-[#080a13] hover:bg-slate-100 dark:hover:bg-[#121528] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                  } ${refreshCooldown > 0 ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer active:scale-[0.98]'}`}
                 >
-                  <span className="relative flex h-2 w-2">
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500"></span>
+                  <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isRefreshing
+                      ? 'Refreshing...'
+                      : refreshCooldown > 0
+                        ? `Refresh in ${refreshCooldown}s`
+                        : 'Refresh Status'}
                   </span>
-                  <span>{isRefreshing ? 'Refreshing...' : 'Refreshed just now'}</span>
                 </button>
               </div>
 
             </div>
+            </div>
+            </div>
+          </div>
+
+          {/* Embedded Contact & Support Section */}
+          <div className="w-full px-4 pb-10">
+            <ContactSupportSection compact />
           </div>
         </div>
       </div>
     );
   }
 
+  // Before localStorage hydrates (or on a fresh device with no local draft while
+  // checking if the user already submitted), show a minimal neutral loader so
+  // submitted users never flash Step 1 of a blank form.
+  if (!draftHydrated || (!hasLocalDraft && !statusResolved)) {
+    return (
+      <div className="min-h-screen bg-[#FFF6F3] dark:bg-[#05060e] text-slate-900 dark:text-white overflow-x-hidden transition-colors duration-200">
+        <ApplyFormNavbar />
+        <div
+          className="min-h-[calc(100dvh-56px)] pt-14 flex items-center justify-center px-4"
+          role="status"
+          aria-label="Loading"
+        >
+          <img
+            src="/adtu-new-logo.svg"
+            alt="Assam down town University"
+            className="h-14 sm:h-16 w-auto animate-pulse motion-reduce:animate-none"
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-[#05060e] dark:bg-[#05060e] overflow-x-hidden">
+    <div className="min-h-screen bg-[#FFF6F3] dark:bg-[#05060e] text-slate-900 dark:text-white overflow-x-hidden transition-colors duration-200">
       <ApplyFormNavbar />
 
 
 
-      <div className="relative z-10 pt-16 sm:pt-24 pb-16 min-h-screen">
+      <div className="relative z-10 pt-16 sm:pt-20 pb-16 min-h-screen">
         <div className="flex flex-col md:flex-row justify-start px-4 sm:px-12 max-w-[1600px] mx-auto">
           {/* Left Sidebar - Fixed Vertical Navigation (Desktop) */}
-          <div className="hidden md:flex fixed left-10 top-[calc(50%+28px)] -translate-y-1/2 w-72 flex-col gap-4 z-50">
-            <div className="bg-[#0c0e1a]/90 border border-slate-800/70 rounded-3xl p-5 shadow-xl shadow-black/30 [contain:layout_paint]">
+          <div className="hidden md:flex fixed left-10 top-[calc(50%+28px)] -translate-y-1/2 w-72 flex-col gap-4 z-40">
+            <div className="bg-white dark:bg-[#0c0e1a]/90 border border-slate-200 dark:border-slate-800/70 rounded-3xl p-5 shadow-xl shadow-slate-900/5 dark:shadow-black/30 [contain:layout_paint]">
               <FormStepper
                 steps={STEP_LABELS}
                 currentStep={currentStep}
@@ -1671,8 +2298,8 @@ function ApplicationFormContent() {
           </div>
 
           {/* Mobile Stepper - Horizontal */}
-          <div className="w-full md:hidden mb-8">
-            <div className="bg-[#0c0e1a]/90 border border-slate-800/60 rounded-2xl p-4 py-8 shadow-lg shadow-black/25 [contain:layout_paint]">
+          <div className="w-full md:hidden mb-6">
+            <div className="bg-white dark:bg-[#0c0e1a] border border-slate-200 dark:border-slate-800/60 rounded-2xl px-4 py-5 shadow-sm">
               <FormStepper
                 steps={STEP_LABELS}
                 currentStep={currentStep}
@@ -1685,7 +2312,32 @@ function ApplicationFormContent() {
 
           {/* Right Side - Form Content */}
           <div className="flex-1 w-full max-w-4xl lg:max-w-6xl ml-0 md:ml-[300px] lg:ml-[340px] flex flex-col gap-6">
-            <div className="bg-[#0c0e1a]/95 md:bg-[#0c0e1a]/90 border border-slate-800/60 rounded-3xl shadow-xl shadow-black/30 overflow-hidden p-0 sm:p-8 flex flex-col [contain:layout_paint] md:min-h-[600px]">
+            {rejectedNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="relative rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/30 px-5 py-4 shadow-sm"
+              >
+                <div className="space-y-1 min-w-0 pr-8">
+                  <p className="text-sm font-semibold text-rose-900 dark:text-rose-200">
+                    Previous application was not approved
+                  </p>
+                  <p className="text-xs sm:text-sm text-rose-800 dark:text-rose-300/90 leading-relaxed">
+                    <span className="font-semibold">Reason: </span>
+                    {rejectedNotice.reason}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRejectedNotice(null)}
+                  aria-label="Dismiss rejection notice"
+                  className="absolute top-3 right-3 rounded-lg p-1.5 text-rose-700 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/40 transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            <div className="bg-white dark:bg-[#0c0e1a] border border-slate-200 dark:border-slate-800/60 rounded-3xl shadow-sm md:shadow-lg overflow-hidden p-0 sm:p-8 flex flex-col md:min-h-[600px]">
               <div className="p-6 sm:p-2 flex-1 flex flex-col">
                 {currentStep === 1 && (
                   <Step1Personal
@@ -1695,7 +2347,14 @@ function ApplicationFormContent() {
                     currentUser={currentUser}
                     profilePhotoUrl={profilePhotoUrl}
                     finalImageUrl={finalImageUrl}
-                    setShowProfileUpdateModal={setShowProfileUpdateModal}
+                    setShowProfileUpdateModal={(open) => {
+                      setPhotoModalMode('add');
+                      setShowProfileUpdateModal(open);
+                    }}
+                    openPhotoEditor={() => {
+                      setPhotoModalMode('edit');
+                      setShowProfileUpdateModal(true);
+                    }}
                     handleImageRemove={handleImageRemove}
                     onClear={() => handleClearStep(1)}
                   />
@@ -1739,6 +2398,7 @@ function ApplicationFormContent() {
                     calculateTotalFee={calculateTotalFee}
                     handleSessionDurationChange={handleSessionDurationChange}
                     deadlineConfig={deadlineConfig}
+                    availableAcademicCycles={availableAcademicCycles}
                     applicationState={applicationState}
                     checkFormCompletion={checkFormCompletion}
                     setPaymentCompleted={setPaymentCompleted}
@@ -1774,55 +2434,61 @@ function ApplicationFormContent() {
               </div>
             </div>
 
-            {/* Mobile Actions area */}
-            <div className="md:hidden flex justify-center mt-4 text-center">
-              <Button variant="ghost" size="sm" onClick={scrollToFormTop} className="text-[10px] text-slate-500 hover:text-white">
+            {/* Actions area: Back to top + Contact Support */}
+            <div className="flex flex-col items-center justify-center gap-1.5 mt-4 text-center">
+              <Button variant="ghost" size="sm" onClick={scrollToFormTop} className="text-[11px] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
                 Back to top
               </Button>
+              <Link
+                href="/contact"
+                className="inline-flex items-center justify-center h-8 px-3 rounded-md text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-rose-50 dark:hover:bg-slate-800/60 transition-colors"
+              >
+                Contact Support
+              </Link>
             </div>
           </div>
         </div>
       </div>
 
       <Dialog open={showDeletePaymentDialog} onOpenChange={setShowDeletePaymentDialog}>
-        <DialogContent className="bg-slate-950 border-slate-900 max-w-sm rounded-xl py-8">
+        <DialogContent className="bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-900 max-w-sm rounded-xl py-8">
           <div className="text-center space-y-4">
-            <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto">
-              <RotateCcw className="w-8 h-8 text-red-500" />
+            <div className="w-16 h-16 bg-red-50 dark:bg-red-500/10 rounded-full flex items-center justify-center mx-auto">
+              <RotateCcw className="w-8 h-8 text-red-600 dark:text-red-500" />
             </div>
             <DialogHeader>
-              <DialogTitle className="text-xl font-bold text-white mb-2 text-center">Reset Application?</DialogTitle>
-              <DialogDescription className="text-slate-400 text-sm text-center">
+              <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white mb-2 text-center">Reset Application?</DialogTitle>
+              <DialogDescription className="text-slate-600 dark:text-slate-400 text-sm text-center">
                 This will delete all current payment data and reset your application progress. This action cannot be undone.
               </DialogDescription>
             </DialogHeader>
             <DialogFooter className="justify-center gap-3 pt-6 flex-row">
-              <Button variant="outline" onClick={() => setShowDeletePaymentDialog(false)} className="flex-1 bg-transparent border-slate-800 text-slate-400 hover:bg-slate-900 h-11">Cancel</Button>
-              <Button variant="destructive" onClick={performFullReset} className="flex-1 bg-red-600 hover:bg-red-700 font-bold h-11">Reset All</Button>
+              <Button variant="outline" onClick={() => setShowDeletePaymentDialog(false)} className="flex-1 bg-white dark:bg-transparent border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900 h-11">Cancel</Button>
+              <Button variant="destructive" onClick={performFullReset} className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold h-11">Reset All</Button>
             </DialogFooter>
           </div>
         </DialogContent>
       </Dialog>
 
       <Dialog open={showClearPaymentConfirm} onOpenChange={setShowClearPaymentConfirm}>
-        <DialogContent className="bg-slate-950 border-slate-900 max-w-sm rounded-xl py-8">
+        <DialogContent className="bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-900 max-w-sm rounded-xl py-8">
           <div className="text-center space-y-4">
-            <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto">
-              <RotateCcw className="w-8 h-8 text-red-500" />
+            <div className="w-16 h-16 bg-red-50 dark:bg-red-500/10 rounded-full flex items-center justify-center mx-auto">
+              <RotateCcw className="w-8 h-8 text-red-600 dark:text-red-500" />
             </div>
             <DialogHeader>
-              <DialogTitle className="text-xl font-bold text-white mb-2 text-center">Clear payment information?</DialogTitle>
-              <DialogDescription className="text-slate-400 text-sm text-center">
+              <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white mb-2 text-center">Clear payment information?</DialogTitle>
+              <DialogDescription className="text-slate-600 dark:text-slate-400 text-sm text-center">
                 This action can never be undone. Your completed online payment details will be cleared from this registration.
               </DialogDescription>
             </DialogHeader>
             <DialogFooter className="justify-center gap-3 pt-6 flex-row">
-              <Button variant="outline" onClick={() => setShowClearPaymentConfirm(false)} className="flex-1 bg-transparent border-slate-800 text-slate-400 hover:bg-slate-900 h-11">Cancel</Button>
+              <Button variant="outline" onClick={() => setShowClearPaymentConfirm(false)} className="flex-1 bg-white dark:bg-transparent border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900 h-11">Cancel</Button>
               <Button
                 variant="destructive"
                 onClick={performClearPayment}
                 disabled={clearPaymentCountdown > 0}
-                className="flex-1 bg-red-600 hover:bg-red-700 font-bold h-11 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold h-11 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {clearPaymentCountdown > 0 ? `Clear (${clearPaymentCountdown}s)` : 'Clear'}
               </Button>
@@ -1837,6 +2503,7 @@ function ApplicationFormContent() {
           onClose={() => setShowProfileUpdateModal(false)}
           onConfirm={handleProfileImageUpdate}
           immediateUpload={false}
+          initialImageUrl={photoModalMode === 'edit' ? finalImageUrl : null}
         />
       )}
     </div>

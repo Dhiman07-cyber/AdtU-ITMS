@@ -1,333 +1,202 @@
+import { randomUUID } from 'node:crypto';
 import { emitEvent } from '@/domains/realtime/event-emitter';
 import { getByUid } from '@/domains/student';
-import { getCachedStudentAssignment } from '@/domains/student/services/student-assignment-cache';
 import { getTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
-import {
-	WaitingFlagDeleteSchema,
-	WaitingFlagPostSchema,
-	WaitingFlagQuerySchema
-} from '@/lib/security/validation-schemas';
+import { WaitingFlagDeleteSchema, WaitingFlagPostSchema, WaitingFlagQuerySchema } from '@/lib/security/validation-schemas';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { isWaitingFlagExpired } from '@/lib/waiting-flag-helpers';
-import { findCanonicalStopCoordinates } from '@/domains/route/data/canonical-route-geometries';
-import { projectPointToRouteCorridor, checkApproachingBusWindow } from '@/domains/route/services/route-alignment-engine';
-import {
-    getGpsStateFromRedis,
-    setRedisActiveFlag,
-    removeRedisActiveFlag,
-} from '@/domains/gps/services/gps-redis-guard';
-import { getSharedBusTripSnapshot, invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
-import { pgFindById } from '@/domains/route/repositories/route.repository.pg';
+import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
 import { isShiftCompatible, isMatchingBusId, getBusIdVariations } from '@/lib/utils';
+import { putPickupPoint, deletePickupPoint, PICKUP_TTL_SECONDS } from '@/domains/gps/services/pickup-runtime';
+import { recoverPickupPoint } from '@/domains/gps/services/recover-pickup-point';
+import { readCurrentTripLocation } from '@/domains/gps/services/current-trip-location';
+import { checkApproachingBusWindow, projectPointToRouteCorridor } from '@/domains/route/services/route-alignment-engine';
 import { NextResponse } from 'next/server';
 
-/**
- * POST /api/student/waiting-flag
- *
- * Raises a waiting flag for a student using the 3-Lock Route Corridor Engine:
- * - Freshness & Accuracy: timestamp <= 60s skew, accuracy <= 150m.
- * - Lock 1: Continuous route corridor geofence (<= 120m cross-track or <= 200m from named stop).
- * - Lock 2: Directional approaching bus window (bus not > 150m past, bus not > 4km upstream).
- * - Lock 3: Per-trip anti-spam cooldown (<= 2 flag raises per trip_id).
- */
-export const POST = withSecurity(
-    async (request, { auth, body }) => {
-        const { busId, lat, lng, message, timestamp, stop_name, accuracy } = body as any;
-        const studentUid = auth.uid;
-        const supabase = getSupabaseServer();
+const FLAG_COLUMNS = 'id, student_uid, student_name, bus_id, route_id, shift, status, trip_id, created_at, expires_at, dispatch_review';
 
-        // 1. Parallelize student profile fetch, duplicate flag check, and active trip lookup
-        // Uses getCachedStudentAssignment (L1 + Redis) when available, falling back safely to getByUid
-        const [studentData, existingFlagRes, activeTripRes] = await Promise.all([
-            (async () => {
-                if (typeof getCachedStudentAssignment === 'function') {
-                    try {
-                        const cached = await getCachedStudentAssignment(studentUid);
-                        if (cached) {
-                            return {
-                                uid: cached.uid,
-                                id: cached.uid,
-                                fullName: cached.fullName,
-                                bus_id: cached.busId,
-                                busId: cached.busId,
-                                route_id: cached.routeId,
-                                routeId: cached.routeId,
-                                shift: cached.shift,
-                                stop_name: cached.stopName,
-                                stopName: cached.stopName,
-                                status: cached.status,
-                                softBlock: cached.softBlock,
-                                validUntil: cached.validUntil,
-                                hardBlock: cached.hardBlock,
-                            };
-                        }
-                    } catch {}
-                }
-                return getByUid(studentUid).catch(() => null);
-            })(),
-            supabase.from('waiting_flags')
-                .select('id, status, created_at, expires_at')
-                .eq('student_uid', studentUid)
-                .in('status', ['raised', 'waiting', 'acknowledged'])
-                .limit(5),
-            supabase.from('active_trips')
-                .select('trip_id, bus_id, route_id, shift')
-                .in('bus_id', getBusIdVariations(busId))
-                .eq('status', 'active')
-                .maybeSingle()
-        ]);
-
-        if (!studentData) return NextResponse.json({ error: 'Student record not found' }, { status: 404 });
-
-        // Transport entitlement check
-        const entitlement = getTransportEntitlement(studentData);
-        if (!entitlement.entitled) {
-            return NextResponse.json(
-                { error: 'Transport access is not active for this account.', entitled: false, reason: entitlement.reason },
-                { status: 403 }
-            );
-        }
-
-        const studentBusId = studentData.bus_id || studentData.busId;
-        
-        if (!studentBusId || !isMatchingBusId(studentBusId, busId)) {
-            return NextResponse.json({
-                error: `Forbidden: You are not assigned to bus ${busId}. Your assigned bus is ${studentBusId || 'none'}.`
-            }, { status: 403 });
-        }
-
-        // Check if any existing flag is genuinely active (not expired)
-        const activeExistingFlag = existingFlagRes.data?.find(f => !isWaitingFlagExpired(f));
-
-        if (activeExistingFlag) {
-            return NextResponse.json({
-                success: false,
-                error: 'You already have an active waiting flag for this bus',
-                existingFlagId: activeExistingFlag.id
-            }, { status: 409 });
-        }
-
-        // If there are stale/expired flags still sitting in active status, lazily expire them in DB
-        if (existingFlagRes.data && existingFlagRes.data.length > 0) {
-            const staleFlags = existingFlagRes.data.filter(f => isWaitingFlagExpired(f));
-            for (const stale of staleFlags) {
-                await supabase
-                    .from('waiting_flags')
-                    .update({ status: 'expired' })
-                    .eq('id', stale.id);
-            }
-        }
-
-        // Active Trip Check
-        const tripId = activeTripRes.data?.trip_id;
-        if (!tripId) {
-            return NextResponse.json({
-                success: false,
-                error: 'Cannot raise waiting flag: No active trip is currently running on your assigned bus.',
-                code: 'NO_ACTIVE_TRIP'
-            }, { status: 409 });
-        }
-
-        // Permanent Shift Compatibility Validation (Fix 3)
-        if (studentData.shift && activeTripRes.data?.shift && !isShiftCompatible(studentData.shift, activeTripRes.data.shift)) {
-            return NextResponse.json({
-                success: false,
-                error: 'You cannot raise a waiting flag for a trip outside your assigned shift.',
-                code: 'SHIFT_MISMATCH',
-            }, { status: 403 });
-        }
-
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-            return NextResponse.json({ error: 'A current GPS location is required', code: 'LOCATION_REQUIRED' }, { status: 400 });
-        }
-        if (!Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > 60_000) {
-            return NextResponse.json({ error: 'GPS coordinate timestamp expired or clock drifted > 60s from server time.', code: 'TIMESTAMP_EXPIRED' }, { status: 400 });
-        }
-        if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) {
-            return NextResponse.json({ error: `Reported GPS accuracy (${Math.round(accuracy)}m) is too low (must be within 150m).`, code: 'ACCURACY_TOO_LOW' }, { status: 400 });
-        }
-        const studentLat = lat;
-        const studentLng = lng;
-        if (lat < 25 || lat > 28.5 || lng < 89.5 || lng > 96.5) {
-            return NextResponse.json({ error: 'Coordinates are outside the operating region.', code: 'OUT_OF_OPERATING_REGION' }, { status: 400 });
-        }
-
-        // F-GPS-03: Authoritative active trip / student profile route takes precedence over client body routeId
-        const targetRouteId = activeTripRes.data?.route_id || studentData.route_id || studentData.routeId;
-        if (!targetRouteId) {
-            return NextResponse.json(
-                { error: 'Unable to resolve assigned route for waiting flag verification.', code: 'ROUTE_UNRESOLVED' },
-                { status: 400 }
-            );
-        }
-        const targetStopName = stop_name || studentData.stop_name || studentData.stopName;
-
-        // Lock 1 — Continuous Route Corridor Geofence (<= 120m from Road Polyline OR <= 200m from Named Stop)
-        const studentCorridor = projectPointToRouteCorridor(
-            { lat: studentLat, lng: studentLng },
-            targetRouteId
-        );
-
-        if (!studentCorridor.isInCorridor) {
-            return NextResponse.json({
-                success: false,
-                error: 'You must be at the roadside along your bus route to raise a waiting flag.',
-                code: 'OUT_OF_ROUTE_CORRIDOR',
-                crossTrackDistanceMeters: studentCorridor.crossTrackDistanceMeters,
-                nearestStopDistanceMeters: studentCorridor.nearestStopDistanceMeters,
-            }, { status: 403 });
-        }
-
-        // Lock 2 — Directional & Approaching Bus Window (F-GPS-02: fail closed when bus location absent or stale > 120s)
-        const tripShift = activeTripRes.data?.shift || 'Morning';
-        const effectiveBusId = activeTripRes.data?.bus_id || busId;
-        const busLoc = (await getGpsStateFromRedis(effectiveBusId)) || (effectiveBusId !== busId ? await getGpsStateFromRedis(busId) : null);
-        const MAX_BUS_LOC_AGE_MS = 120 * 1000;
-        const busLocAgeMs = busLoc?.timestamp ? Date.now() - new Date(busLoc.timestamp).getTime() : Infinity;
-
-        if (!busLoc || !Number.isFinite(busLoc.lat) || !Number.isFinite(busLoc.lng) || !Number.isFinite(busLocAgeMs) || busLocAgeMs < -5_000 || busLocAgeMs > MAX_BUS_LOC_AGE_MS) {
-            return NextResponse.json({
-                success: false,
-                error: 'Live bus GPS location is currently unavailable or stale. Please try again once the bus reports a fresh location.',
-                code: 'BUS_LOCATION_UNAVAILABLE',
-            }, { status: 409 });
-        }
-
-        const busCorridor = projectPointToRouteCorridor(
-            { lat: busLoc.lat, lng: busLoc.lng },
-            targetRouteId
-        );
-        const busProgressMeters = busCorridor.routeProgressMeters;
-        const studentProgressMeters = studentCorridor.routeProgressMeters;
-
-        const windowCheck = checkApproachingBusWindow(
-            busProgressMeters,
-            studentProgressMeters,
-            tripShift
-        );
-
-        if (windowCheck.alreadyPassed) {
-            return NextResponse.json({
-                success: false,
-                error: 'Your bus has already passed your location on the route.',
-                code: 'BUS_ALREADY_PASSED',
-                busDeltaMeters: windowCheck.busDeltaMeters,
-            }, { status: 409 });
-        }
-
-        if (windowCheck.tooFarUpstream) {
-            return NextResponse.json({
-                success: false,
-                error: 'You can raise your waiting flag once the bus is within 4 km of your location.',
-                code: 'BUS_TOO_FAR_UPSTREAM',
-                upstreamDistanceMeters: windowCheck.signedAheadMeters,
-            }, { status: 400 });
-        }
-
-        // 6. Prepare flag data with exact roadside pickup coordinates
-        const currentTimestamp = Date.now();
-        const flagExpiresAt = new Date(currentTimestamp + 90 * 60 * 1000).toISOString();
-        const flagData: any = {
-            student_uid: studentUid,
-            student_name: studentData.fullName || studentData.name || 'Student',
-            bus_id: effectiveBusId,
-            route_id: targetRouteId || 'unknown',
-            stop_name: targetStopName || studentCorridor.nearestStopName || 'Roadside Pickup',
-            status: 'raised',
-            trip_id: tripId,
-            shift: tripShift,
-            created_at: new Date(currentTimestamp).toISOString(),
-            expires_at: flagExpiresAt,
-            message: message || null,
-            stop_lat: studentLat,
-            stop_lng: studentLng,
-            lat: studentLat,
-            lng: studentLng,
-            route_progress_meters: studentCorridor.routeProgressMeters,
-            ack_sent: false,
-        };
-
-        // 7. Atomic Insert (1 Supabase write)
-        const insertFlag = () => supabase.from('waiting_flags')
-            .insert(flagData)
-            .select('id, student_uid, student_name, bus_id, route_id, stop_name, stop_lat, stop_lng, status, trip_id, created_at, expires_at, message')
-            .single();
-        let insertion = await insertFlag();
-        if (insertion.error?.code === '23505') {
-            const { data: conflict } = await supabase.from('waiting_flags')
-                .select('id, status, created_at, expires_at')
-                .eq('student_uid', studentUid)
-                .in('status', ['raised', 'waiting', 'acknowledged'])
-                .maybeSingle();
-            if (conflict && isWaitingFlagExpired(conflict)) {
-                await supabase.from('waiting_flags').update({ status: 'expired' }).eq('id', conflict.id);
-                insertion = await insertFlag();
-            }
-        }
-        const { data: insertData, error: insertError } = insertion;
-        if (insertError?.code === 'PT429') {
-            return NextResponse.json({ error: 'You have reached the maximum of 2 waiting flag raises for this trip.', code: 'FLAG_COOLDOWN_ACTIVE' }, { status: 429 });
-        }
-        if (insertError?.code === 'PT409') {
-            return NextResponse.json({ error: 'This trip is no longer active.', code: 'NO_ACTIVE_TRIP' }, { status: 409 });
-        }
-        if (insertError?.code === '23505') {
-            return NextResponse.json({ error: 'You already have an active waiting flag for this bus' }, { status: 409 });
-        }
-        if (insertError || !insertData) {
-            console.error('Waiting flag insert failed', insertError?.code);
-            return NextResponse.json({ error: 'Failed to create waiting flag' }, { status: 500 });
-        }
-
-        // 8. Store in Redis flags:active:<busId> for 0-DB-read hot path
-        await setRedisActiveFlag(effectiveBusId, {
-            flagId: insertData.id,
-            studentUid,
-            studentName: insertData.student_name,
-            stopName: insertData.stop_name,
-            lat: studentLat,
-            lng: studentLng,
-            routeProgressMeters: studentCorridor.routeProgressMeters,
-            ackSent: false,
-            busId: effectiveBusId,
-            routeId: insertData.route_id,
-            tripId,
-            shift: tripShift,
-            createdAt: currentTimestamp,
-        });
-
-        // 9. Non-blocking WebSocket Broadcast with exact roadside (lat, lng) coordinates
-        const broadcastPayload = {
-            ...insertData,
-            lat: studentLat,
-            lng: studentLng,
-            stop_lat: studentLat,
-            stop_lng: studentLng,
-            routeProgressMeters: studentCorridor.routeProgressMeters,
-        };
-        emitEvent(`waiting_flags_${effectiveBusId}`, 'waiting_flag_created', broadcastPayload).catch(err => {
-            console.warn('Broadcast failed (non-critical):', err);
-        });
-        emitEvent(`student_${studentUid}`, 'waiting_flag_created', broadcastPayload).catch(err => {
-            console.warn('Student broadcast failed (non-critical):', err);
-        });
-        invalidateBusTripSnapshot(effectiveBusId);
-
-        return NextResponse.json({
-            success: true,
-            flagId: insertData.id,
-            flag: broadcastPayload
-        });
-    },
-    {
-        requiredRoles: ['student'],
-        schema: WaitingFlagPostSchema,
-        rateLimit: RateLimits.WAITING_FLAG,
-        allowBodyToken: true
+async function reusePickup(db: ReturnType<typeof getSupabaseServer>, flag: {
+    id: string; student_uid: string; bus_id: string; trip_id: string;
+}) {
+    let point;
+    try {
+        point = await recoverPickupPoint(db, flag);
+    } catch {
+        return NextResponse.json({ error: 'Private pickup storage is temporarily unavailable', code: 'PICKUP_RUNTIME_UNAVAILABLE' }, { status: 503 });
     }
-);
+    if (point) {
+        return NextResponse.json({
+            success: true, flagId: flag.id, flag: { ...flag, lat: point.lat, lng: point.lng }, alreadyActive: true,
+        });
+    }
+
+    return NextResponse.json({ error: 'The pickup point expired. Refresh and raise a new request.', code: 'PICKUP_POINT_EXPIRED' }, { status: 409 });
+}
+
+export const POST = withSecurity(async (_request, { auth, body }) => {
+    const { busId, lat, lng, timestamp, accuracy } = body as any;
+    const db = getSupabaseServer();
+    // Assignment and entitlement are checked against the current authoritative profile.
+    const [studentLookup, tripLookup] = await Promise.allSettled([
+        getByUid(auth.uid),
+        db.from('active_trips').select('trip_id, bus_id, driver_id, route_id, shift, expires_at')
+          .in('bus_id', getBusIdVariations(busId)).eq('status', 'active').gt('expires_at', new Date().toISOString()).maybeSingle(),
+    ]);
+    if (studentLookup.status === 'rejected' || tripLookup.status === 'rejected') {
+        return NextResponse.json({ error: 'Pickup eligibility data is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+    }
+    const student = studentLookup.value;
+    const tripResult = tripLookup.value;
+    if (tripResult.error) return NextResponse.json({ error: 'Trip lookup is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+    if (!student) return NextResponse.json({ error: 'Student record not found' }, { status: 404 });
+    if (!getTransportEntitlement(student).entitled) return NextResponse.json({ error: 'Transport access is not active' }, { status: 403 });
+    if (!isMatchingBusId(student.bus_id || student.busId || '', busId)) return NextResponse.json({ error: 'Forbidden: you are not assigned to this bus' }, { status: 403 });
+    const trip = tripResult.data;
+    if (!trip) return NextResponse.json({ error: 'No active trip is currently running on this bus', code: 'NO_ACTIVE_TRIP' }, { status: 409 });
+    if (!student.shift || !isShiftCompatible(student.shift, trip.shift)) return NextResponse.json({ error: 'Trip is outside your assigned shift', code: 'SHIFT_MISMATCH' }, { status: 403 });
+    const assignedRouteId = student.route_id || student.routeId;
+    if (!assignedRouteId || assignedRouteId !== trip.route_id) {
+        return NextResponse.json({ error: 'Your assigned route does not match the active trip. Refresh your assignment and retry.', code: 'ROUTE_ASSIGNMENT_MISMATCH' }, { status: 403 });
+    }
+
+    // Retry the same active request without creating a second request or changing its point.
+    let existing;
+    try {
+        existing = await db.from('waiting_flags').select(FLAG_COLUMNS).eq('student_uid', auth.uid)
+          .eq('trip_id', trip.trip_id).in('status', ['raised', 'waiting', 'acknowledged']).gt('expires_at', new Date().toISOString()).maybeSingle();
+    } catch {
+        return NextResponse.json({ error: 'Pickup lookup is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+    }
+    if (existing.error) return NextResponse.json({ error: 'Pickup lookup is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+    if (existing.data) return reusePickup(db, existing.data);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 25 || lat > 28.5 || lng < 89.5 || lng > 96.5) return NextResponse.json({ error: 'A location in the operating region is required', code: 'OUT_OF_OPERATING_REGION' }, { status: 400 });
+    if (!Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > 60000) {
+        return NextResponse.json({ error: 'Location is stale or the device clock drifted > 60s. Obtain a fresh location.', code: 'TIMESTAMP_EXPIRED' }, { status: 400 });
+    }
+    if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) {
+        const error = Number.isFinite(accuracy) && accuracy > 150
+            ? `Reported GPS accuracy (${accuracy}m) is too low. Obtain a more accurate fix.`
+            : 'Please obtain a location with a valid GPS accuracy.';
+        return NextResponse.json({ error, code: 'ACCURACY_TOO_LOW' }, { status: 400 });
+    }
+
+    const targetRouteId = trip.route_id || assignedRouteId;
+    if (!targetRouteId) {
+        return NextResponse.json({ error: 'Unable to resolve assigned route for waiting flag verification.', code: 'ROUTE_UNRESOLVED' }, { status: 400 });
+    }
+    const studentCorridor = projectPointToRouteCorridor({ lat, lng }, targetRouteId);
+    if (!studentCorridor.isInCorridor) {
+        return NextResponse.json({
+            error: 'You must be at the roadside along your bus route to raise a waiting flag.',
+            code: 'OUT_OF_ROUTE_CORRIDOR',
+            crossTrackDistanceMeters: studentCorridor.crossTrackDistanceMeters,
+            nearestStopDistanceMeters: studentCorridor.nearestStopDistanceMeters,
+        }, { status: 403 });
+    }
+
+    let currentTripLocation;
+    try {
+        currentTripLocation = await readCurrentTripLocation(trip.bus_id, trip.trip_id);
+    } catch {
+        return NextResponse.json({ error: 'The bus GPS state is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+    }
+    if (!currentTripLocation || currentTripLocation.trip_id !== trip.trip_id || currentTripLocation.bus_id !== trip.bus_id) {
+        return NextResponse.json({
+            error: 'Live bus GPS location is currently unavailable or stale. Please try again once the bus reports a fresh location.',
+            code: 'BUS_LOCATION_UNAVAILABLE',
+        }, { status: 409 });
+    }
+    const busFix = currentTripLocation.location;
+    const busFixTime = Date.parse(currentTripLocation.fix_time);
+    const busFixAgeMs = Date.now() - busFixTime;
+    if (!Number.isFinite(busFix.lat) || !Number.isFinite(busFix.lng)
+        || !Number.isFinite(busFixAgeMs) || busFixAgeMs < -5_000 || busFixAgeMs > 120_000) {
+        return NextResponse.json({
+            error: 'Live bus GPS location is currently unavailable or stale. Please try again once the bus reports a fresh location.',
+            code: 'BUS_LOCATION_UNAVAILABLE',
+        }, { status: 409 });
+    }
+
+    const busCorridor = projectPointToRouteCorridor({ lat: busFix.lat, lng: busFix.lng }, targetRouteId);
+    const windowCheck = checkApproachingBusWindow(
+        busCorridor.routeProgressMeters,
+        studentCorridor.routeProgressMeters,
+        trip.shift || 'Morning',
+    );
+    if (windowCheck.alreadyPassed) {
+        return NextResponse.json({
+            error: 'Your bus has already passed your location on the route.',
+            code: 'BUS_ALREADY_PASSED',
+            busDeltaMeters: windowCheck.busDeltaMeters,
+        }, { status: 409 });
+    }
+    if (windowCheck.tooFarUpstream) {
+        return NextResponse.json({
+            error: 'You can raise your waiting flag once the bus is within 4 km of your location.',
+            code: 'BUS_TOO_FAR_UPSTREAM',
+            upstreamDistanceMeters: windowCheck.signedAheadMeters,
+        }, { status: 400 });
+    }
+
+    const flagId = randomUUID();
+    try {
+      await putPickupPoint({ flagId, tripId: trip.trip_id, busId: trip.bus_id, studentUid: auth.uid, lat, lng });
+    } catch {
+      return NextResponse.json({ error: 'Private pickup location storage is unavailable. Please retry.', code: 'PICKUP_RUNTIME_UNAVAILABLE' }, { status: 503 });
+    }
+    // No coordinates, derived route position, or stop identifier enter PostgreSQL.
+    let result;
+    try {
+        result = await db.from('waiting_flags').insert({
+          id: flagId, student_uid: auth.uid, student_name: student.fullName || student.name || 'Student',
+          bus_id: trip.bus_id, route_id: trip.route_id, trip_id: trip.trip_id, shift: trip.shift,
+          status: 'raised', expires_at: new Date(Date.now() + PICKUP_TTL_SECONDS * 1000).toISOString(),
+        }).select(FLAG_COLUMNS).single();
+    } catch {
+        await deletePickupPoint(trip.bus_id, flagId).catch(() => {});
+        return NextResponse.json({ error: 'Pickup could not be saved because the database is temporarily unavailable. Refresh and retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+    }
+    if (result.error) {
+      await deletePickupPoint(trip.bus_id, flagId).catch(() => {});
+      if (result.error.code === '23505') {
+        let conflict;
+        try {
+            conflict = await db.from('waiting_flags').select(FLAG_COLUMNS).eq('student_uid', auth.uid)
+              .eq('trip_id', trip.trip_id).in('status', ['raised', 'waiting', 'acknowledged']).gt('expires_at', new Date().toISOString()).maybeSingle();
+        } catch {
+            return NextResponse.json({ error: 'Pickup lookup is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+        }
+        if (conflict.error) return NextResponse.json({ error: 'Pickup lookup is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
+        if (conflict.data) return reusePickup(db, conflict.data);
+        return NextResponse.json({ error: 'You already have an active waiting flag. Refresh before retrying.' }, { status: 409 });
+      }
+      const status = result.error.code === 'PT429' ? 429 : result.error.code === 'PT409' ? 409 : 503;
+      const code = result.error.code === 'PT429'
+        ? 'FLAG_COOLDOWN_ACTIVE'
+        : result.error.code === 'PT409' ? 'NO_ACTIVE_TRIP' : 'DATABASE_UNAVAILABLE';
+      const error = result.error.code === 'PT429'
+        ? 'Please wait 30 seconds before raising another request.'
+        : result.error.code === 'PT409'
+            ? 'The trip ended before your pickup request could be saved. Refresh and try again on an active trip.'
+            : 'Pickup request could not be created because the database is temporarily unavailable. Refresh and retry.';
+      return NextResponse.json({
+        error,
+        code,
+      }, { status });
+    }
+    const flag = result.data;
+    if (!flag?.id) return NextResponse.json({ error: 'Pickup creation could not be confirmed. Refresh and retry.' }, { status: 503 });
+    // Events contain metadata only: transport retries must not persist pickup coordinates.
+    const channel = flag.dispatch_review ? 'pickup_dispatch' : `waiting_flags_${trip.bus_id}`;
+    await Promise.allSettled([
+      emitEvent(channel, 'waiting_flag_created', flag),
+      emitEvent(`student_${auth.uid}`, 'waiting_flag_created', flag),
+    ]);
+    invalidateBusTripSnapshot(trip.bus_id);
+    return NextResponse.json({ success: true, flagId: flag.id, flag: { ...flag, lat, lng } });
+}, { requiredRoles: ['student'], schema: WaitingFlagPostSchema, rateLimit: RateLimits.WAITING_FLAG, allowBodyToken: true });
 
 /**
  * DELETE /api/student/waiting-flag
@@ -347,7 +216,7 @@ export const DELETE = withSecurity(
             .eq('id', flagId)
             .eq('student_uid', studentUid)
             .in('status', ['raised', 'acknowledged', 'waiting'])
-            .select('id');
+            .select('id, bus_id, shift');
 
         if (supabaseError) {
             console.error('Supabase error:', supabaseError);
@@ -358,17 +227,21 @@ export const DELETE = withSecurity(
             return NextResponse.json({ error: 'Cannot cancel waiting flag that is already boarded, cancelled, or expired' }, { status: 409 });
         }
 
+        // Use the stored bus identity; the client busId cannot choose the eviction or broadcast target.
+        const authoritativeBusId = updatedData[0].bus_id;
+        const flagShift = updatedData[0].shift;
+
         // 2. Evict from Redis active flags
-        await removeRedisActiveFlag(busId, flagId).catch(() => {});
+        await deletePickupPoint(authoritativeBusId, flagId).catch(() => {});
 
         // 3. Non-blocking Broadcast via WebSocket (Background)
-        emitEvent(`waiting_flags_${busId}`, 'waiting_flag_removed', { flagId, studentUid, reason: 'cancelled' }).catch(err => {
+        emitEvent(`waiting_flags_${authoritativeBusId}`, 'waiting_flag_removed', { flagId, studentUid, shift: flagShift, reason: 'cancelled' }).catch(err => {
             console.warn('Broadcast failed (non-critical):', err);
         });
-        emitEvent(`student_${studentUid}`, 'waiting_flag_removed', { flagId, studentUid, reason: 'cancelled' }).catch(err => {
+        emitEvent(`student_${studentUid}`, 'waiting_flag_removed', { flagId, studentUid, shift: flagShift, reason: 'cancelled' }).catch(err => {
             console.warn('Broadcast failed (non-critical):', err);
         });
-        invalidateBusTripSnapshot(busId);
+        invalidateBusTripSnapshot(authoritativeBusId);
 
         return NextResponse.json({ success: true });
     },
@@ -399,7 +272,7 @@ export const GET = withSecurity(
 
         const { data, error } = await supabase
             .from('waiting_flags')
-            .select('id, student_uid, bus_id, status, trip_id, created_at, expires_at, stop_name, stop_lat, stop_lng, message')
+            .select(FLAG_COLUMNS)
             .eq('student_uid', studentUid)
             .in('status', ['waiting', 'raised', 'acknowledged'])
             .maybeSingle();
@@ -410,6 +283,12 @@ export const GET = withSecurity(
         }
 
         const isExpired = isWaitingFlagExpired(data);
+        if (data && isExpired) {
+            await Promise.allSettled([
+                deletePickupPoint(data.bus_id, data.id),
+                supabase.from('waiting_flags').update({ status: 'expired' }).eq('id', data.id).in('status', ['raised', 'waiting', 'acknowledged']),
+            ]);
+        }
         return NextResponse.json({ data: isExpired ? null : (data || null) });
     },
     {

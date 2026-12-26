@@ -320,7 +320,7 @@ export async function deleteBusAndData(
         invalidateBusTripSnapshot(bVar);
       }
       fleetService.invalidateBusCache();
-      const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+      const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
       invalidateCapacityRouteCache();
       console.log('Deleted bus from PostgreSQL:', busId);
     } catch (pgBusErr: any) {
@@ -355,7 +355,7 @@ export async function deleteRouteAndData(
     const { invalidateRouteCache } = await import('@/domains/route');
     invalidateRouteCache(routeId);
     fleetService.invalidateBusCache();
-    const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
     console.log(`Route ${routeId} deleted: ${data.busesCleaned} buses, ${data.studentsCleaned} students cleaned`);

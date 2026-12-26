@@ -6,6 +6,21 @@ import { safeErrorMessage } from '@/lib/security/safe-error';
 import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import { NextResponse } from 'next/server';
 
+function getRequestOrigin(request: Request): string | undefined {
+  const originHeader = request.headers.get('origin');
+  if (originHeader) return originHeader;
+  const forwardedHost = request.headers.get('x-forwarded-host');
+  if (forwardedHost) {
+    const proto = request.headers.get('x-forwarded-proto') || 'https';
+    return `${proto}://${forwardedHost.split(',')[0].trim()}`;
+  }
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export const POST = withSecurity(
   async (request, { auth, body, requestId }) => {
     try {
@@ -39,7 +54,8 @@ export const POST = withSecurity(
           name: updaterInfo.name || auth.name,
           role: auth.role,
         },
-        reason
+        reason,
+        { appBaseUrl: getRequestOrigin(request) }
       );
 
       if (!result.success) {

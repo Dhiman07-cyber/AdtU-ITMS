@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decideLocationPacket,
+  shouldApplyTripSnapshot,
   type TripGuardState,
 } from '../location-packet-guard';
 
@@ -13,6 +14,21 @@ const active = (over: Partial<TripGuardState> = {}): TripGuardState => ({
 });
 
 describe('decideLocationPacket — trip lifecycle guard', () => {
+  it('rejects an older inactive snapshot once a successor generation is known', () => {
+    expect(shouldApplyTripSnapshot(41, false, 42, null)).toBe(false);
+    expect(shouldApplyTripSnapshot(undefined, false, 42, null)).toBe(false);
+    expect(shouldApplyTripSnapshot(42, false, 42, null)).toBe(true);
+    expect(shouldApplyTripSnapshot(42, true, 42, 42)).toBe(false);
+    expect(shouldApplyTripSnapshot(43, true, 42, 42)).toBe(true);
+  });
+
+  it('rejects a previous ownership generation even when its GPS timestamp is newer', () => {
+    const current = active({ activeTripId: 'successor', ownershipGeneration: 43 });
+    expect(decideLocationPacket({ tripId: 'trip-abc', timestamp: 9000, ownershipGeneration: 42 }, current).apply).toBe(false);
+    expect(decideLocationPacket({ tripId: 'trip-abc', timestamp: 9000 }, current).apply).toBe(false);
+    expect(decideLocationPacket({ tripId: 'successor', timestamp: 3000, ownershipGeneration: 43 }, current).apply).toBe(true);
+  });
+
   it.each(['', 'invalid-date', Number.NaN])('rejects an undated fix %s', timestamp => {
     expect(decideLocationPacket({ tripId: 'trip-abc', timestamp }, active()).apply).toBe(false);
   });
@@ -22,6 +38,14 @@ describe('decideLocationPacket — trip lifecycle guard', () => {
     expect(d.apply).toBe(true);
     expect(d.lastTimestampMs).toBe(3000);
     expect(d.activeTripId).toBe('trip-abc');
+  });
+
+  it('ignores a duplicate fix and accepts the next fix in the same generation', () => {
+    const state = active({ ownershipGeneration: 43 });
+    const repeated = decideLocationPacket({ tripId: 'trip-abc', timestamp: 2000, ownershipGeneration: 43 }, state);
+    expect(repeated).toMatchObject({ apply: false, rejectReason: 'duplicate-fix', lastTimestampMs: 2000 });
+    const nextFix = decideLocationPacket({ tripId: 'trip-abc', timestamp: 2001, ownershipGeneration: 43 }, state);
+    expect(nextFix).toMatchObject({ apply: true, lastTimestampMs: 2001 });
   });
 
   it('rejects a packet from the ended trip (stale-data resurrection)', () => {

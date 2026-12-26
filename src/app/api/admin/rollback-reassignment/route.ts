@@ -37,7 +37,7 @@ export const POST = withSecurity<RollbackBody>(
       // 1. Fetch the reassignment log from Supabase
       const { data: logEntry, error: logError } = await supabase
         .from('reassignment_logs')
-        .select('operation_id, status, changes')
+        .select('operation_id, type, status, changes')
         .eq('operation_id', operationId)
         .eq('status', 'committed')
         .single();
@@ -64,7 +64,10 @@ export const POST = withSecurity<RollbackBody>(
         );
       }
 
-      const studentChanges = changes.filter(c => c.collection === 'students');
+      const studentChanges = changes.filter(c => c.collection === 'students' && c.before);
+      if (logEntry.type !== 'student_reassignment' || studentChanges.length === 0) {
+        return NextResponse.json({ success: false, error: 'This operation has no supported student rollback.' }, { status: 409 });
+      }
 
       // 2. Execute the rollback atomically via RPC (single transaction with
       // precondition checks + bus-load recount). Safe to retry: already-rolled
@@ -100,7 +103,7 @@ export const POST = withSecurity<RollbackBody>(
       }
       invalidateBusCache();
       try {
-        const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+        const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
         invalidateCapacityRouteCache();
       } catch (capErr) {
         console.warn('[rollback-reassignment] Capacity cache invalidation warning:', capErr);

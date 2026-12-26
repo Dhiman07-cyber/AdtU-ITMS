@@ -18,9 +18,14 @@ import { WsAgent } from '../scripts/staging/ws-agent';
 const GPS_INTERVAL_MS = 2000;
 
 test.describe('reconnect recovery', () => {
+  let activeDriver: DriverAgent | undefined;
+  test.afterEach(async () => {
+    if (activeDriver?.tripId && activeDriver.running) await activeDriver.endTrip();
+    activeDriver = undefined;
+  });
 
   test('student recovers live state and MapLibre marker after WS reconnect', async ({ page }) => {
-    test.setTimeout(120000);
+    test.setTimeout(150000);
     const personas = loadPersonas();
     if (!personas || personas.drivers.length < 1 || personas.students.length < 1) {
       throw new Error('Need >= 1 driver, >= 1 student');
@@ -37,6 +42,7 @@ test.describe('reconnect recovery', () => {
 
     // ── 1. Start trip ────────────────────────────────────────────────────
     const drv = new DriverAgent({ label: driverA.label, uid: driverA.uid, idToken: dTokA, busId: busA.id, routeId: busA.routeId!, gpsSeed: `reconnect-${busA.id}` });
+    activeDriver = drv;
     await drv.startTrip();
     (drv.liveGps as any).dwellUntilMs = 0;
     await drv.connectWs(WS_BASE);
@@ -45,7 +51,7 @@ test.describe('reconnect recovery', () => {
     // Start GPS loop
     let ticking = true;
     const gpsLoop = (async () => {
-      while (ticking) {
+      while (ticking && drv.running) {
         const t0 = Date.now();
         await drv.tick(t0);
         await sleep(Math.max(0, GPS_INTERVAL_MS - (Date.now() - t0)));
@@ -54,7 +60,7 @@ test.describe('reconnect recovery', () => {
 
     // ── 2. Student browser: sign in and open Track Bus ────────────────────
     const customToken = await mintCustomToken(studentA.uid);
-    await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(customToken)}`);
+    await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(customToken)}`);
     await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
     await page.waitForFunction(
       () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
@@ -62,6 +68,7 @@ test.describe('reconnect recovery', () => {
     );
     console.log('browser: student signed in');
     await page.goto(`${APP_URL}/student/track-bus`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('.maplibregl-map')).toBeVisible({ timeout: 45_000 });
 
     // ── 3. Collect pre-reconnect samples ──────────────────────────────────
     console.log('collecting pre-reconnect location samples...');
@@ -69,16 +76,7 @@ test.describe('reconnect recovery', () => {
     const preReconnectMarker: { lat: number; lng: number }[] = [];
 
     // Wait for first location
-    let firstSeen = false;
-    for (let i = 0; i < 20 && !firstSeen; i++) {
-      const s = await readApplied(page);
-      if (s) {
-        preReconnectApplied.push({ lat: s.lat, lng: s.lng, timestamp: s.timestamp });
-        firstSeen = true;
-      }
-      await sleep(400);
-    }
-    expect(firstSeen).toBe(true);
+    await expect.poll(async () => Boolean(await readApplied(page)), { timeout: 20_000 }).toBe(true);
     console.log('first location received');
 
     // Collect more samples

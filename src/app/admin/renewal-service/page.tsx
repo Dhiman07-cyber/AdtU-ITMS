@@ -719,8 +719,9 @@ export default function AdminRenewalServicePage() {
 
 
 
-  const handleApproveRequest = async () => {
-    if (!selectedRequest || !currentUser) return;
+  const handleApproveRequest = async (requestOverride?: RenewalRequest) => {
+    const target = requestOverride ?? selectedRequest;
+    if (!target || !currentUser) return;
 
     if (userData?.role === 'moderator' && !canApproveOfflinePayment) {
       toast.error('This moderator account is not allowed to approve offline payments');
@@ -737,14 +738,13 @@ export default function AdminRenewalServicePage() {
           'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
-          requestId: selectedRequest.id
+          requestId: target.id
         })
       });
 
       if (response.ok) {
         toast.success('Renewal request approved successfully');
-        // Remove from local state immediately
-        setRenewalRequests(prev => prev.filter(r => r.id !== selectedRequest.id));
+        setRenewalRequests(prev => prev.filter(r => r.id !== target.id));
         setShowViewDialog(false);
         setSelectedRequest(null);
         // Refresh the list (optional, but local update is faster)
@@ -911,14 +911,14 @@ export default function AdminRenewalServicePage() {
 
         {/* Tabs - Custom Theme Tabs */}
         <div className="mb-4">
-          <div className="flex gap-2 border-b border-slate-200 dark:border-gray-700/30 px-4">
+          <div className="flex gap-2 border-b border-slate-200 dark:border-gray-700/30">
             {/* Dashboard Tab - Admin Only */}
             {isAdmin && (
               <button
                 onClick={() => setActiveTab('dashboard')}
                 className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-t-lg font-semibold text-[10px] sm:text-xs transition-all border-b-2 cursor-pointer ${activeTab === 'dashboard'
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/25 border-blue-500'
-                  : 'bg-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 dark:text-gray-400 dark:hover:text-gray-200 border-transparent dark:hover:bg-gray-800/30'
+                  : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 border-slate-200 dark:bg-transparent dark:text-gray-400 dark:hover:text-gray-200 dark:border-transparent dark:hover:bg-gray-800/30'
                   }`}
               >
                 <BarChart3 className="h-3.5 w-3.5" />
@@ -929,7 +929,7 @@ export default function AdminRenewalServicePage() {
               onClick={() => setActiveTab('approval')}
               className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-t-lg font-semibold text-[10px] sm:text-xs transition-all border-b-2 cursor-pointer ${activeTab === 'approval'
                 ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/25 border-blue-500'
-                : 'bg-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 dark:text-gray-400 dark:hover:text-gray-200 border-transparent dark:hover:bg-gray-800/30'
+                : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 border-slate-200 dark:bg-transparent dark:text-gray-400 dark:hover:text-gray-200 dark:border-transparent dark:hover:bg-gray-800/30'
                 }`}
             >
               <CheckCircle className="h-3.5 w-3.5" />
@@ -944,7 +944,7 @@ export default function AdminRenewalServicePage() {
               onClick={() => setActiveTab('history')}
               className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-t-lg font-semibold text-[10px] sm:text-xs transition-all border-b-2 cursor-pointer ${activeTab === 'history'
                 ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/25 border-blue-500'
-                : 'bg-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 dark:text-gray-400 dark:hover:text-gray-200 border-transparent dark:hover:bg-gray-800/30'
+                : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 border-slate-200 dark:bg-transparent dark:text-gray-400 dark:hover:text-gray-200 dark:border-transparent dark:hover:bg-gray-800/30'
                 }`}
             >
               <History className="h-3.5 w-3.5" />
@@ -1288,11 +1288,11 @@ export default function AdminRenewalServicePage() {
                   </div>
                 )}
               </CardHeader>
-              <CardContent className="pt-4 px-4 pb-4">
+              <CardContent className="pt-4 px-4 pb-4 flex-1 flex flex-col">
                 {loadingRequests ? (
                   <TableRowLoader rows={6} />
                 ) : searchedRenewalRequests.length === 0 ? (
-                  <div className="text-center py-10 bg-slate-50/80 dark:bg-gray-800/40 rounded-xl border border-dashed border-slate-200 dark:border-gray-700 text-sm text-slate-500 dark:text-gray-400">
+                  <div className="flex-1 flex flex-col items-center justify-center min-h-[320px] text-center bg-slate-50/80 dark:bg-gray-800/40 rounded-xl border border-dashed border-slate-200 dark:border-gray-700 text-sm text-slate-500 dark:text-gray-400">
                     {renewalSearchQuery ? 'No matching renewal requests found' : 'No pending renewal requests'}
                   </div>
                 ) : (
@@ -1394,7 +1394,7 @@ export default function AdminRenewalServicePage() {
 
                             <Button
                               size="sm"
-                              onClick={() => handleApproveRequest()}
+                              onClick={() => handleApproveRequest(request)}
                               className="h-6 px-2 text-[10px] bg-green-600 hover:bg-green-700 text-white border-0"
                             >
                               <CheckCircle className="h-3 w-3 mr-1" />
@@ -1432,7 +1432,7 @@ export default function AdminRenewalServicePage() {
                   All payment transactions across the system
                 </CardDescription>
               </CardHeader>
-              <CardContent className="pt-4 pb-6 px-6">
+              <CardContent className="pt-4 pb-6 px-6 flex-1 flex flex-col">
                 {/* Filters */}
                 {/* Filters */}
                 <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4 w-full">
@@ -1514,7 +1514,7 @@ export default function AdminRenewalServicePage() {
                 {loadingTransactions ? (
                   <TableRowLoader rows={6} />
                 ) : enrichedTransactions.length === 0 ? (
-                  <div className="text-center py-12 bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-dashed border-gray-300 dark:border-gray-700 mx-4">
+                  <div className="flex-1 flex flex-col items-center justify-center min-h-[320px] text-center bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-dashed border-gray-300 dark:border-gray-700">
                     <Receipt className="h-10 w-10 text-gray-400 mx-auto mb-2" />
                     <p className="text-gray-500 dark:text-gray-400 text-sm">No transactions found</p>
                   </div>

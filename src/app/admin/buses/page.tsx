@@ -132,6 +132,8 @@ export default function BusesPage() {
   const { addToast } = useToast();
   const { theme } = useTheme();
   const { currentUser, userData, loading: authLoading } = useAuth();
+  const isAdmin = userData?.role === "admin";
+  const basePath = isAdmin ? "/admin" : "/moderator";
 
   // Server-side API reads from PostgreSQL — no Firestore client reads
   const { data: buses, loading: loadingBuses, refresh: refreshBuses } = useApiCollection('buses', {
@@ -452,12 +454,10 @@ export default function BusesPage() {
         addToast(`Bus ${deleteItem.name} deleted successfully`, 'success');
         console.log(`Successfully deleted bus: ${deleteItem.name} (${deleteItem.id})`);
       } else {
-        console.error('Failed to delete bus');
-        // Show error message to user
+        addToast('Failed to delete bus', 'error');
       }
-    } catch (error) {
-      console.error('Error deleting bus:', error);
-      // Show error message to user
+    } catch (error: any) {
+      addToast(error?.message || 'Error deleting bus', 'error');
     } finally {
       setIsDialogOpen(false);
       setDeleteItem(null);
@@ -652,7 +652,6 @@ export default function BusesPage() {
                               </div>
                               <div className="min-w-0 flex-1">
                                 <span className="font-bold text-xs sm:text-sm text-foreground truncate block">{bus.busNumber}</span>
-                                <span className="text-[10px] text-muted-foreground font-mono">{bus.model || 'Standard Coach'}</span>
                               </div>
                             </div>
                           </TableCell>
@@ -716,7 +715,7 @@ export default function BusesPage() {
                                     "px-2 py-1.5 text-sm cursor-pointer",
                                     theme === 'dark' ? "text-white hover:bg-gray-800 focus:bg-gray-800" : "text-[#111827] hover:bg-gray-100 focus:bg-gray-100"
                                   )}
-                                  onClick={() => router.push(`/admin/buses/view/${bus.id}`)}
+                                  onClick={() => router.push(`${basePath}/buses/view/${bus.id}`)}
                                 >
                                   <Eye className="mr-2 h-3.5 w-3.5 text-blue-400" />
                                   View Details
@@ -726,7 +725,7 @@ export default function BusesPage() {
                                     "px-2 py-1.5 text-sm cursor-pointer",
                                     theme === 'dark' ? "text-white hover:bg-gray-800 focus:bg-gray-800" : "text-[#111827] hover:bg-gray-100 focus:bg-gray-100"
                                   )}
-                                  onClick={() => router.push(`/admin/buses/edit/${bus.id}`)}
+                                  onClick={() => router.push(`${basePath}/buses/edit/${bus.id}`)}
                                 >
                                   <Edit className="mr-2 h-3.5 w-3.5 text-yellow-400" />
                                   Edit Bus
@@ -874,7 +873,7 @@ export default function BusesPage() {
           {
             label: "Add New Bus",
             icon: Plus,
-            onClick: () => router.push('/admin/buses/add'),
+            onClick: () => router.push(`${basePath}/buses/add`),
           },
           {
             label: "Bus Reassignment",

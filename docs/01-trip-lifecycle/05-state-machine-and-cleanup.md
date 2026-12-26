@@ -6,6 +6,13 @@
 
 ---
 
+## Current state and ownership
+
+- An assigned bus without an active trip has no row in `active_trips`. Registered acquisition validates the device and current assignment under the existing ordered locks, commits the active row and returns its ownership generation. A retry can recover the same trip after the browser loses the response.
+- GPS acceptance updates the exact active trip's current fix. PostgreSQL checks trip, bus, driver, device, generation and capture time. The relay verifies the published fix against the current authority. Student and fleet snapshots recover from dropped events.
+- Handover archives the outgoing trip before publishing the successor. Ending a trip clears the exact current fix and matching pickup state. The archived boarding outcome survives independently of the ephemeral pickup point.
+- The explicit 30-minute lease, two-hour GPS heartbeat extension and ten-minute stale reaper threshold are separate controls pending a unified university decision. [Release acceptance ledger](12-alpha-remediation-ledger.md)
+
 ## PART 10: Admin/Moderator Live Fleet Radar, Trip Termination ("End Trip") & Automated Stale-Lock Cron Recovery
 
 ### 10.1 Sub-Domain Architecture & Exact Execution Pipeline

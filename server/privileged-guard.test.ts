@@ -148,7 +148,7 @@ describe('INV-AUTH-003 & INV-WS-003: WebSocket Role Revocation & Active Socket E
       }
     });
 
-    await initRedisBroadcastRelay(vi.fn(), vi.fn());
+    await initRedisBroadcastRelay();
     expect(roleInvalidateHandler).toBeDefined();
 
     // 2. Setup established sessions: 2 sockets for mod_123, 1 socket for student_999
@@ -222,7 +222,7 @@ describe('INV-AUTH-003 & INV-WS-003: WebSocket Role Revocation & Active Socket E
       if (channel === 'role_invalidate') relayHandler = handler;
     });
 
-    await initRedisBroadcastRelay(vi.fn(), vi.fn());
+    await initRedisBroadcastRelay();
 
     // Create session on this node
     const fakeWsNodeA: any = { close: vi.fn(), readyState: 1 };

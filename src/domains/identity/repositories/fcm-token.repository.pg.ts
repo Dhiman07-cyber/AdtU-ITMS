@@ -78,18 +78,21 @@ export async function upsertToken(
 /**
  * Delete a specific token (by hash) for a user.
  */
-export async function deleteToken(userId: string, tokenHash: string): Promise<void> {
+export async function deleteToken(userId: string, tokenHash: string): Promise<boolean> {
   const db = getSupabaseServer();
 
-  const { error } = await db
+  const { data, error } = await db
     .from('fcm_tokens')
     .delete()
     .eq('user_id', userId)
-    .eq('token_hash', tokenHash);
+    .eq('token_hash', tokenHash)
+    .select('token_hash');
 
   if (error) {
     console.error('FCM token delete failed:', error.message);
+    return false;
   }
+  return Boolean(data?.length);
 }
 
 /**

@@ -27,11 +27,13 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect } from "react";
+import { useAppName } from "@/hooks/useAppName";
 import { useSidebar } from "./AppShell";
 
 import { useTheme } from "@/components/theme-provider";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useAuth } from "@/contexts/auth-context";
+import { useNotifications } from "@/contexts/NotificationContext";
 
 interface SidebarItem {
   href: string;
@@ -101,7 +103,9 @@ export default function AdminSidebar() {
   const router = useRouter();
   const { collapsed, setCollapsed } = useSidebar();
   const { signOut } = useAuth();
+  const { unreadCount } = useNotifications();
   const { theme } = useTheme();
+  const appName = useAppName();
 
   // Auto-collapse on small screens if resized below desktop breakpoint
   useEffect(() => {
@@ -162,7 +166,7 @@ export default function AdminSidebar() {
             </div>
             <div className="flex flex-col">
               <span className="text-[12px] font-bold leading-none tracking-tight text-zinc-100 group-hover:text-blue-300 transition-colors">
-                AdtU ITMS
+                {appName}
               </span>
               <span className="text-[10px] font-medium text-zinc-400">
                 Admin Panel
@@ -257,6 +261,11 @@ export default function AdminSidebar() {
                       )}
                     >
                       <Icon className={cn("h-4 w-4", isActive ? "text-blue-300 dark:text-blue-400" : item.color)} />
+                      {collapsed && item.href === "/admin/notifications" && unreadCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2 inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold leading-none shadow-sm">
+                          {unreadCount > 99 ? "99+" : unreadCount}
+                        </span>
+                      )}
                       {isActive && <div className="absolute inset-0 bg-blue-400/10 rounded-full" />}
                     </div>
 
@@ -265,27 +274,19 @@ export default function AdminSidebar() {
                         {item.label}
                       </span>
                     ) : (
-                      <span className="truncate flex-1">{item.label}</span>
+                      <span className="truncate flex-1 flex items-center justify-between gap-2">
+                        <span className="truncate">{item.label}</span>
+                        {item.href === "/admin/notifications" && unreadCount > 0 && (
+                          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none shrink-0">
+                            {unreadCount > 99 ? "99+" : unreadCount}
+                          </span>
+                        )}
+                      </span>
                     )}
                   </Link>
                 );
 
-                if (!collapsed) {
-                  return <div key={item.href}>{linkContent}</div>;
-                }
-
-                return (
-                  <Tooltip key={item.href}>
-                    <TooltipTrigger asChild>{linkContent}</TooltipTrigger>
-                    <TooltipContent
-                      side="right"
-                      sideOffset={10}
-                      className="border text-xs font-semibold px-2.5 py-1 rounded-lg shadow-xl bg-[#1B2030] border-slate-700 text-zinc-100 dark:bg-[#090a10] dark:border-slate-700/50 dark:text-slate-100"
-                    >
-                      <span>{item.label}</span>
-                    </TooltipContent>
-                  </Tooltip>
-                );
+                return <div key={item.href}>{linkContent}</div>;
               })}
             </div>
           </div>

@@ -10,28 +10,22 @@
  * - Exits > 100m of that stop/halt (or trip ends): asynchronously persist completed
  *   record to public.stop_dwell_logs.
  *
- * Hands-Free Waiting Flag Hot-Path (Zero Supabase reads on the 2s GPS tick):
+ * Hands-free pickup processing uses private points and conditional SQL transitions:
  * - Auto-acknowledges flags <= 600m upstream.
  * - Auto-clears flags passed by > 200m.
  */
 
+import { deletePickupPoint, getPickupPointsForBus } from './pickup-runtime';
+import { transitionPickup, type PickupFixAuthority } from './pickup-transition';
 import { appLogger } from '@/lib/logger';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { getCanonicalStopsForRoute } from '@/domains/route/data/canonical-route-geometries';
-import { projectPointToRouteCorridor, isReverseRouteDirection } from '@/domains/route/services/route-alignment-engine';
+import { projectPointToRouteCorridor } from '@/domains/route/services/route-alignment-engine';
 import { pgFindById } from '@/domains/route/repositories/route.repository.pg';
-import { emitEvent } from '@/domains/realtime/event-emitter';
-import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
 import {
   getRedisActiveDwell,
   setRedisActiveDwell,
   clearRedisActiveDwell,
-  getRedisActiveFlags,
-  setRedisActiveFlag,
-  updateRedisActiveFlag,
-  removeRedisActiveFlag,
-  isRedisFlagsHydrated,
-  setRedisFlagsHydrated,
 } from './gps-redis-guard';
 
 export interface ActiveDwellState {
@@ -167,8 +161,8 @@ export async function trackStopDwell(_input?: StopDwellInput): Promise<void> {
 }
 
 /**
- * Hands-Free Proximity Auto-Ack & Pass-By Auto-Clear on the 2s GPS Tick.
- * Zero Supabase reads on the hot path (uses Redis flags:active:<busId>).
+ * Evaluate only private points for this bus and trip. SQL owns transition
+ * eligibility and rejects stale ownership, expiry, review or terminal states.
  */
 export async function processWaitingFlagsOnGpsTick(input: {
   busId: string;
@@ -176,156 +170,48 @@ export async function processWaitingFlagsOnGpsTick(input: {
   lat: number;
   lng: number;
   shift?: string;
+  tripId?: string;
+  driverId?: string;
+  accuracy?: number | null;
+  capturedAtMs?: number;
+  fix?: PickupFixAuthority;
 }): Promise<void> {
+  const { busId, tripId, driverId, routeId, lat, lng, accuracy, capturedAtMs } = input;
+  const direction = input.shift?.trim().toLowerCase();
+  if (!tripId || !driverId || !routeId || (direction !== 'morning' && direction !== 'evening')) return;
+  if (accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) return;
+  if (capturedAtMs == null || !Number.isFinite(capturedAtMs) || Date.now() - capturedAtMs > 30_000
+      || capturedAtMs - Date.now() > 5_000) return;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
   try {
-    const { busId, routeId, lat, lng, shift } = input;
-    if (!busId || !lat || !lng) return;
+    const points = await getPickupPointsForBus(busId);
+    if (points.size === 0) return;
+    const bus = projectPointToRouteCorridor({ lat, lng }, routeId);
+    if (!bus.isInCorridor || bus.totalRouteLengthMeters <= 0 || !Number.isFinite(bus.routeProgressMeters)) return;
 
-    // Self-Healing Lazy Redis Hydration:
-    // If Redis flushed or restarted mid-trip, hydrate active waiting flags once from Supabase
-    const isHydrated = await isRedisFlagsHydrated(busId);
-    if (!isHydrated) {
-      await setRedisFlagsHydrated(busId);
-      try {
-        const supabase = getSupabaseServer();
-        let query = supabase
-          .from('waiting_flags')
-          .select('id, student_uid, student_name, stop_name, lat, lng, stop_lat, stop_lng, route_progress_meters, ack_sent, shift, bus_id, route_id, trip_id, created_at')
-          .eq('bus_id', busId)
-          .in('status', ['waiting', 'raised', 'acknowledged']);
-
-        if (query && typeof (query as any).gt === 'function') {
-          query = (query as any).gt('expires_at', new Date().toISOString());
+    for (const point of points.values()) {
+      if (point.busId !== busId || point.tripId !== tripId) continue;
+      if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) continue;
+      const projected = projectPointToRouteCorridor({ lat: point.lat, lng: point.lng }, routeId);
+      if (!projected.isInCorridor || !Number.isFinite(projected.routeProgressMeters)) continue;
+      const ahead = (projected.routeProgressMeters - bus.routeProgressMeters) * (direction === 'evening' ? -1 : 1);
+      const action = ahead < -200 ? 'pass_by' : ahead >= 0 && ahead <= 600 ? 'auto_acknowledge' : null;
+      if (!action) continue;
+      const result = await transitionPickup(point.flagId, driverId, action, {
+        distanceMeters: Math.round(ahead),
+        ...(input.fix ? { fix: input.fix } : {}),
+      });
+      if ('error' in result) {
+        if (result.status === 404 || result.status === 409) {
+          await deletePickupPoint(busId, point.flagId).catch(() => {});
+        } else if (result.status >= 500) {
+          appLogger.warn('gps', 'pickup_transition_unavailable', { busId, tripId });
         }
-        const { data: dbFlags } = await query;
-
-        if (dbFlags && dbFlags.length > 0) {
-          for (const dbf of dbFlags) {
-            const flagLat = Number(dbf.lat || dbf.stop_lat || 0);
-            const flagLng = Number(dbf.lng || dbf.stop_lng || 0);
-            let progress = typeof dbf.route_progress_meters === 'number' ? dbf.route_progress_meters : 0;
-            if (!progress && flagLat && flagLng) {
-              const p = projectPointToRouteCorridor({ lat: flagLat, lng: flagLng }, routeId);
-              progress = p.routeProgressMeters;
-            }
-            await setRedisActiveFlag(busId, {
-              flagId: dbf.id,
-              studentUid: dbf.student_uid || (dbf as any).student_id || 'unknown_student',
-              studentName: dbf.student_name || 'Student',
-              stopName: dbf.stop_name || 'Roadside Stop',
-              lat: flagLat,
-              lng: flagLng,
-              routeProgressMeters: progress,
-              ackSent: dbf.ack_sent || false,
-              busId,
-              routeId: dbf.route_id || routeId || 'route_1',
-              tripId: dbf.trip_id || 'unknown_trip',
-              createdAt: dbf.created_at ? new Date(dbf.created_at).getTime() : Date.now(),
-              shift: dbf.shift || shift,
-            });
-          }
-        }
-      } catch (hydrateErr: any) {
-        appLogger.warn('gps', 'lazy_flag_hydration_error', { busId, error: hydrateErr?.message });
       }
     }
-
-    // Read active flags from Redis in O(1) time (0 DB reads!)
-    const flagsMap = await getRedisActiveFlags(busId);
-    const flags = Object.values(flagsMap);
-    if (!flags || flags.length === 0) return;
-
-    const busCorridor = projectPointToRouteCorridor({ lat, lng }, routeId);
-    const busProgress = busCorridor.routeProgressMeters;
-
-    for (const flag of flags) {
-      // Expiration check: evict flags older than 90 minutes (Fix 15)
-      if (flag.createdAt && flag.createdAt + 90 * 60 * 1000 < Date.now()) {
-        await removeRedisActiveFlag(busId, flag.flagId).catch(() => { });
-        invalidateBusTripSnapshot(busId);
-        continue;
-      }
-
-      // Direction-Aware Route Progress:
-      // In outbound (Morning, 0 -> L): student is ahead of bus (flagProgress > busProgress).
-      // In return (Evening, L -> 0): student is ahead of bus (busProgress > flagProgress).
-      const isReverse = isReverseRouteDirection(flag.shift || shift);
-      const signedAheadMeters = isReverse
-        ? busProgress - flag.routeProgressMeters
-        : flag.routeProgressMeters - busProgress;
-
-      // 1. Hands-Free Proximity Auto-Acknowledge (<= 600m upstream):
-      // When 0 <= signedAheadMeters <= 600 and !flag.ackSent
-      if (signedAheadMeters >= 0 && signedAheadMeters <= 600 && !flag.ackSent) {
-        await updateRedisActiveFlag(busId, flag.flagId, { ackSent: true });
-        invalidateBusTripSnapshot(busId);
-        const ackPayload = {
-          flagId: flag.flagId,
-          studentUid: flag.studentUid,
-          busId,
-          autoAck: true,
-          distanceMeters: Math.round(signedAheadMeters),
-        };
-        emitEvent(`waiting_flags_${busId}`, 'waiting_flag_acknowledged', ackPayload).catch(() => { });
-        emitEvent(`student_${flag.studentUid}`, 'waiting_flag_acknowledged', ackPayload).catch(() => { });
-        // Non-blocking PostgreSQL update to maintain DB consistency across cache rehydrations (Fix 5)
-        try {
-          const supabase = getSupabaseServer();
-          Promise.resolve(
-            supabase
-              .from('waiting_flags')
-              .update({ status: 'acknowledged', ack_sent: true })
-              .eq('id', flag.flagId)
-              .in('status', ['raised', 'waiting'])
-          ).catch(() => { });
-        } catch { /* best-effort non-blocking */ }
-        appLogger.info('gps', 'waiting_flag_auto_acknowledged', {
-          busId,
-          flagId: flag.flagId,
-          distanceMeters: Math.round(signedAheadMeters),
-        });
-      }
-
-      // 2. Hands-Free Pass-By Auto-Cleanup (> 200m past flag):
-      // When signedAheadMeters < -200 (bus is > 200m past the waiting flag)
-      if (signedAheadMeters < -200) {
-        await removeRedisActiveFlag(busId, flag.flagId);
-        invalidateBusTripSnapshot(busId);
-        const removePayload = {
-          flagId: flag.flagId,
-          studentUid: flag.studentUid,
-          busId,
-          reason: 'bus_passed',
-        };
-        emitEvent(`waiting_flags_${busId}`, 'waiting_flag_removed', removePayload).catch(() => { });
-        emitEvent(`student_${flag.studentUid}`, 'waiting_flag_removed', removePayload).catch(() => { });
-
-        // Single non-blocking async cleanup to update/expire flag in PostgreSQL.
-        // Constrain with .in('status', ['raised', 'waiting', 'acknowledged']) so boarded/cancelled are NEVER overwritten (Fix 5)
-        try {
-          const supabase = getSupabaseServer();
-          Promise.resolve(
-            supabase
-              .from('waiting_flags')
-              .update({ status: 'expired' })
-              .eq('id', flag.flagId)
-              .in('status', ['raised', 'waiting', 'acknowledged'])
-          ).catch((err: any) => {
-            appLogger.warn('gps', 'waiting_flag_pass_cleanup_failed', { flagId: flag.flagId, error: err?.message });
-          });
-        } catch {
-          // ignore async errors
-        }
-
-        appLogger.info('gps', 'waiting_flag_auto_cleaned', {
-          busId,
-          flagId: flag.flagId,
-          passDist: Math.round(-signedAheadMeters),
-        });
-      }
-    }
-  } catch (err: any) {
-    appLogger.warn('gps', 'process_waiting_flags_error', { error: err?.message || err });
+  } catch (error) {
+    appLogger.warn('gps', 'private_pickup_processing_unavailable', { busId, tripId, error: String(error) });
   }
 }
 

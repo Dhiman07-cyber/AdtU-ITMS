@@ -39,7 +39,7 @@ export async function dbAssertNoActiveTrips(busIds: string[]): Promise<void> {
 
 export async function signInBrowser(page: Page, uid: string): Promise<void> {
   const customToken = await mintCustomToken(uid);
-  await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(customToken)}`);
+  await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(customToken)}`);
   await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
   await page.waitForFunction(
     () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),

@@ -114,7 +114,7 @@ export async function POST(request: NextRequest) {
         },
         (error, uploadResult) => {
           if (error) {
-            reject(error);
+            reject(error instanceof Error ? error : new Error(error?.message || 'Cloudinary upload error'));
           } else {
             resolve(uploadResult);
           }

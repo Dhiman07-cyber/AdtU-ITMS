@@ -112,6 +112,7 @@ describe('Realtime Reliability & Configuration', () => {
 
       let constructedUrl = '';
       const sentFrames: string[] = [];
+      let framesBeforeAuth: string[] = [];
 
       // Mock ws module
       const EventEmitter = (await import('events')).EventEmitter;
@@ -119,6 +120,12 @@ describe('Realtime Reliability & Configuration', () => {
         readyState = 1;
         send = vi.fn((data: string) => {
           sentFrames.push(data);
+          if (JSON.parse(data).type === 'auth') {
+            queueMicrotask(() => {
+              framesBeforeAuth = sentFrames.map(frame => JSON.parse(frame).type);
+              this.emit('message', JSON.stringify({ type: 'auth_ok', data: { role: 'server' } }));
+            });
+          }
         });
         close = vi.fn();
         removeAllListeners = vi.fn();
@@ -134,7 +141,9 @@ describe('Realtime Reliability & Configuration', () => {
       vi.doMock('ws', () => ({ default: MockWs }));
 
       const transport = new WebSocketTransport();
+      await transport.broadcast('trip-status-test', 'trip_ended', { tripId: 'test-trip' });
       await transport.connect();
+      expect(framesBeforeAuth).toEqual(['auth']);
 
       // Verify URL never contained the secret token
       expect(constructedUrl).toBe('ws://127.0.0.1:3001/ws');
@@ -155,6 +164,7 @@ describe('Realtime Reliability & Configuration', () => {
         type: 'presence',
         role: 'server',
       });
+      expect(JSON.parse(sentFrames[2]).event).toBe('trip_ended');
 
       await transport.disconnect();
     });

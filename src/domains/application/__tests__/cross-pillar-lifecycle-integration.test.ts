@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { syncSystemConfigDates } from '@/app/api/settings/deadline-config/route';
+import { syncSystemConfigDates } from '@/lib/services/deadline-config-sync';
 import {
   calculateAcademicSessionStartYear,
   resolveApplicationType,
   isUpcomingApplication,
 } from '@/lib/utils/application-eligibility';
-import { invalidateStudentAssignmentCache } from '@/domains/student';
 import { invalidateConfigCache } from '@/domains/admin/services/config.service';
 
 // ── Hoisted Mocks ─────────────────────────────────────────────────────────────
@@ -105,6 +104,26 @@ vi.mock('@/lib/services/payments-supabase', () => ({
   },
 }));
 
+vi.mock('@/domains/calendar/services/academic-policy.service', () => ({
+  resolveAcademicPolicyRevision: vi.fn().mockResolvedValue({
+    id: 'policy-2026', academic_cycle_start_year: 2026, revision: 1,
+    effective_from: '2026-01-01T00:00:00.000Z',
+    policy: {
+      academicSessionStart: { month: 6, day: 1 },
+      academicYear: { anchorMonth: 5, anchorDay: 30 },
+      renewalDeadline: { month: 5, day: 15 },
+      softBlock: { month: 6, day: 15 },
+      hardDelete: { month: 7, day: 1 },
+      urgentWarningThreshold: { days: 14 },
+    },
+  }),
+  getAcademicPolicyRevisionById: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock('@/domains/application', () => ({
+  getByApplicantUid: vi.fn().mockResolvedValue(null),
+}));
+
 vi.mock('@/lib/deadline-config-service', () => ({
   getDeadlineConfig: vi.fn().mockResolvedValue({
     academicSessionStart: { month: 11, day: 1 },
@@ -119,153 +138,19 @@ describe('Cross-Pillar Lifecycle Integration & Zero-Redis-Load Cache Healing', (
     vi.clearAllMocks();
   });
 
-  describe('1. Mid-Session Calendar Shift Cascade (July 1 -> December 1)', () => {
-    it('should invoke recalculate_academic_lifecycle_dates RPC with exact month/day parameters', async () => {
-      mockRpc.mockResolvedValueOnce({
-        data: {
-          success: true,
-          students_updated: 42,
-          applications_updated: 15,
-        },
-        error: null,
-      });
-
+  describe('1. Academic configuration protects committed lifecycle records', () => {
+    it('blocks the legacy global cascade without calling the database or mutating lifecycle rows', async () => {
       const deadlineConfig = {
-        academicSessionStart: { month: 11, day: 1 }, // December 1 (0-indexed month 11)
+        academicSessionStart: { month: 11, day: 1 },
       } as any;
 
-      await syncSystemConfigDates(deadlineConfig, 'admin_user_1');
+      await expect(syncSystemConfigDates(deadlineConfig, 'admin_user_1'))
+        .rejects.toThrow('ACADEMIC_POLICY_REVISION_REQUIRED');
 
-      expect(mockRpc).toHaveBeenCalledWith('recalculate_academic_lifecycle_dates', {
-        p_start_month: 11,
-        p_start_day: 1,
-      });
-      expect(invalidateStudentAssignmentCache).toHaveBeenCalledWith('*');
-    });
-
-    it('should execute TypeScript fallback cascade when RPC fails, recalculating valid_until and eligible_approval', async () => {
-      // Simulate RPC failure to test TypeScript fallback
-      mockRpc.mockResolvedValueOnce({
-        data: null,
-        error: { message: 'Function recalculate_academic_lifecycle_dates does not exist' },
-      });
-
-      const updatedStudentProfiles: any[] = [];
-      const updatedApplications: any[] = [];
-
-      mockSupabaseFrom.mockImplementation((table: string) => {
-        if (table === 'student_profiles') {
-          return {
-            select: () => ({
-              gt: () => ({
-                in: () =>
-                  Promise.resolve({
-                    data: [
-                      {
-                        uid: 'student_cohort_2026',
-                        session_end_year: 2026,
-                        status: 'active',
-                      },
-                    ],
-                    error: null,
-                  }),
-              }),
-            }),
-            update: (payload: any) => ({
-              eq: (col: string, val: any) => ({
-                in: () => {
-                  updatedStudentProfiles.push({
-                    uid: col === 'uid' ? val : 'student_cohort_2026',
-                    session_end_year: col === 'session_end_year' ? val : 2026,
-                    ...payload,
-                  });
-                  return Promise.resolve({ error: null });
-                },
-                then: (resolve: any) => {
-                  updatedStudentProfiles.push({
-                    uid: col === 'uid' ? val : 'student_cohort_2026',
-                    session_end_year: col === 'session_end_year' ? val : 2026,
-                    ...payload,
-                  });
-                  return Promise.resolve({ error: null }).then(resolve);
-                },
-              }),
-            }),
-          };
-        }
-
-        if (table === 'applications') {
-          return {
-            select: () => ({
-              in: () =>
-                Promise.resolve({
-                  data: [
-                    {
-                      application_id: 'app_future_2027',
-                      session_start_year: 2027,
-                      application_type: 'future',
-                    },
-                  ],
-                  error: null,
-                }),
-            }),
-            update: (payload: any) => ({
-              eq: (_col: string, val: any) => {
-                updatedApplications.push({ applicationId: val, ...payload });
-                return Promise.resolve({ error: null });
-              },
-              in: (_col: string, vals: any[]) => {
-                for (const v of vals) {
-                  updatedApplications.push({ applicationId: v, ...payload });
-                }
-                return Promise.resolve({ error: null });
-              },
-            }),
-          };
-        }
-
-        return {
-          select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }),
-        };
-      });
-
-      const deadlineConfig = {
-        academicSessionStart: { month: 11, day: 1 }, // December 1
-      } as any;
-
-      await syncSystemConfigDates(deadlineConfig, 'admin_user_1');
-
-      // Verify student profiles were updated to November 30 (expiry) and December 1 (soft block)
-      expect(updatedStudentProfiles.length).toBe(1);
-      const updatedStudent = updatedStudentProfiles[0];
-      expect(updatedStudent.uid).toBe('student_cohort_2026');
-
-      const validUntil = new Date(updatedStudent.valid_until);
-      expect(validUntil.getUTCFullYear()).toBe(2026);
-      expect(validUntil.getUTCMonth()).toBe(10); // November (0-indexed 10)
-      expect(validUntil.getUTCDate()).toBe(30);
-
-      const softBlock = new Date(updatedStudent.soft_block);
-      expect(softBlock.getUTCFullYear()).toBe(2026);
-      expect(softBlock.getUTCMonth()).toBe(11); // December (0-indexed 11)
-      expect(softBlock.getUTCDate()).toBe(1);
-
-      // Verify future application eligible_approval was updated
-      expect(updatedApplications.length).toBe(1);
-      const updatedApp = updatedApplications[0];
-      expect(updatedApp.applicationId).toBe('app_future_2027');
-      expect(updatedApp.eligible_approval).toBeDefined();
-
-      const eligibleDate = new Date(updatedApp.eligible_approval);
-      expect(eligibleDate.getUTCFullYear()).toBe(2027);
-      expect(eligibleDate.getUTCMonth()).toBe(11); // December
-      expect(eligibleDate.getUTCDate()).toBe(2); // soft_block + 1 day
-
-      // Verify student assignment cache wildcard invalidation
-      expect(invalidateStudentAssignmentCache).toHaveBeenCalledWith('*');
+      expect(mockRpc).not.toHaveBeenCalled();
+      expect(mockSupabaseFrom).not.toHaveBeenCalled();
     });
   });
-
   describe('2. Dynamic calculateAcademicSessionStartYear & Application Eligibility', () => {
     it('should dynamically calculate session start year according to configured month/day', () => {
       // Date: August 15, 2026
@@ -332,8 +217,8 @@ describe('Cross-Pillar Lifecycle Integration & Zero-Redis-Load Cache Healing', (
       // 2. First call to getCurrentBusFee returns STALE 5000 (cached in L1)
       // Fresh second call returns 6000 (updated in DB)
       mockGetCurrentBusFee
-        .mockResolvedValueOnce({ amount: 5000 }) // Stale check
-        .mockResolvedValueOnce({ amount: 6000 }); // Fresh read after cache invalidation
+        .mockResolvedValueOnce({ id: 'fee-2026-1', amount: 5000, version: 1, purpose: 'renewal', cycleStartYear: 2026, updatedAt: '2026-01-01T00:00:00.000Z' }) // Stale check
+        .mockResolvedValueOnce({ id: 'fee-2026-2', amount: 6000, version: 2, purpose: 'renewal', cycleStartYear: 2026, updatedAt: '2026-02-01T00:00:00.000Z' }); // Fresh read after cache invalidation
 
       mockGetSystemConfig
         .mockResolvedValueOnce({ data: { busFee: { amount: 5000 } } })
@@ -359,6 +244,7 @@ describe('Cross-Pillar Lifecycle Integration & Zero-Redis-Load Cache Healing', (
         body: JSON.stringify({
           amount: 6000,
           durationYears: 1,
+          notes: { sessionStartYear: '2026' },
         }),
       });
 
@@ -373,8 +259,11 @@ describe('Cross-Pillar Lifecycle Integration & Zero-Redis-Load Cache Healing', (
         6000,
         expect.any(String),
         expect.objectContaining({
-          durationYears: '1',
-          userId: 'student_123',
+          duration_years: '1',
+          user_id: 'student_123',
+          order_type: 'renewal',
+          session_start_year: '2026',
+          session_end_year: '2027',
         })
       );
     });
@@ -396,8 +285,8 @@ describe('Cross-Pillar Lifecycle Integration & Zero-Redis-Load Cache Healing', (
 
       // Stale fee was 5000, DB fee is 6000, but client sent 9999
       mockGetCurrentBusFee
-        .mockResolvedValueOnce({ amount: 5000 })
-        .mockResolvedValueOnce({ amount: 6000 });
+        .mockResolvedValueOnce({ id: 'fee-2026-1', amount: 5000, version: 1, purpose: 'new_registration', cycleStartYear: 2026, updatedAt: '2026-01-01T00:00:00.000Z' })
+        .mockResolvedValueOnce({ id: 'fee-2026-2', amount: 6000, version: 2, purpose: 'new_registration', cycleStartYear: 2026, updatedAt: '2026-02-01T00:00:00.000Z' });
 
       mockGetSystemConfig
         .mockResolvedValueOnce({ data: { busFee: { amount: 5000 } } })
@@ -409,6 +298,7 @@ describe('Cross-Pillar Lifecycle Integration & Zero-Redis-Load Cache Healing', (
         body: JSON.stringify({
           amount: 9999,
           durationYears: 1,
+          notes: { sessionStartYear: '2026' },
         }),
       });
 

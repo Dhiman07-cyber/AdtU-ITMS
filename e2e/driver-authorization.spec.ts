@@ -62,10 +62,10 @@ test.describe('driver authorization', () => {
     const gpsBusB = await apiCall('POST', '/api/location/update', dTokA, {
       busId: busB.id, routeId: busB.routeId!, lat: 26.14, lng: 91.73,
       accuracy: 10, speed: 30, heading: 90,
-      timestamp: new Date().toISOString(), tripId: drvA.tripId,
+      timestamp: new Date().toISOString(), tripId: drvA.tripId, deviceId: drvA.deviceId,
     });
     console.log(`  → HTTP ${gpsBusB.status} (expected 403/400)`);
-    const gpsBusBDenied = gpsBusB.status !== 200;
+    const gpsBusBDenied = gpsBusB.status === 400 && gpsBusB.json?.code === 'GPS_NO_ACTIVE_TRIP';
     console.log(`  → denied: ${gpsBusBDenied}`);
 
     // ── 5. Driver-A sends GPS for BUS-B via WebSocket ────────────────────
@@ -89,20 +89,20 @@ test.describe('driver authorization', () => {
 
     // ── 6. Driver-A tries to end Bus-B trip ───────────────────────────────
     console.log('test: Driver-A trying to end Bus-B trip...');
-    const endBusB = await apiCall('POST', '/api/driver/end-trip', dTokA, {
-      busId: busB.id, tripId: drvB.tripId,
+    const endBusB = await apiCall('POST', '/api/driver/end-journey-v2', dTokA, {
+      busId: busB.id, tripId: drvB.tripId, deviceId: drvA.deviceId,
     });
-    console.log(`  → HTTP ${endBusB.status} (expected 403/400)`);
-    const endBusBDenied = endBusB.status !== 200;
+    console.log(`  → HTTP ${endBusB.status} (expected 403/409)`);
+    const endBusBDenied = [403, 409].includes(endBusB.status);
     console.log(`  → denied: ${endBusBDenied}`);
 
     // ── 7. Driver-A tries to initiate trip for Bus-B ──────────────────────
     console.log('test: Driver-A trying to start trip for Bus-B...');
     const startBusB = await apiCall('POST', '/api/driver/initiate-trip', dTokA, {
-      busId: busB.id, shift: 'Morning',
+      busId: busB.id, shift: 'Morning', deviceId: drvA.deviceId,
     });
-    console.log(`  → HTTP ${startBusB.status} (expected 403/400/409)`);
-    const startBusBDenied = startBusB.status !== 200;
+    console.log(`  → HTTP ${startBusB.status} (expected 403)`);
+    const startBusBDenied = startBusB.status === 403 && startBusB.json?.errorCode === 'DRIVER_NOT_AUTHORIZED';
     console.log(`  → denied: ${startBusBDenied}`);
 
     // ── 8. Verify DB: Bus-A still has active trip ─────────────────────────

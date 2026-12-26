@@ -102,13 +102,30 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       }
     }
 
+    const routeChanged =
+      Boolean(busData.routeId) &&
+      busData.routeId !== (existingBus as any).routeId &&
+      busData.routeId !== (existingBus as any).route_id;
+
     const ok = await updateBus(id, busData);
     if (!ok) return NextResponse.json({ error: 'Failed to update bus' }, { status: 500 });
+
+    if (routeChanged && busData.routeId) {
+      const { getSupabaseServer } = await import('@/lib/supabase-server');
+      const { getBusIdVariations } = await import('@/lib/utils');
+      const supabase = getSupabaseServer();
+      await supabase
+        .from('student_profiles')
+        .update({ route_id: busData.routeId, updated_at: new Date().toISOString() })
+        .in('bus_id', getBusIdVariations(id));
+      const { invalidateBusTripSnapshot } = await import('@/lib/services/trip-snapshot-cache');
+      invalidateBusTripSnapshot(id);
+    }
 
     const { invalidateBusCache } = await import('@/domains/fleet/services/fleet.service');
     invalidateBusCache(id);
     invalidateBusCache();
-    const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
     const updated = await getBusById(id);
@@ -144,7 +161,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const { invalidateBusCache } = await import('@/domains/fleet/services/fleet.service');
     invalidateBusCache(id);
     invalidateBusCache();
-    const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
     return NextResponse.json({ success: true, message: 'Bus deleted successfully' });

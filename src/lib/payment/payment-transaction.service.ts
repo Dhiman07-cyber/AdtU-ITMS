@@ -1,5 +1,6 @@
 import { createAuditEvent } from '@/domains/audit';
-import { paymentsSupabaseService,type CreatePaymentInput } from '@/lib/services/payments-supabase';
+import { paymentsSupabaseService,type CreatePaymentInput,type PaymentRecord } from '@/lib/services/payments-supabase';
+import { rupeesToPaise } from '@/lib/payment/fee-snapshot';
 
 export interface PaymentTransaction {
   // Core Fields (Required)
@@ -52,6 +53,45 @@ export interface PaymentTransaction {
 
   // Allow additional fields for future extensions
   [key: string]: unknown;
+}
+
+function toPaymentTransaction(payment: PaymentRecord): PaymentTransaction {
+  if (rupeesToPaise(payment.amount) === null) {
+    throw new Error(`Payment ${payment.payment_id} has no valid recorded amount.`);
+  }
+  if (payment.method !== 'Online' && payment.method !== 'Offline') {
+    throw new Error(`Payment ${payment.payment_id} has no valid recorded method.`);
+  }
+  if (payment.currency !== 'INR') {
+    throw new Error(`Payment ${payment.payment_id} has no valid INR currency record.`);
+  }
+  const timestamp = payment.transaction_date || payment.created_at;
+  if (!timestamp || !Number.isFinite(Date.parse(timestamp))) {
+    throw new Error(`Payment ${payment.payment_id} has no valid recorded transaction time.`);
+  }
+  if (payment.status === 'Completed' && (
+    !Number.isInteger(payment.session_start_year) || (payment.session_start_year || 0) < 2000 ||
+    !Number.isInteger(payment.session_end_year) || !Number.isInteger(payment.duration_years) ||
+    (payment.duration_years || 0) < 1 || payment.session_end_year !== payment.session_start_year! + payment.duration_years!
+  )) {
+    throw new Error(`Completed payment ${payment.payment_id} has incomplete session details.`);
+  }
+  return {
+    studentId: payment.student_id || '',
+    studentName: payment.student_name || '',
+    amount: payment.amount!,
+    paymentMethod: payment.method === 'Online' ? 'online' : 'offline',
+    paymentId: payment.payment_id,
+    studentUid: payment.student_uid,
+    timestamp,
+    durationYears: payment.duration_years ?? 0,
+    validUntil: payment.valid_until || '',
+    status: payment.status?.toLowerCase() === 'completed'
+      ? 'completed'
+      : payment.status?.toLowerCase() === 'pending' ? 'pending' : 'failed',
+    sessionStartYear: payment.session_start_year,
+    sessionEndYear: payment.session_end_year,
+  };
 }
 
 export class PaymentTransactionService {
@@ -224,17 +264,7 @@ export class PaymentTransactionService {
     try {
       const payments = await paymentsSupabaseService.getPaymentsByStudentUid(studentId);
 
-      return payments.map(p => ({
-        studentId: p.student_id || '',
-        studentName: p.student_name || '',
-        amount: p.amount || 0,
-        paymentMethod: (p.method?.toLowerCase() === 'online' ? 'online' : 'offline') as 'online' | 'offline' | 'manual',
-        paymentId: p.payment_id,
-        timestamp: p.transaction_date || new Date().toISOString(),
-        durationYears: p.duration_years || 1,
-        validUntil: p.valid_until || '',
-        status: (p.status?.toLowerCase() === 'completed' ? 'completed' : p.status?.toLowerCase() === 'pending' ? 'pending' : 'failed') as 'completed' | 'pending' | 'failed',
-      }));
+      return payments.map(toPaymentTransaction);
     } catch {
       return [];
     }
@@ -267,17 +297,7 @@ export class PaymentTransactionService {
       const result = await paymentsSupabaseService.getPaginatedPayments(filters, 1, 1000);
       const payments = result.payments;
 
-      let transactions = payments.map(p => ({
-        studentId: p.student_id || '',
-        studentName: p.student_name || '',
-        amount: p.amount || 0,
-        paymentMethod: (p.method?.toLowerCase() === 'online' ? 'online' : 'offline') as 'online' | 'offline' | 'manual',
-        paymentId: p.payment_id,
-        timestamp: p.transaction_date || new Date().toISOString(),
-        durationYears: p.duration_years || 1,
-        validUntil: p.valid_until || '',
-        status: (p.status?.toLowerCase() === 'completed' ? 'completed' : p.status?.toLowerCase() === 'pending' ? 'pending' : 'failed') as 'completed' | 'pending' | 'failed',
-      }));
+      let transactions = payments.map(toPaymentTransaction);
 
       // In-memory filtering for month if provided
       if (month) {
@@ -328,17 +348,7 @@ export class PaymentTransactionService {
         }
       } else {
         const fetchAll = await paymentsSupabaseService.getPaginatedPayments(dbFilters, 1, 1000);
-        candidateTransactions = fetchAll.payments.map(p => ({
-          studentId: p.student_id || '',
-          studentName: p.student_name || '',
-          amount: p.amount || 0,
-          paymentMethod: (p.method?.toLowerCase() === 'online' ? 'online' : 'offline') as 'online' | 'offline' | 'manual',
-          paymentId: p.payment_id,
-          timestamp: p.transaction_date || new Date().toISOString(),
-          durationYears: p.duration_years || 1,
-          validUntil: p.valid_until || '',
-          status: (p.status?.toLowerCase() === 'completed' ? 'completed' : p.status?.toLowerCase() === 'pending' ? 'pending' : 'failed') as 'completed' | 'pending' | 'failed',
-        }));
+        candidateTransactions = fetchAll.payments.map(toPaymentTransaction);
       }
 
       if (filters?.month) {
@@ -363,17 +373,7 @@ export class PaymentTransactionService {
     const payments = result.payments;
     const total = result.total;
 
-    const transactions = payments.map(p => ({
-      studentId: p.student_id || '',
-      studentName: p.student_name || '',
-      amount: p.amount || 0,
-      paymentMethod: (p.method?.toLowerCase() === 'online' ? 'online' : 'offline') as 'online' | 'offline' | 'manual',
-      paymentId: p.payment_id,
-      timestamp: p.transaction_date || new Date().toISOString(),
-      durationYears: p.duration_years || 1,
-      validUntil: p.valid_until || '',
-      status: (p.status?.toLowerCase() === 'completed' ? 'completed' : p.status?.toLowerCase() === 'pending' ? 'pending' : 'failed') as 'completed' | 'pending' | 'failed',
-    }));
+    const transactions = payments.map(toPaymentTransaction);
 
     const totalPages = Math.ceil(total / limit) || 1;
 

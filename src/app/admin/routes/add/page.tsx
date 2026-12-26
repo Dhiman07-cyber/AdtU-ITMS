@@ -45,33 +45,40 @@ export default function AddRoutePage() {
   const [dataLoading, setDataLoading] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const suggestionRef = useRef<HTMLDivElement>(null);
+  const editedRouteIdentity = useRef(false);
   const [defaultRouteId, setDefaultRouteId] = useState("");
 
   // Drag State
   const [draggedStopIndex, setDraggedStopIndex] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!authLoading && (!currentUser || !userData || !['admin', 'moderator'].includes(userData.role))) {
+    if (authLoading) return;
+    if (!currentUser || !userData || !['admin', 'moderator'].includes(userData.role)) {
       router.push('/login');
       return;
     }
 
+    let disposed = false;
     const fetchData = async () => {
       try {
         const routes = await getAllRoutes();
+        if (disposed) return;
         const nextNum = routes.length + 1;
         const displayId = nextNum.toString();
         startTransition(() => {
-          setRouteData(prev => ({ ...prev, routeId: displayId, routeName: `Route-${displayId}` }));
+          setRouteData(prev => editedRouteIdentity.current
+            ? prev
+            : { ...prev, routeId: displayId, routeName: `Route-${displayId}` });
           setDefaultRouteId(displayId);
         });
       } catch (e) {
         console.error(e);
       } finally {
-        setDataLoading(false);
+        if (!disposed) setDataLoading(false);
       }
     };
     fetchData();
+    return () => { disposed = true; };
   }, [authLoading, currentUser, userData, router]);
 
   useEffect(() => {
@@ -152,6 +159,7 @@ export default function AddRoutePage() {
 
 
   const handleInputChange = (field: keyof RouteFormData, value: string) => {
+    if (field === 'routeId' || field === 'routeName') editedRouteIdentity.current = true;
     setRouteData(prev => {
       const newData = { ...prev, [field]: value };
 
@@ -355,8 +363,8 @@ export default function AddRoutePage() {
                       </div>
                     )}
                   </div>
-                  <Button type="button" onClick={() => addStop(currentStopInput)} className="bg-blue-600 hover:bg-blue-700 text-white py-6">
-                    <Plus className="h-4 w-4 mr-2" />
+                  <Button type="button" aria-label="Add stop" onClick={() => addStop(currentStopInput)} className="bg-blue-600 hover:bg-blue-700 text-white h-12 w-12 p-0 flex items-center justify-center shrink-0">
+                    <Plus className="h-4 w-4" />
                   </Button>
                 </div>
                 {errors.stops && <p className="text-red-400 text-sm mt-1">{errors.stops}</p>}

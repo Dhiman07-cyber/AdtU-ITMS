@@ -17,10 +17,10 @@ import { Bus } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 
-// Premium luxury cinematic expansion curve
+// Snappy, responsive card entrance (previously 1.2s + 0.22s delay felt sluggish on mobile)
 const EXPAND_EASE = [0.22, 1, 0.36, 1] as const;
-const EXPAND_DURATION = 1.2;
-const EXPAND_DELAY = 0.22;
+const EXPAND_DURATION = 0.28;
+const EXPAND_DELAY = 0;
 
 function LoginContent() {
   const [error, setError] = useState("");
@@ -28,7 +28,7 @@ function LoginContent() {
   const [showApplyModal, setShowApplyModal] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
-  const { signInWithGoogle, currentUser, userData, needsApplication } = useAuth();
+  const { signInWithGoogle, currentUser, userData, needsApplication, hasPendingApp } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const isRedirectingRef = useRef(false);
@@ -69,26 +69,26 @@ function LoginContent() {
         switch (userData.role) {
           case "admin":
             trackEvent('admin_login');
-            router.push("/admin");
+            router.replace("/admin");
             break;
           case "moderator":
-            router.push("/moderator");
+            router.replace("/moderator");
             break;
           case "driver":
-            router.push("/driver");
+            router.replace("/driver");
             break;
           case "student":
-            router.push("/student");
+            router.replace("/student");
             break;
           default:
-            router.push("/");
+            router.replace("/");
         }
       }
-    } else if (currentUser && needsApplication) {
+    } else if (currentUser && (needsApplication || hasPendingApp)) {
       isRedirectingRef.current = true;
-      router.push("/apply");
+      router.replace("/apply/form");
     }
-  }, [currentUser, userData, router, needsApplication, searchParams]);
+  }, [currentUser, userData, router, needsApplication, hasPendingApp, searchParams]);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
@@ -99,7 +99,7 @@ function LoginContent() {
 
       if (result.needsApplication) {
         isRedirectingRef.current = true;
-        router.push("/apply");
+        router.replace("/apply/form");
         return;
       } else if (!result.success) {
         if (!isRedirectingRef.current) {
@@ -132,6 +132,20 @@ function LoginContent() {
     setShowApplyModal(false);
     router.push("/apply");
   };
+
+  if (currentUser && (userData || needsApplication || hasPendingApp)) {
+    return (
+      <div className="flex-1 min-h-[100dvh] flex items-center justify-center bg-[#05060e]">
+        <img
+          src="/adtu-new-logo.svg"
+          alt="Redirecting"
+          width={64}
+          height={64}
+          className="w-16 h-16 object-contain animate-pulse"
+        />
+      </div>
+    );
+  }
 
   return (
     <div

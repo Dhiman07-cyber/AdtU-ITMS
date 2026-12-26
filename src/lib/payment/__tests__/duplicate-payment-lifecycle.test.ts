@@ -18,6 +18,20 @@ vi.mock('@/lib/services/payments-supabase', () => ({
   paymentsSupabaseService: {
     getPaymentById: vi.fn(),
     getPaymentByRazorpayId: vi.fn(),
+    getPaymentByRazorpayOrderId: vi.fn().mockResolvedValue({
+      status: 'Pending',
+      metadata: {
+        academic_policy_revision_id: 'policy-2026',
+        academic_policy_snapshot: {
+          academicSessionStart: { month: 6, day: 1 },
+          academicYear: { anchorMonth: 5, anchorDay: 30 },
+          renewalDeadline: { month: 5, day: 15 },
+          softBlock: { month: 6, day: 15 },
+          hardDelete: { month: 7, day: 1 },
+          urgentWarningThreshold: { days: 14 },
+        },
+      },
+    }),
     createPayment: vi.fn(),
     createDuplicatePaymentRecord: vi.fn(),
     updatePaymentStatus: vi.fn(),
@@ -86,6 +100,8 @@ describe('Duplicate Payment Lifecycle & Financial Ledger Integrity', () => {
         studentName: 'Test Student',
         type: 'renewal',
         durationYears: '1',
+        sessionStartYear: '2026',
+        sessionEndYear: '2027',
       },
       source: 'webhook',
     });
@@ -138,6 +154,7 @@ describe('Duplicate Payment Lifecycle & Financial Ledger Integrity', () => {
         userId: 'stud_123',
         studentName: 'Test Student',
         type: 'renewal',
+        durationYears: '1',
         sessionStartYear: '2026',
         sessionEndYear: '2027',
       },
@@ -169,6 +186,9 @@ describe('Duplicate Payment Lifecycle & Financial Ledger Integrity', () => {
       notes: {
         userId: 'stud_123',
         type: 'renewal',
+        durationYears: '1',
+        sessionStartYear: '2026',
+        sessionEndYear: '2027',
       },
       source: 'webhook',
     });
@@ -188,7 +208,7 @@ describe('Duplicate Payment Lifecycle & Financial Ledger Integrity', () => {
       paymentId: 'pay_DDD',
       orderId: 'order_DDD',
       amount: 15000,
-      notes: { userId: 'stud_123' },
+      notes: { userId: 'stud_123', type: 'renewal', durationYears: '1', sessionStartYear: '2026', sessionEndYear: '2027' },
     });
 
     expect(result.status).toBe('error');
@@ -216,7 +236,7 @@ describe('Duplicate Payment Lifecycle & Financial Ledger Integrity', () => {
       paymentId: 'pay_BBB',
       orderId: 'order_BBB',
       amount: 15000,
-      notes: { type: 'renewal', userId: 'stud_123' },
+      notes: { type: 'renewal', userId: 'stud_123', durationYears: '1', sessionStartYear: '2026', sessionEndYear: '2027' },
     });
 
     expect(result.status).toBe('already_paid_for_session');
@@ -318,7 +338,7 @@ describe('Duplicate Payment Lifecycle & Financial Ledger Integrity', () => {
         metadata: expect.objectContaining({
           requires_manual_review: true,
           unresolved_academic_session: true,
-          duplicate_session_capture: false,
+          invalid_capture_session: expect.any(Object),
         }),
       })
     );

@@ -9,27 +9,34 @@ export const POST = withSecurity(
     async (request, { auth, body }) => {
         const { studentId, response, busId } = body as any;
 
-        // Verify the driver holds an active trip on THIS bus before letting
-        // them send a wait response to the student.
         const supabase = getSupabaseServer();
-        const { data: activeTrip } = await supabase
-            .from('active_trips')
-            .select('trip_id')
-            .eq('driver_id', auth.uid)
-            .eq('bus_id', busId)
-            .eq('status', 'active')
-            .maybeSingle();
+        const [activeTrip, recipient] = await Promise.all([
+            supabase.from('active_trips')
+                .select('trip_id')
+                .eq('driver_id', auth.uid)
+                .eq('bus_id', busId)
+                .eq('status', 'active')
+                .gt('expires_at', new Date().toISOString())
+                .maybeSingle(),
+            supabase.from('student_profiles')
+                .select('bus_id')
+                .eq('uid', studentId)
+                .maybeSingle(),
+        ]);
 
-        if (!activeTrip) {
+        if (activeTrip.error || recipient.error) {
+            return NextResponse.json({ error: 'Wait response is temporarily unavailable' }, { status: 503 });
+        }
+        if (!activeTrip.data || recipient.data?.bus_id !== busId) {
             return NextResponse.json(
-                { error: 'Driver is not assigned to this bus' },
+                { error: 'The driver and student must belong to the same active bus trip' },
                 { status: 403 }
             );
         }
 
-        // Deliver driver's response through student_{uid} channel (student subscribes to this)
         await emitEvent(`student_${studentId}`, 'wait_response', {
             busId,
+            tripId: activeTrip.data.trip_id,
             response,
             timestamp: Date.now()
         });

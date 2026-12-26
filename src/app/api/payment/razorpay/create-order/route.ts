@@ -1,7 +1,8 @@
-import { getSystemConfig, invalidateConfigCache } from '@/domains/admin';
+import { getAcademicPolicyRevisionById, resolveAcademicPolicyRevision } from '@/domains/calendar/services/academic-policy.service';
+import { getByApplicantUid } from '@/domains/application';
 import { getByUid as getStudentByUid } from '@/domains/student';
 import { getCurrentBusFee } from '@/lib/bus-fee-service';
-import { calculateAcademicSessionStartYear } from '@/lib/utils/application-eligibility';
+import { createAuthoritativeFeeSnapshot, rupeesToPaise } from '@/lib/payment/fee-snapshot';
 import { createRazorpayOrder, generateReceiptId } from '@/lib/payment/razorpay.service';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { isOriginAllowed, withSecurity } from '@/lib/security/api-security';
@@ -13,58 +14,28 @@ import { z } from 'zod';
 type CreateOrderBody = z.infer<typeof CreateOrderSchema>;
 
 function amountsMatch(clientAmount: number, expectedAmount: number): boolean {
-    return Math.round(clientAmount * 100) === Math.round(expectedAmount * 100);
+    const clientPaise = rupeesToPaise(clientAmount);
+    const expectedPaise = rupeesToPaise(expectedAmount);
+    return clientPaise !== null && expectedPaise !== null && clientPaise === expectedPaise;
 }
 
 export const POST = withSecurity<CreateOrderBody>(
     async (_request, { auth, body }) => {
         const { amount, notes, userName, enrollmentId, durationYears } = body;
         const trustedUserId = auth.uid;
-        const trustedDurationYears = durationYears || Number(notes?.duration || 1);
+        const trustedDurationYears = durationYears;
         if (!Number.isInteger(trustedDurationYears) || trustedDurationYears < 1 || trustedDurationYears > 5) {
             return NextResponse.json({ success: false, error: 'Duration must be between 1 and 5 years.' }, { status: 400 });
         }
-        const [busFeeResult, systemConfigResult, student] = await Promise.all([
-            getCurrentBusFee().catch((err) => {
-                console.error('[create-order] getCurrentBusFee failed:', err);
-                return null;
-            }),
-            getSystemConfig(),
-            getStudentByUid(trustedUserId),
-        ]);
-
-        let busFeeAmount = Number(busFeeResult?.amount ?? systemConfigResult.data.busFee?.amount ?? 0);
-        let expectedAmount = busFeeAmount * trustedDurationYears;
-
-        if (!busFeeAmount || busFeeAmount <= 0 || !amountsMatch(amount, expectedAmount)) {
-            // Zero-Redis-Load Multi-Node Cache Self-Healing:
-            // If an Admin updated the bus fee on Instance A while Instance B's 5-minute configMemoryCache
-            // is still warm, invalidate local L1 cache and re-read fresh from PostgreSQL before rejecting.
-            invalidateConfigCache('config');
-            const [freshBusFeeResult, freshSystemConfigResult] = await Promise.all([
-                getCurrentBusFee().catch(() => null),
-                getSystemConfig().catch(() => null),
-            ]);
-
-            const freshBusFeeAmount = Number(freshBusFeeResult?.amount ?? freshSystemConfigResult?.data?.busFee?.amount ?? 0);
-            const freshExpectedAmount = freshBusFeeAmount * trustedDurationYears;
-
-            if (!freshBusFeeAmount || freshBusFeeAmount <= 0 || !amountsMatch(amount, freshExpectedAmount)) {
-                return NextResponse.json(
-                    {
-                        success: false,
-                        error: 'Payment amount does not match the official bus fee',
-                        currentFee: freshExpectedAmount,
-                    },
-                    { status: 400 }
-                );
-            }
-
-            busFeeAmount = freshBusFeeAmount;
-            expectedAmount = freshExpectedAmount;
-        }
+        const student = await getStudentByUid(trustedUserId);
 
         const studentData = student as any;
+        if (studentData?.status && !['active', 'soft_blocked'].includes(studentData.status)) {
+            return NextResponse.json(
+                { success: false, error: 'Your transport account is not eligible for payment or renewal.' },
+                { status: 403 }
+            );
+        }
         const trustedEnrollmentId = studentData?.enrollmentId || enrollmentId || notes?.enrollmentId || '';
         const trustedStudentName = studentData?.fullName || studentData?.name || userName || auth.name || 'Unknown';
 
@@ -83,25 +54,102 @@ export const POST = withSecurity<CreateOrderBody>(
 
         if (isRenewal) {
             const currentSessionEnd = Number(studentData?.sessionEndYear || 0);
-            const currentYear = new Date().getUTCFullYear();
-            const existingValidUntil = studentData?.validUntil;
-            let baseYear = currentYear;
-            if (existingValidUntil && new Date(existingValidUntil) > new Date() && currentSessionEnd > 0) {
-                baseYear = currentSessionEnd;
-            } else if (currentSessionEnd > 0) {
-                baseYear = currentSessionEnd;
+            if (!Number.isInteger(currentSessionEnd) || currentSessionEnd < 2000 || currentSessionEnd > 2200) {
+                return NextResponse.json(
+                    { success: false, error: 'The current academic session is missing or invalid. No renewal order was created.' },
+                    { status: 409 }
+                );
             }
-            trustedSessionStartYear = baseYear;
-            trustedSessionEndYear = baseYear + trustedDurationYears;
+            trustedSessionStartYear = currentSessionEnd;
+            trustedSessionEndYear = currentSessionEnd + trustedDurationYears;
         } else {
-            // New registration: derive from system academic year or calculated session start year
-            const configAny = systemConfigResult.data as any;
-            const systemStartYear = Number(configAny?.academicYear?.startYear || configAny?.busFee?.sessionStartYear || 0);
-            const baseYear = systemStartYear > 2000
-                ? systemStartYear
-                : calculateAcademicSessionStartYear(new Date(), configAny);
-            trustedSessionStartYear = baseYear;
-            trustedSessionEndYear = baseYear + trustedDurationYears;
+            const requestedCycle = Number(notes?.sessionStartYear);
+            if (!Number.isInteger(requestedCycle) || requestedCycle < 2000 || requestedCycle > 2200) {
+                return NextResponse.json(
+                    { success: false, error: 'Select an academic cycle with a published policy before creating a payment order.' },
+                    { status: 400 }
+                );
+            }
+            trustedSessionStartYear = requestedCycle;
+            trustedSessionEndYear = trustedSessionStartYear + trustedDurationYears;
+        }
+
+        let academicPolicy = await resolveAcademicPolicyRevision(trustedSessionStartYear).catch((error) => {
+            console.error('[create-order] Academic policy lookup failed:', error);
+            return null;
+        });
+        if (!isRenewal) {
+            const application = await getByApplicantUid(trustedUserId).catch(() => null);
+            if (application && ['draft', 'awaiting_verification', 'verified', 'submitted'].includes(application.state)) {
+                if (Number(application.sessionStartYear) !== trustedSessionStartYear || !application.academicPolicyRevisionId) {
+                    return NextResponse.json(
+                        { success: false, error: 'The in-progress application has a different or missing academic policy binding. Resolve the application before creating a payment order.' },
+                        { status: 409 }
+                    );
+                }
+                academicPolicy = await getAcademicPolicyRevisionById(application.academicPolicyRevisionId, trustedSessionStartYear).catch(() => null);
+            }
+        }
+        if (!academicPolicy) {
+            return NextResponse.json(
+                { success: false, error: `No applicable academic policy exists for cycle ${trustedSessionStartYear}. No payment order was created.` },
+                { status: 409 }
+            );
+        }
+
+        const feePurpose = orderType as 'renewal' | 'new_registration';
+        let busFeeResult = await getCurrentBusFee(trustedSessionStartYear, feePurpose).catch((error) => {
+            console.error('[create-order] Fee revision lookup failed:', error);
+            return null;
+        });
+        if (!busFeeResult) {
+            return NextResponse.json(
+                { success: false, error: `No valid fee revision exists for academic cycle ${trustedSessionStartYear}. No payment order was created.` },
+                { status: 503 }
+            );
+        }
+        let feeSnapshot = createAuthoritativeFeeSnapshot({
+            amountPerYearRupees: busFeeResult.amount,
+            academicCycleStartYear: trustedSessionStartYear,
+            purpose: feePurpose,
+            feeRevisionId: busFeeResult.id,
+            durationYears: trustedDurationYears,
+            feeVersion: busFeeResult.version,
+            feeUpdatedAt: busFeeResult.updatedAt,
+        });
+        if (!feeSnapshot) {
+            return NextResponse.json(
+                { success: false, error: 'The official fee revision is invalid. No payment order was created.' },
+                { status: 503 }
+            );
+        }
+        let expectedAmount = feeSnapshot.totalAmountPaise / 100;
+        if (!amountsMatch(amount, expectedAmount)) {
+            // Re-read once in case a stale read or just-published fee revision
+            // raced checkout creation. The second read remains cycle/purpose scoped.
+            busFeeResult = await getCurrentBusFee(trustedSessionStartYear, feePurpose).catch(() => null);
+            feeSnapshot = busFeeResult ? createAuthoritativeFeeSnapshot({
+                amountPerYearRupees: busFeeResult.amount,
+                academicCycleStartYear: trustedSessionStartYear,
+                purpose: feePurpose,
+                feeRevisionId: busFeeResult.id,
+                durationYears: trustedDurationYears,
+                feeVersion: busFeeResult.version,
+                feeUpdatedAt: busFeeResult.updatedAt,
+            }) : null;
+            if (!feeSnapshot) {
+                return NextResponse.json(
+                    { success: false, error: 'The latest cycle fee revision is invalid or unavailable.' },
+                    { status: 503 }
+                );
+            }
+            expectedAmount = feeSnapshot.totalAmountPaise / 100;
+        }
+        if (!amountsMatch(amount, feeSnapshot.totalAmountPaise / 100)) {
+            return NextResponse.json(
+                { success: false, error: 'Payment amount does not match the official bus fee', currentFee: feeSnapshot.totalAmountPaise / 100 },
+                { status: 400 }
+            );
         }
 
         // If client provided conflicting session years in notes, log warning and overwrite
@@ -115,24 +163,16 @@ export const POST = withSecurity<CreateOrderBody>(
         // Generate unique receipt ID
         const receipt = generateReceiptId('ADTU_BUS');
 
-        // Create order notes - IMPORTANT: These are used by webhook/verification
-        // SECURITY: Use trustedUserId (from auth) instead of client-supplied userId.
-        // `purpose` is set to the server-derived orderType: the client `purpose`
-        // field is free-text and must never decide renewal vs registration
-        // routing downstream (validity math differs per funnel).
-        // `sessionStartYear` and `sessionEndYear` are explicitly server-derived.
+        // Minimal canonical order notes (no duplicate camelCase keys, no plaintext PII spread).
+        // Authoritative snapshots live in the durable public.payments row persisted below.
         const orderNotes = {
-            ...notes,
-            userId: trustedUserId || 'unknown',
-            enrollmentId: trustedEnrollmentId,
-            studentId: trustedEnrollmentId || trustedUserId || '',
-            studentName: trustedStudentName,
-            userName: trustedStudentName,
-            durationYears: trustedDurationYears.toString(),
-            sessionStartYear: String(trustedSessionStartYear),
-            sessionEndYear: String(trustedSessionEndYear),
-            purpose: orderType,
-            type: orderType,
+            user_id: trustedUserId || 'unknown',
+            order_type: orderType,
+            duration_years: String(trustedDurationYears),
+            session_start_year: String(trustedSessionStartYear),
+            session_end_year: String(trustedSessionEndYear),
+            fee_revision_id: feeSnapshot.feeRevisionId,
+            academic_policy_revision_id: academicPolicy.id,
             timestamp: new Date().toISOString(),
         };
 
@@ -176,9 +216,14 @@ export const POST = withSecurity<CreateOrderBody>(
                 sessionEndYear: trustedSessionEndYear,
                 durationYears: trustedDurationYears,
                 razorpayOrderId: order.id,
-                purpose: `Order created for ${orderType}. Awaiting checkout capture.`,
+                purpose: orderType,
+                notes: `Order created for ${orderType}. Awaiting checkout capture.`,
                 metadata: {
                     order_type: orderType,
+                    fee_snapshot: feeSnapshot,
+                    academic_policy_revision_id: academicPolicy.id,
+                    academic_policy_revision: academicPolicy.revision,
+                    academic_policy_snapshot: academicPolicy.policy,
                     receipt_id: receipt,
                     checkout_initiated_at: new Date().toISOString(),
                     entitlement_status: 'pending_checkout',

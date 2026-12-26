@@ -1,100 +1,141 @@
-import { getSystemConfig,updateSystemConfig } from '@/domains/admin';
-import { notifyBusFeeChange } from '@/lib/bus-fee-service';
+import {
+  cancelPendingBusFeeRevision,
+  getBusFeeHistory,
+  getBusFeeState,
+  updateBusFee,
+} from '@/lib/bus-fee-service';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
-import { BusFeeUpdateSchema } from '@/lib/security/validation-schemas';
-import { NextRequest,NextResponse } from 'next/server';
+import { BusFeeUpdateSchema, CancelBusFeeSchema } from '@/lib/security/validation-schemas';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 
-// GET: Retrieve bus fees from system config (Firestore settings/config)
-export async function GET(req: NextRequest) {
+const querySchema = z.object({
+  cycleStartYear: z.coerce.number().int().min(2000).max(2200).optional(),
+  purpose: z.enum(['all', 'new_registration', 'renewal']).default('all'),
+  history: z.coerce.boolean().default(false),
+});
+
+export async function GET(request: NextRequest) {
+  const parsed = querySchema.safeParse({
+    cycleStartYear: request.nextUrl.searchParams.get('cycleStartYear') || undefined,
+    purpose: request.nextUrl.searchParams.get('purpose') || 'all',
+    history: request.nextUrl.searchParams.get('history') === 'true',
+  });
+  if (!parsed.success) {
+    return NextResponse.json({ message: 'The academic cycle or fee purpose is invalid.' }, { status: 400 });
+  }
+
   try {
-    const systemConfigResult = await getSystemConfig();
-    const busFeeAmount = systemConfigResult.data?.busFee?.amount;
-    if (typeof busFeeAmount !== 'number') {
-      return NextResponse.json(
-        { message: 'Bus fee configuration is missing in system settings. Please try again later.' },
-        { status: 503 }
-      );
+    let { cycleStartYear, purpose, history } = parsed.data;
+    if (cycleStartYear === undefined) {
+      const { resolveCurrentAcademicPolicyRevision } = await import('@/domains/calendar/services/academic-policy.service');
+      const currentPolicy = await resolveCurrentAcademicPolicyRevision().catch(() => null);
+      if (!currentPolicy) {
+        return NextResponse.json({ message: 'No unambiguous published academic policy exists for the current cycle.' }, { status: 409 });
+      }
+      cycleStartYear = currentPolicy.academic_cycle_start_year;
     }
 
+    const state = await getBusFeeState(cycleStartYear, purpose);
     return NextResponse.json({
       success: true,
-      amount: busFeeAmount,
-      fees: busFeeAmount,
-      data: {
-        amount: busFeeAmount
-      }
+      cycleStartYear,
+      purpose,
+      amount: state.active?.amount ?? null,
+      fees: state.active?.amount ?? null,
+      activeRevision: state.active?.version ?? null,
+      activeRevisionId: state.active?.id ?? null,
+      activeEffectiveFrom: state.active?.updatedAt ?? null,
+      currentRevision: state.currentRevision,
+      pendingRevision: state.pending,
+      backups: state.backups,
+      minLeadTimeMinutes: state.minLeadTimeMinutes,
+      revisions: history ? await getBusFeeHistory(cycleStartYear, purpose) : undefined,
     });
-  } catch (error: any) {
-    console.error('Error fetching bus fees:', error);
-    return NextResponse.json(
-      { message: error?.message || 'Unstable network detected, please try again later' },
-      { status: 503 }
-    );
+  } catch (error) {
+    console.error('[bus-fees] Failed to read fee revisions:', error);
+    return NextResponse.json({ message: 'Cycle-scoped bus fee revisions are temporarily unavailable.' }, { status: 503 });
   }
 }
 
-// POST: Update bus fees (Admin only)
 export const POST = withSecurity(
-  async (request, { auth, body }) => {
-    try {
-      const uid = auth.uid;
-      const { amount } = body as { amount: number };
-
-      if (!amount || amount <= 0) {
-        return NextResponse.json({ message: 'Invalid amount' }, { status: 400 });
-      }
-
-      // Get current config
-      const systemConfigResult = await getSystemConfig();
-      const oldAmount = systemConfigResult.data?.busFee?.amount || 0;
-
-    // Prepare updated bus fee data
-    // Note: The service will handle truncation of history
-    const existingHistory = systemConfigResult.data?.busFee?.history || [];
-    const newHistoryEntry = {
-      amount: oldAmount,
-      updatedAt: systemConfigResult.data?.busFee?.updatedAt || new Date().toISOString(),
-    };
-    const combinedHistory = [...existingHistory, newHistoryEntry].slice(-3);
-
-    // Construct new config object
-    // We clone the existing config to preserve other fields
-    const updatedConfig = {
-      ...systemConfigResult.data,
-      busFee: {
-        amount: amount,
-        updatedAt: new Date().toISOString(),
-        version: (systemConfigResult.data?.busFee?.version || 0) + 1,
-        history: combinedHistory
-      }
-    };
-
-    // Save via service (which handles cleaning/truncation)
-    await updateSystemConfig(updatedConfig, uid);
-
-    console.log(`✅ Bus fee updated by admin ${uid}: ${oldAmount} -> ${amount}`);
-
-    // Notify all users about bus fee change via shared service
-    const notificationSent = await notifyBusFeeChange(uid, oldAmount, amount);
-
-    return NextResponse.json({
-      message: 'Bus fee updated successfully',
-      fees: amount,
-      notificationSent
-    });
-
-  } catch (error) {
-    console.error('Error updating bus fees:', error);
-    return NextResponse.json(
-      { message: 'Failed to update bus fees' },
-      { status: 500 }
+  async (_request, { auth, body }) => {
+    const update = body as z.infer<typeof BusFeeUpdateSchema>;
+    const result = await updateBusFee(
+      auth.uid,
+      update.amount,
+      update.cycleStartYear,
+      update.expectedVersion,
+      update.effectiveFrom,
+      update.purpose,
     );
-  }
-},
-{
-  requiredRoles: ['admin'],
-  schema: BusFeeUpdateSchema,
-  rateLimit: RateLimits.UPDATE,
-});
+    if (!result.success) {
+      const conflictCodes = new Set([
+        'STALE_FEE_REVISION',
+        'AMBIGUOUS_FEE_EFFECTIVE_DATE',
+        'PENDING_FEE_REVISION_EXISTS',
+      ]);
+      const status = conflictCodes.has(result.code || '') ? 409 : 400;
+      return NextResponse.json(
+        {
+          message: result.error,
+          code: result.code,
+          pendingRevision: result.pendingRevision,
+          minEffectiveFrom: result.minEffectiveFrom,
+        },
+        { status },
+      );
+    }
 
+    // Notifications are intentionally NOT sent on schedule — they fire only
+    // once effective_from arrives via claim_due_bus_fee_notifications().
+    const state = await getBusFeeState(update.cycleStartYear, update.purpose).catch(() => null);
+    return NextResponse.json({
+      success: true,
+      message: 'Bus fee update scheduled. Notifications will be sent automatically once it takes effect.',
+      cycleStartYear: update.cycleStartYear,
+      purpose: update.purpose,
+      revision: result.revision,
+      effectiveFrom: update.effectiveFrom,
+      notificationScheduled: true,
+      pendingRevision: state?.pending ?? null,
+      backups: state?.backups ?? [],
+    });
+  },
+  {
+    requiredRoles: ['admin'],
+    schema: BusFeeUpdateSchema,
+    rateLimit: RateLimits.UPDATE,
+  },
+);
+
+export const DELETE = withSecurity(
+  async (_request, { auth, body }) => {
+    const payload = body as z.infer<typeof CancelBusFeeSchema>;
+    const result = await cancelPendingBusFeeRevision(
+      auth.uid,
+      payload.revisionId,
+      payload.cycleStartYear,
+      payload.purpose,
+    );
+    if (!result.success) {
+      const status = result.code === 'FEE_REVISION_ALREADY_ACTIVE' ? 409 : 400;
+      return NextResponse.json({ message: result.error, code: result.code }, { status });
+    }
+    const state = await getBusFeeState(payload.cycleStartYear, payload.purpose).catch(() => null);
+    return NextResponse.json({
+      success: true,
+      message: 'Scheduled fee update cancelled. Previous active fee and backups remain unchanged.',
+      cancelledAmount: result.cancelledAmount,
+      currentRevision: state?.currentRevision ?? null,
+      pendingRevision: state?.pending ?? null,
+      backups: state?.backups ?? [],
+    });
+  },
+  {
+    requiredRoles: ['admin'],
+    schema: CancelBusFeeSchema,
+    rateLimit: RateLimits.UPDATE,
+  },
+);

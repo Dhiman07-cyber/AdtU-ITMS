@@ -44,12 +44,6 @@ const { authenticateSocket } = vi.hoisted(() => ({
 
 vi.mock('./authenticator', () => ({ authenticateSocket }));
 
-const mockPublish = vi.hoisted(() => vi.fn());
-vi.mock('./redis-broadcast', () => ({
-  publishToRedis: mockPublish,
-  MY_NODE_ID: 'test-node',
-  initRedisBroadcastRelay: vi.fn(async () => {}),
-}));
 
 // Mock the Supabase server client used by the presence handler.
 // The presence handler calls getSupabaseServer().from(...).select(...).eq(...).maybeSingle().
@@ -79,7 +73,7 @@ const mockSupabaseFrom = vi.fn((table: string) => {
 
       if (table === 'student_profiles' && uid === 'student-1') {
         const assignedBus = busAuthMap['student-1'] ?? null;
-        const shift = studentShiftMap['student-1'] ?? undefined;
+        const shift = studentShiftMap['student-1'] === undefined ? 'Morning' : studentShiftMap['student-1'];
         return { data: assignedBus ? { bus_id: assignedBus, status: 'active', shift } : null, error: null };
       }
       if (table === 'active_trips') {
@@ -114,9 +108,9 @@ interface Conn {
   next(): Promise<any>;
 }
 
-function connect(query: string, headers: Record<string, string> = {}): Promise<Conn> {
+function connect(query: string, headers: Record<string, string> = {}, localAddress?: string): Promise<Conn> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${query}`, { headers });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${query}`, { headers, localAddress });
     const messages: any[] = [];
     const waiters: ((msg: any) => void)[] = [];
     ws.on('message', (data) => {
@@ -275,7 +269,6 @@ describe('WS server — session restore', () => {
 
 describe('WS server — location pipeline', () => {
   it('drops legacy driver location_update messages and does not broadcast them', async () => {
-    mockPublish.mockClear();
     busAuthMap['driver-1'] = 'b2';
     busAuthMap['student-1'] = 'b2';
 
@@ -303,8 +296,7 @@ describe('WS server — location pipeline', () => {
     // Wait a moment to ensure no message is received
     await new Promise((r) => setTimeout(r, 50));
 
-    // Cross-node relay should NOT be called
-    expect(mockPublish).not.toHaveBeenCalled();
+    expect(student.messages.some(message => message.event === 'bus_location_update')).toBe(false);
     // Metric is incremented for dropped legacy frames
     expect(metricsService.get('gpsLegacyDropped')).toBe(before + 1);
 
@@ -337,8 +329,8 @@ describe('WS server — location pipeline', () => {
       server.ws.send(JSON.stringify({
         type: 'broadcast',
         channel: 'bus_location_b3',
-        event: 'bus_location_update',
-        payload: { busId: 'b3', driverUid: 'driver-1', lat: 11.1, lng: 22.2, timestamp: new Date().toISOString() },
+        event: 'fixture_broadcast',
+        payload: { busId: 'b3', index: i },
       }));
     }
 
@@ -434,13 +426,13 @@ describe('WS server — location pipeline', () => {
 
     it('enforces PER_USER limit (200) across multiple sockets for the same user', async () => {
       // Connect 4 sockets for the same user (uid: 'student-1') with distinct IPs to isolate PER_USER from PER_IP (100)
-      const s1 = await connect('?token=tok-student', { 'x-forwarded-for': '192.168.1.1' });
+      const s1 = await connect('?token=tok-student', {}, '127.0.0.2');
       await s1.next(); // auth_ok
-      const s2 = await connect('?token=tok-student', { 'x-forwarded-for': '192.168.1.2' });
+      const s2 = await connect('?token=tok-student', {}, '127.0.0.3');
       await s2.next(); // auth_ok
-      const s3 = await connect('?token=tok-student', { 'x-forwarded-for': '192.168.1.3' });
+      const s3 = await connect('?token=tok-student', {}, '127.0.0.4');
       await s3.next(); // auth_ok
-      const s4 = await connect('?token=tok-student', { 'x-forwarded-for': '192.168.1.4' });
+      const s4 = await connect('?token=tok-student', {}, '127.0.0.5');
       await s4.next(); // auth_ok
 
       const sockets = [s1, s2, s3, s4];
@@ -576,6 +568,60 @@ describe('WS server — location pipeline', () => {
       const closeEvent = await closePromise;
       expect(closeEvent.code).toBe(4403);
       expect(closeEvent.reason).toBe('SHIFT_MISMATCH');
+    });
+
+    it('never delivers Morning trip_started to an Evening student subscribed before trip start', async () => {
+      clearStudentPresenceCache('student-1');
+      busAuthMap['student-1'] = 'b_pre_sub';
+      studentShiftMap['student-1'] = 'Evening';
+      delete activeTripShiftMap['b_pre_sub'];
+
+      const student = await connect('?token=tok-student');
+      await student.next(); // auth_ok
+      student.ws.send(JSON.stringify({ type: 'presence', busId: 'b_pre_sub' }));
+      expect((await student.next()).type).toBe('presence_ok');
+      student.ws.send(JSON.stringify({ type: 'subscribe', channel: 'trip-status-b_pre_sub' }));
+      expect((await student.next()).type).toBe('subscribed');
+
+      // Broadcast a Morning trip_started event while Evening student is connected
+      wsServer.broadcastToChannel('trip-status-b_pre_sub', 'trip_started', {
+        busId: 'b_pre_sub',
+        tripId: 'trip-morning-1',
+        shift: 'Morning',
+      });
+
+      const received = await Promise.race([
+        student.next().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 150)),
+      ]);
+      expect(received).toBe(false);
+      student.ws.close();
+    });
+
+    it('delivers Both-shift trip_started to an Evening student subscribed to the bus', async () => {
+      clearStudentPresenceCache('student-1');
+      busAuthMap['student-1'] = 'b_both_shift';
+      studentShiftMap['student-1'] = 'Evening';
+      delete activeTripShiftMap['b_both_shift'];
+
+      const student = await connect('?token=tok-student');
+      await student.next(); // auth_ok
+      student.ws.send(JSON.stringify({ type: 'presence', busId: 'b_both_shift' }));
+      expect((await student.next()).type).toBe('presence_ok');
+      student.ws.send(JSON.stringify({ type: 'subscribe', channel: 'trip-status-b_both_shift' }));
+      expect((await student.next()).type).toBe('subscribed');
+
+      wsServer.broadcastToChannel('trip-status-b_both_shift', 'trip_started', {
+        busId: 'b_both_shift',
+        tripId: 'trip-both-1',
+        shift: 'both',
+      });
+
+      const msg = await student.next();
+      expect(msg.type).toBe('message');
+      expect(msg.event).toBe('trip_started');
+      expect(msg.payload.shift).toBe('both');
+      student.ws.close();
     });
   });
 });

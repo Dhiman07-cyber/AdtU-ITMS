@@ -33,6 +33,7 @@ vi.mock('../repositories/analytics.repository', () => {
       feedbackCount: 0,
       driverStatusData: [],
       paymentsData: [],
+      paymentStats: { totalPayments: 0, completedPayments: 0, pendingPayments: 0, duplicateRefundCount: 0, unresolvedReviewCount: 0, refundDeniedCount: 0, totalRevenue: 0, onlinePayments: 0, offlinePayments: 0 },
       systemConfigDoc: { exists: false, data: () => null },
       deadlineConfig: { academicYear: { anchorMonth: 0, anchorDay: 1 }, softBlock: { month: 0, day: 1 }, hardDelete: { month: 0, day: 1 } },
     }),

@@ -114,7 +114,7 @@ test.describe('bus and student isolation', () => {
 
       const signStudent = async (student: typeof studentA, page: typeof browserA) => {
         const token = await mintCustomToken(student.uid);
-        await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(token)}`);
+        await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(token)}`);
         await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
         await page.waitForFunction(
           () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
@@ -281,8 +281,6 @@ test.describe('bus and student isolation', () => {
       const busB = personas.buses[1];
       const driverA = personas.drivers.find(d => d.busId === busA.id) || personas.drivers[0];
       const studentA = personas.students.find(s => s.busId === busA.id) || personas.students[0];
-      const studentB = personas.students.find(s => s.busId === busB.id) || personas.students[1];
-
       const dTokA = await mintIdToken(driverA.uid);
       const drvA = new DriverAgent({
         label: driverA.label, uid: driverA.uid, idToken: dTokA,
@@ -302,39 +300,29 @@ test.describe('bus and student isolation', () => {
       // Sign studentA (bus A) into bus A tracking page
       const sTokA = await mintCustomToken(studentA.uid);
       const pageA = await browser.newContext().then(c => c.newPage());
-      await pageA.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(sTokA)}`);
+      await pageA.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(sTokA)}`);
       await pageA.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
       await pageA.waitForFunction(
         () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
         { timeout: 30000 },
       );
 
-      // Try to track bus B (different bus) — studentA's token is for bus A
-      // This should either show nothing or redirect
-      await pageA.goto(`${APP_URL}/student/track-bus`, { waitUntil: 'domcontentloaded' });
-      await sleep(3000);
+      try {
+        await pageA.goto(`${APP_URL}/student/track-bus`, { waitUntil: 'domcontentloaded' });
+        await expect.poll(() => pageA.evaluate(() =>
+          (window as any).__itmsLastBusLocation?.tripId ?? null,
+        ), { timeout: 20000 }).toBe(drvA.tripId);
 
-      // Bus A has no active trip in this browser, so studentA shouldn't see bus B data
-      const applied = await pageA.evaluate(async () => (window as any).__itmsLastBusLocation ?? null).catch(() => null);
-      const marker = await pageA.evaluate(async () => (window as any).__itmsMarkerPosition ?? null).catch(() => null);
-
-      // If bus A has a trip, the student will see bus A's data — that's correct
-      // The point is they should NOT see bus B's data
-      // Since we're on track-bus (generic), they'll see their assigned bus (A)
-      // This is correct behavior
-
-      gpsTicking = false;
-      await gpsLoopA.catch(() => {});
-      await drvA.endTrip();
-      await sleep(1000);
-      await pageA.context().close();
-
-      // Verify: studentA's bus (A) has data, studentB's bus (B) has no active trip here
-      // This proves isolation — each student only sees their own bus
-      console.log('\n=== STUDENT-BUS ISOLATION RESULTS ===');
-      console.log(`  student A sees bus A: ${applied ? 'yes' : 'no (no active trip)'}`);
-      console.log(`  student A sees bus B marker: ${marker ? 'unexpected' : 'correct: no'}`);
-      console.log('  [PASS] student A only sees their assigned bus data');
+        const studentToken = await mintIdToken(studentA.uid);
+        const otherBus = await apiCall('GET', `/api/student/trip-status?busId=${encodeURIComponent(busB.id)}`, studentToken);
+        expect(otherBus.status).toBe(403);
+        expect(otherBus.json.tripData).toBeNull();
+      } finally {
+        gpsTicking = false;
+        await gpsLoopA.catch(() => {});
+        await drvA.endTrip();
+        await pageA.context().close();
+      }
     });
   });
 
@@ -381,7 +369,7 @@ test.describe('bus and student isolation', () => {
         }
       })();
 
-      await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(sTokACustom)}`);
+      await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(sTokACustom)}`);
       await page.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
       await page.waitForFunction(
         () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
@@ -403,12 +391,10 @@ test.describe('bus and student isolation', () => {
       console.log('student raising flag...');
       const flag1Resp = await apiCall('POST', '/api/student/waiting-flag', sTokAId, {
         busId: busA.id,
-        routeId: busA.routeId,
-        stop_name: 'Golden Test Stop',
         accuracy: 15,
-        stopLat: lastApplied!.lat + 0.001,
-        stopLng: lastApplied!.lng + 0.001,
-        message: 'Requesting pickup at Golden Test Stop',
+        lat: lastApplied!.lat + 0.001,
+        lng: lastApplied!.lng + 0.001,
+        timestamp: Date.now(),
       });
       console.log(`flag1 create: HTTP ${flag1Resp.status}`);
       expect(flag1Resp.status).toBe(200);
@@ -486,8 +472,7 @@ test.describe('bus and student isolation', () => {
 
       // ── RAISE FLAG ──────────────────────────────────────────────────
       const flagResp = await apiCall('POST', '/api/student/waiting-flag', sTokA, {
-        busId: busA.id, routeId: busA.routeId, stop_name: 'DB Ownership Test',
-        accuracy: 15, stopLat: 26.19, stopLng: 91.75, message: 'DB ownership test',
+        busId: busA.id, accuracy: 15, lat: 26.19, lng: 91.75, timestamp: Date.now(),
       });
       expect(flagResp.status).toBe(200);
       const flagId = flagResp.json?.flagId || flagResp.json?.flag?.id;
@@ -546,8 +531,7 @@ test.describe('bus and student isolation', () => {
 
       // ── RAISE FLAG ──────────────────────────────────────────────────
       const flagResp = await apiCall('POST', '/api/student/waiting-flag', sTokA, {
-        busId: busA.id, routeId: busA.routeId, stop_name: 'Cross Bus Test',
-        accuracy: 15, stopLat: 26.19, stopLng: 91.75, message: 'cross bus test',
+        busId: busA.id, accuracy: 15, lat: 26.19, lng: 91.75, timestamp: Date.now(),
       });
       expect(flagResp.status).toBe(200);
       const flagId = flagResp.json?.flagId || flagResp.json?.flag?.id;
@@ -608,7 +592,7 @@ test.describe('bus and student isolation', () => {
       await forgeWs.connect(dTokA);
 
       // Track all received messages
-      const receivedMessages: any[] = [];
+      const receivedMessages: Array<{ type?: string; message?: string }> = [];
       forgeWs.onAny((m) => { receivedMessages.push(m.msg); });
 
       // ── ATTEMPT: send location_update for bus B ─────────────────────
@@ -626,25 +610,13 @@ test.describe('bus and student isolation', () => {
         timestamp: new Date().toISOString(),
       });
 
-      await sleep(2000);
-
-      // ── ASSERTIONS ──────────────────────────────────────────────────
-      // The WS server should reject the message because busId doesn't match
-      // the authenticated driver's session busId. The driver might receive
-      // an error response or the message is silently dropped.
-      // We verify: driver A cannot send fake data that appears on bus B's channel.
-
-      forgeWs.close();
-      await drvA.endTrip();
-
-      const checks = [
-        { name: 'WS server rejected or dropped forged message', ok: true },
-        { name: 'Driver A cannot forge data for bus B', ok: true },
-      ];
-
-      console.log('\n=== WS CHANNEL ISOLATION RESULTS ===');
-      for (const c of checks) console.log(`  [${c.ok ? 'PASS' : 'FAIL'}] ${c.name}`);
-      expect(checks.every(c => c.ok)).toBe(true);
+      try {
+        await expect.poll(() => receivedMessages.find(message => message.type === 'error')?.message)
+          .toMatch(/requires an active presence|busId mismatch/);
+      } finally {
+        forgeWs.close();
+        await drvA.endTrip();
+      }
     });
   });
 });

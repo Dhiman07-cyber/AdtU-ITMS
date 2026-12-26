@@ -90,7 +90,7 @@
       "id": 1,
       "title": "Bus Utilization Rate (%)",
       "type": "stat",
-      "targets": [{ "expr": "(sum(itms_trips_active) / sum(itms_buses_total)) * 100 or vector(0)", "legendFormat": "Fleet Utilization %" }],
+      "targets": [{ "expr": "max(100 * itms_buses_on_trip{job=\"itms-nextjs-cluster\"} / (itms_buses_operational{job=\"itms-nextjs-cluster\"} > 0) and (time() - itms_fleet_sample_timestamp_seconds{job=\"itms-nextjs-cluster\"} < 45) and (up{job=\"itms-nextjs-cluster\"} == 1))", "legendFormat": "Fleet Utilization %" }],
       "options": { "colorMode": "value", "graphMode": "area", "text": { "titleSize": 18, "valueSize": 36 } },
       "fieldConfig": { "defaults": { "unit": "percent", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": 0 }] } } }
     },

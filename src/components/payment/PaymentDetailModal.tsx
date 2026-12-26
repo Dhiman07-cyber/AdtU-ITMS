@@ -201,7 +201,7 @@ export const PaymentDetailModal: React.FC<PaymentDetailModalProps> = ({
             if (refreshJson.success && refreshJson.data) {
                 setData({
                     ...refreshJson.data,
-                    validUntil: new Date(refreshJson.data.validUntil),
+                    validUntil: refreshJson.data.validUntil ? new Date(refreshJson.data.validUntil) : null,
                     createdAt: new Date(refreshJson.data.createdAt),
                     updatedAt: new Date(refreshJson.data.updatedAt),
                     approver: refreshJson.data.approver ? {
@@ -251,7 +251,7 @@ export const PaymentDetailModal: React.FC<PaymentDetailModalProps> = ({
                     // Convert date strings back to Date objects
                     setData({
                         ...result.data,
-                        validUntil: new Date(result.data.validUntil),
+                        validUntil: result.data.validUntil ? new Date(result.data.validUntil) : null,
                         createdAt: new Date(result.data.createdAt),
                         updatedAt: new Date(result.data.updatedAt),
                         approver: result.data.approver ? {
@@ -648,7 +648,7 @@ export const PaymentDetailModal: React.FC<PaymentDetailModalProps> = ({
                                     <InfoRow
                                         icon={<Calendar className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
                                         label="Valid Until"
-                                        value={formatDate(data.validUntil)}
+                                        value={data.validUntil ? formatDate(data.validUntil) : 'Pending'}
                                     />
                                     <InfoRow
                                         icon={<Clock className="h-4 w-4 text-gray-600 dark:text-gray-400" />}

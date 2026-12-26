@@ -7,10 +7,11 @@ import { metricsService } from './metrics-service';
 import { logger } from './structured-logger';
 import { perfMonitor } from './performance-monitor';
 import { wsServer } from './websocket-server';
-import { publishToRedis } from './redis-broadcast';
 import { encode } from './socket-encoder';
 import { getSupabaseServer } from '@/lib/supabase-server';
+import { readCurrentTripLocation, toTripLocationEvent } from '@/domains/gps/services/current-trip-location';
 import { areShiftsCompatible } from '@/lib/utils/shift-utils';
+import { startGpsTimer } from '@/lib/observability/gps-timing';
 
 function getBusIdVariations(busId: string): string[] {
   if (!busId) return [];
@@ -90,40 +91,6 @@ function send(ws: WebSocket, data: Record<string, unknown>): void {
   }
 }
 
-const liveBusLocations = new Map<string, Record<string, unknown>>();
-
-export function updateLiveBusLocation(busId: string, location: Record<string, unknown>): void {
-  if (busId) {
-    liveBusLocations.set(busId, location);
-    if (!busId.startsWith('bus_')) {
-      liveBusLocations.set(`bus_${busId}`, location);
-    } else {
-      liveBusLocations.set(busId.replace(/^bus_/, ''), location);
-    }
-  }
-}
-
-export function clearLiveBusLocation(busId: string): void {
-  if (busId) {
-    liveBusLocations.delete(busId);
-    liveBusLocations.delete(`bus_${busId}`);
-    liveBusLocations.delete(busId.replace(/^bus_/, ''));
-  }
-}
-
-export function getLiveBusLocation(busId: string): Record<string, unknown> | undefined {
-  const loc = liveBusLocations.get(busId) || liveBusLocations.get(`bus_${busId}`) || liveBusLocations.get(busId.replace(/^bus_/, ''));
-  if (!loc) return undefined;
-  const rawTs = loc.timestamp || loc.ts;
-  const ts = new Date(rawTs as string || 0).getTime();
-  // Fix 17: Invalidate and evict cached snapshot if older than 120 seconds (2 minutes)
-  if (ts > 0 && Date.now() - ts > 120000) {
-    clearLiveBusLocation(busId);
-    return undefined;
-  }
-  return loc;
-}
-
 handle('subscribe', async (ws, session, payload) => {
   try {
     const channel = payload.channel as string | undefined;
@@ -181,30 +148,42 @@ handle('subscribe', async (ws, session, payload) => {
             }
           }
 
-          if (studentShift) {
-            const { data: activeTrip } = await supabase
-              .from('active_trips')
-              .select('id, shift')
-              .in('bus_id', getBusIdVariations(channelBusId))
-              .eq('status', 'active')
-              .maybeSingle();
+          if (!studentShift) {
+            logger.warn('security_audit_shift_mismatch', {
+              event: 'SHIFT_MISSING',
+              uid: session.uid,
+              role: session.role,
+              busId: channelBusId,
+              channel,
+            });
+            metricsService.inc('errors');
+            metricsService.inc('securityAuditShiftMismatch');
+            ws.close(4403, 'SHIFT_MISMATCH');
+            return;
+          }
 
-            if (activeTrip?.shift && !areShiftsCompatible(studentShift, activeTrip.shift)) {
-              logger.warn('security_audit_shift_mismatch', {
-                event: 'SHIFT_MISMATCH',
-                uid: session.uid,
-                role: session.role,
-                busId: channelBusId,
-                studentShift,
-                tripShift: activeTrip.shift,
-                tripId: activeTrip.id,
-                channel,
-              });
-              metricsService.inc('errors');
-              metricsService.inc('securityAuditShiftMismatch');
-              ws.close(4403, 'SHIFT_MISMATCH');
-              return;
-            }
+          const { data: activeTrip } = await supabase
+            .from('active_trips')
+            .select('id, shift')
+            .in('bus_id', getBusIdVariations(channelBusId))
+            .eq('status', 'active')
+            .maybeSingle();
+
+          if (activeTrip?.shift && !areShiftsCompatible(studentShift, activeTrip.shift)) {
+            logger.warn('security_audit_shift_mismatch', {
+              event: 'SHIFT_MISMATCH',
+              uid: session.uid,
+              role: session.role,
+              busId: channelBusId,
+              studentShift,
+              tripShift: activeTrip.shift,
+              tripId: activeTrip.id,
+              channel,
+            });
+            metricsService.inc('errors');
+            metricsService.inc('securityAuditShiftMismatch');
+            ws.close(4403, 'SHIFT_MISMATCH');
+            return;
           }
         }
       } else {
@@ -219,6 +198,16 @@ handle('subscribe', async (ws, session, payload) => {
           return;
         }
       }
+    } else if (session.role === 'admin' || session.role === 'moderator') {
+      const isAllowedFleetChannel =
+        /^(?:bus:|bus_location_|trip-status-|fleet:)/.test(channel) ||
+        channel === 'pickup_dispatch';
+      if (!isAllowedFleetChannel) {
+        send(ws, { type: 'error', message: 'Not authorized to subscribe to this channel' });
+        metricsService.inc('errors');
+        logger.warn('subscribe_unauthorized_admin_mod_channel', { uid: session.uid, role: session.role, channel });
+        return;
+      }
     }
 
     subscriptionManager.subscribe(session.socketId, channel, ws, session);
@@ -228,13 +217,13 @@ handle('subscribe', async (ws, session, payload) => {
     // Immediate initial location push for newly subscribed clients
     const busIdMatch = channel.match(/^(?:bus:|bus_location_)(.+)$/);
     if (busIdMatch) {
-      const busId = busIdMatch[1];
-      const cachedLoc = getLiveBusLocation(busId);
-      if (cachedLoc) {
-        // Observability marker: lets clients/tests distinguish this subscribe-time
-        // cache snapshot from a live bus_location_update broadcast (which carries
-        // no 'source' field). Purely additive — no behavioural change.
-        send(ws, { type: 'message', channel, event: 'bus_location_update', payload: { ...cachedLoc, source: 'snapshot' } });
+      const current = await readCurrentTripLocation(busIdMatch[1]);
+      const shiftAllowed =
+        session.role !== 'student' ||
+        (Boolean(session.shift) && Boolean(current?.shift) && areShiftsCompatible(session.shift!, current!.shift!));
+      if (current && shiftAllowed && Date.now() - Date.parse(current.fix_time) <= 120_000) {
+        send(ws, { type: 'message', channel, event: 'bus_location_update',
+          payload: { ...toTripLocationEvent(current), source: 'snapshot' } });
       }
     }
   } catch (err) {
@@ -343,7 +332,19 @@ handle('presence', async (ws, session, payload) => {
         }
 
         // PERMANENT SHIFT ISOLATION: Check student shift against active trip shift on claimed bus
-        if (authorized && data?.shift) {
+        if (authorized) {
+          if (!data?.shift) {
+            logger.warn('security_audit_shift_mismatch', {
+              event: 'SHIFT_MISSING',
+              uid: session.uid,
+              role: session.role,
+              busId: claimedBusId,
+            });
+            metricsService.inc('errors');
+            metricsService.inc('securityAuditShiftMismatch');
+            ws.close(4403, 'SHIFT_MISMATCH');
+            return;
+          }
           const { data: trip } = await supabase
             .from('active_trips')
             .select('id, shift')
@@ -505,7 +506,7 @@ handle('location_update', (ws, session, payload) => {
   metricsService.inc('gpsLegacyDropped');
 });
 
-handle('broadcast', (ws, session, payload) => {
+handle('broadcast', async (ws, session, payload) => {
   if (session.role !== 'server') {
     send(ws, { type: 'error', message: 'Only server can broadcast' });
     return;
@@ -516,22 +517,23 @@ handle('broadcast', (ws, session, payload) => {
     send(ws, { type: 'error', message: 'broadcast requires "channel" and "event"' });
     return;
   }
-  const eventPayload = (payload.payload || {}) as Record<string, unknown>;
-  // Lifecycle events ship on trip-status-{busId} (see trip-broadcast.service),
-  // so the live-location snapshot must be cleared for that channel shape too —
-  // otherwise new subscribers get a stale position for up to 60s after end.
-  const busIdMatch = channel.match(/^(?:bus:|bus_location_|trip-status-)(.+)$/);
-  if (busIdMatch) {
-    if (event === 'bus_location_update') {
-      updateLiveBusLocation(busIdMatch[1], eventPayload);
-    } else if (event === 'trip_ended') {
-      clearLiveBusLocation(busIdMatch[1]);
-    }
+  let eventPayload = (payload.payload || {}) as Record<string, unknown>;
+  let traceId: string | undefined;
+  if (event === 'bus_location_update') {
+    const busId = channel.match(/^(?:bus:|bus_location_)(.+)$/)?.[1];
+    const tripId = eventPayload.tripId;
+    if (!busId || typeof tripId !== 'string' || typeof eventPayload.timestamp !== 'string') return;
+    traceId = typeof eventPayload.traceId === 'string' ? eventPayload.traceId : undefined;
+    const timeAuthority = startGpsTimer('relay_current_authority', traceId);
+    const current = await readCurrentTripLocation(busId, tripId).finally(timeAuthority);
+    if (!current || current.ownership_generation !== eventPayload.ownershipGeneration
+        || Date.parse(current.fix_time) !== Date.parse(eventPayload.timestamp)
+        || Date.now() - Date.parse(current.fix_time) > 30_000) return;
+    eventPayload = toTripLocationEvent(current);
   }
+  const timeFanout = startGpsTimer('relay_local_fanout', traceId);
   wsServer.broadcastToChannel(channel, event, eventPayload);
-  // Cross-node relay: server-originated events (trip_started, trip_ended, etc.)
-  // must also reach subscribers on other WS nodes.
-  publishToRedis(channel, event, eventPayload);
+  timeFanout();
   if (event === 'trip_started') metricsService.inc('tripsStarted');
   if (event === 'trip_ended') metricsService.inc('tripsEnded');
   if (event === 'waiting_flag_raised' || event === 'waiting_flag_created') metricsService.inc('waitingFlagsCreated');

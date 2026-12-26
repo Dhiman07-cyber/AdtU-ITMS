@@ -1,4 +1,4 @@
-﻿# Student Application, Prospective Onboarding & Administrative Review Pipeline (Forensic Truth)
+# Student Application, Prospective Onboarding & Administrative Review Pipeline (Forensic Truth)
 
 **Module:** Student Applications, Verification Codes, Multi-Step Wizard & Approval State Transitions  
 **File Authority:** `src/app/apply/page.tsx`, `src/app/student/apply/page.tsx`, `src/domains/student/`, `src/app/api/admin/applications/`  
@@ -464,3 +464,41 @@ In the fresh application approval flow (`application.service.ts` lines 535–640
 
 ---
 
+
+
+# PART 5: Applicant-First Reassignment, Future-Session Capacity Bypass & Session Activation Pipeline
+
+---
+
+### 5.1 Capacity Conflict Resolution (Same-Session Applications)
+
+When an unapproved application selects a bus that is full for the requested shift (`morning_load >= capacity` or `evening_load >= capacity`), the system differentiates two cases inside `src/app/admin/applications/[id]/page.tsx`:
+
+1. **Average Case (`bus_full_alternatives_exist`)**:
+   - At least one other bus serves the applicant's stop and shift with available seats.
+   - Moving the **unapproved applicant** is preferred over displacing already-enrolled students.
+   - Clicking **Reassign** opens the shared `<ReassignmentPanel>` UI in **applicant mode** (`onApplicantReassign` prop) containing only the applicant.
+   - Admins can inspect the current stop, pick a compatible alternate bus (matching `"Both"`/`"both"` shifts case-insensitively via `isShiftCompatible`), and optionally change shift or stop.
+   - Confirming invokes **`PATCH /api/applications/[id]`** (`requiredRoles: ['admin']`), validating `{ busId, routeId?, stopName?, shift? }` with Zod, blocking `approved`/`rejected` states (`409`), checking target bus shift capacity (`409` if full), and updating `applications` columns + `form_data`.
+
+2. **Worst Case (`bus_full_only_option`)**:
+   - The selected bus is full for that shift and no other bus serves the stop in that shift.
+   - The **Reassignment required** status displays **`Yes`** in **red** alongside a **red `Reassign` button**.
+   - Clicking it opens an explanation dialog stating that no alternate bus is available and directs staff to **Visit Reassignment Hub**, navigating to `/{role}/smart-allocation?busId={busId}&shift={shift}` to move an existing student and free a seat.
+
+### 5.2 Start Year Change Guard & Future-Session Capacity Check
+
+- Changing **Start Year** on an unapproved application opens a caution dialog with a **7-second countdown timer** on the **Confirm** button (blue), explaining that moving to a future session keeps student access restricted until the configured session start date from Admin Deadline Configuration (formatted with ordinal dates, e.g., `1st July 2027`).
+- Once `sessionStartYear > baseSessionStartYear`, `capacityStatus` clears the current-year capacity conflict flag (`needsCapacityReview: false`), because future-session applications do **not** occupy a seat on today's bus.
+
+### 5.3 Upcoming Session Activation (`verified_upcoming` → `active` / `pending_seat_allocation`)
+
+Both the daily cron (**`GET /api/cron/session-activation`**) and the manual **Run Session Activation** button in the **Upcoming** tab (**`POST /api/admin/run-session-activation`**) call the same idempotent service: `activateUpcomingSessionApplications()` in `src/lib/services/session-activation.service.ts`.
+
+1. **Academic Calendar Gate**: Cron runs only when `today >= academicSessionStart` for the active academic policy cycle.
+2. **Scope**: Scans only `state IN ('verified_upcoming', 'pending_seat_allocation')` matching `targetSession.startYear == currentSessionStartYear`.
+3. **Three Resolution Paths**:
+   - **Case A — Requested bus has a free seat** (e.g., freed when non-renewed students were revoked by `/api/cron/expiry-check`): student is atomically activated on their requested bus.
+   - **Case B — Requested bus is full, alternate bus available**: automatically invokes `findAlternatives()` and attempts atomic activation on a compatible bus serving the same stop and shift.
+   - **Case C — Requested bus and all alternatives are full**: transitions to **`pending_seat_allocation`**. Payment remains valid; student and admins are notified **once** (on first transition only); remains in the **Upcoming** tab for manual resolution via the Reassignment Hub.
+4. **Idempotency & Isolation**: Per-application activation locks prevent double-activation under concurrent cron + manual runs, and one application's failure never blocks the rest.

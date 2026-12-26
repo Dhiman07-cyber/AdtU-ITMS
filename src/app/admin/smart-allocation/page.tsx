@@ -98,6 +98,10 @@ function ReassignmentHubContent() {
 
   // Tab State synced with URL (?tab=students | drivers | buses)
   const initialTab = (searchParams.get("tab") as ReassignmentTab) || "students";
+  const initialBusId = searchParams.get("busId");
+  const shiftParam = searchParams.get("shift");
+  const initialShift: "morning" | "evening" =
+    shiftParam === "evening" ? "evening" : "morning";
   const [activeTab, setActiveTab] = useState<ReassignmentTab>(
     initialTab === "drivers" || initialTab === "buses" ? initialTab : "students"
   );
@@ -319,6 +323,8 @@ function ReassignmentHubContent() {
             onThresholdChange={setThreshold}
             onSelectedStudentsChange={setSelectedStudentCount}
             onOverloadedCountChange={setOverloadedCount}
+            initialBusId={initialBusId}
+            initialShift={initialShift}
           />
         )}
         {activeTab === "drivers" && (

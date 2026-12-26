@@ -7,11 +7,10 @@ import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import { NextResponse } from 'next/server';
 
 export const POST = withSecurity(
-  async (request, { auth }) => {
+  async (_request, { auth, body }) => {
     const uid = auth.uid;
 
-    const body = await request.json();
-    const { applicationId, notes } = body;
+    const { applicationId, notes } = (body || {}) as { applicationId?: string; notes?: string };
     if (!applicationId) return NextResponse.json({ error: 'Application ID required' }, { status: 400 });
 
     const updaterInfo = await getUpdaterInfo(uid);

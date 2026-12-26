@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from 'next/dynamic';
 import { useAuth } from '@/contexts/auth-context';
 import { useRouter } from 'next/navigation';
 import { Suspense, useEffect, useState, useMemo } from 'react';
@@ -7,21 +8,42 @@ import { Suspense, useEffect, useState, useMemo } from 'react';
 import HighLoadAlert from '@/components/HighLoadAlert';
 
 const DashboardPanelFallback = () => (
-  <div className="min-h-[140px] rounded-xl border border-slate-200/80 dark:border-white/5 bg-slate-100/60 dark:bg-white/[0.02] [contain:content]" />
+  <div className="min-h-[140px] rounded-xl border border-slate-200/80 dark:border-white/5 bg-slate-100/60 dark:bg-white/[0.02] [contain:content] animate-pulse" />
 );
 
-import BusUtilization from '@/components/admin/dashboard/BusUtilization';
+// Keep lightweight above-the-fold header/actions/strip in the critical bundle.
 import DashboardHeader from '@/components/admin/dashboard/DashboardHeader';
-import KeyMetricsGrid from '@/components/admin/dashboard/KeyMetricsGrid';
-import PlatformAnalytics from '@/components/admin/dashboard/PlatformAnalytics';
 import QuickActions from '@/components/admin/dashboard/QuickActions';
-import RouteOccupancy from '@/components/admin/dashboard/RouteOccupancy';
-import StudentDistribution from '@/components/admin/dashboard/StudentDistribution';
 import SystemHealthStrip from '@/components/admin/dashboard/SystemHealthStrip';
 import SystemLifecycleIntelligence from '@/components/admin/dashboard/SystemLifecycleIntelligence';
-import TransactionalAnalytics from '@/components/admin/dashboard/TransactionalAnalytics';
 import type { DashboardStats } from '@/components/admin/dashboard/types';
 import { authApiFetch } from '@/lib/secure-api-client';
+
+// Code-split Recharts/chart-heavy widgets so they never block Admin Dashboard first paint.
+const KeyMetricsGrid = dynamic(() => import('@/components/admin/dashboard/KeyMetricsGrid'), {
+  ssr: false,
+  loading: () => <DashboardPanelFallback />,
+});
+const BusUtilization = dynamic(() => import('@/components/admin/dashboard/BusUtilization'), {
+  ssr: false,
+  loading: () => <DashboardPanelFallback />,
+});
+const RouteOccupancy = dynamic(() => import('@/components/admin/dashboard/RouteOccupancy'), {
+  ssr: false,
+  loading: () => <DashboardPanelFallback />,
+});
+const StudentDistribution = dynamic(() => import('@/components/admin/dashboard/StudentDistribution'), {
+  ssr: false,
+  loading: () => <DashboardPanelFallback />,
+});
+const PlatformAnalytics = dynamic(() => import('@/components/admin/dashboard/PlatformAnalytics'), {
+  ssr: false,
+  loading: () => <DashboardPanelFallback />,
+});
+const TransactionalAnalytics = dynamic(() => import('@/components/admin/dashboard/TransactionalAnalytics'), {
+  ssr: false,
+  loading: () => <DashboardPanelFallback />,
+});
 
 // ============================================================================
 // DASHBOARD CACHING UTILITIES

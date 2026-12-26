@@ -3,7 +3,7 @@
  *
  * Tests:
  *   1. Student raises a flag → created in DB with correct bus/student/trip
- *   2. Duplicate flag within same trip → 409 conflict
+ *   2. Duplicate flag within same trip → the existing request is returned
  *   3. Correct driver acknowledges → DB state updated
  *   4. Wrong driver cannot acknowledge another bus's flag
  *   5. Student cannot acknowledge their own flag
@@ -16,8 +16,24 @@ import { loadPersonas, mintIdToken, supabase, sleep, WS_BASE, apiCall, DriverAge
 import { WsAgent } from '../scripts/staging/ws-agent';
 
 test.describe('waiting flag lifecycle', () => {
+  const drivers: DriverAgent[] = [];
+  const pickup = (busId: string, lat = 26.1445, lng = 91.7362) => ({
+    busId, lat, lng, accuracy: 15, timestamp: Date.now(),
+  });
+  async function startDriver(persona: Persona) {
+    const driver = new DriverAgent({
+      label: persona.label, uid: persona.uid, idToken: await mintIdToken(persona.uid),
+      busId: persona.busId!, routeId: persona.routeId!, autoAckFlags: false,
+    });
+    drivers.push(driver);
+    await driver.startTrip();
+    return driver;
+  }
+  test.afterEach(async () => {
+    await Promise.allSettled(drivers.splice(0).filter(driver => driver.tripId && driver.running).map(driver => driver.endTrip()));
+  });
 
-  test('full flag lifecycle: raise → duplicate blocked → ack by correct driver → wrong driver denied → trip-end cleanup', async () => {
+  test('full flag lifecycle: raise → duplicate reuses request → ack by correct driver → wrong driver denied → trip-end cleanup', async () => {
     test.setTimeout(90000);
     const personas = loadPersonas();
     if (!personas || personas.drivers.length < 2 || personas.students.length < 2) {
@@ -41,6 +57,7 @@ test.describe('waiting flag lifecycle', () => {
     // ── 1. Start both trips ────────────────────────────────────────────
     const drvA = new DriverAgent({ label: driverA.label, uid: driverA.uid, idToken: dTokA, busId: busA.id, routeId: busA.routeId!, gpsSeed: `flag-${busA.id}`, autoAckFlags: false });
     const drvB = new DriverAgent({ label: driverB.label, uid: driverB.uid, idToken: dTokB, busId: busB.id, routeId: busB.routeId!, gpsSeed: `flag-${busB.id}`, autoAckFlags: false });
+    drivers.push(drvA, drvB);
     await Promise.all([drvA.startTrip(), drvB.startTrip()]);
     await Promise.all([drvA.connectWs(WS_BASE), drvB.connectWs(WS_BASE)]);
     console.log(`trips started: A=${drvA.tripId} B=${drvB.tripId}`);
@@ -48,7 +65,7 @@ test.describe('waiting flag lifecycle', () => {
     // Start GPS for both
     let ticking = true;
     const gpsLoop = (async () => {
-      while (ticking) {
+      while (ticking && drvA.running && drvB.running) {
         const t0 = Date.now();
         await Promise.allSettled([drvA.tick(t0), drvB.tick(t0)]);
         await sleep(Math.max(0, 2000 - (Date.now() - t0)));
@@ -59,11 +76,8 @@ test.describe('waiting flag lifecycle', () => {
     // ── 2. Student-A raises waiting flag ────────────────────────────────
     console.log('test: Student-A raising waiting flag...');
     const lastGps = drvA.sent[drvA.sent.length - 1];
-    const flagCreate = await apiCall('POST', '/api/student/waiting-flag', sTokA, {
-      busId: busA.id, routeId: busA.routeId!, stop_name: 'Test Stop', accuracy: 15,
-      stopLat: (lastGps?.lat ?? 26.14) + 0.001, stopLng: (lastGps?.lng ?? 91.73) + 0.001,
-      message: 'E2E test flag',
-    });
+    const flagCreate = await apiCall('POST', '/api/student/waiting-flag', sTokA,
+      pickup(busA.id, (lastGps?.lat ?? 26.14) + 0.001, (lastGps?.lng ?? 91.73) + 0.001));
     console.log(`  → create: HTTP ${flagCreate.status}`);
     const flagCreated = flagCreate.status === 200 || flagCreate.json?.success;
     expect(flagCreated).toBe(true);
@@ -82,16 +96,12 @@ test.describe('waiting flag lifecycle', () => {
     expect(flags?.[0]?.bus_id).toBe(busA.id);
     expect(flags?.[0]?.student_uid).toBe(studentA.uid);
 
-    // ── 4. Duplicate flag attempt → 409 ─────────────────────────────────
+    // A repeated request must keep the committed pickup and its point.
     console.log('test: duplicate flag attempt...');
-    const dupFlag = await apiCall('POST', '/api/student/waiting-flag', sTokA, {
-      busId: busA.id, routeId: busA.routeId!, stop_name: 'Dup Stop', accuracy: 15,
-      stopLat: (lastGps?.lat ?? 26.14) + 0.002, stopLng: (lastGps?.lng ?? 91.73) + 0.002,
-      message: 'duplicate',
-    });
+    const dupFlag = await apiCall('POST', '/api/student/waiting-flag', sTokA,
+      pickup(busA.id, (lastGps?.lat ?? 26.14) + 0.002, (lastGps?.lng ?? 91.73) + 0.002));
     console.log(`  → duplicate: HTTP ${dupFlag.status}`);
-    const dupHandled = dupFlag.status === 409;
-    console.log(`  → 409 conflict: ${dupHandled}`);
+    const dupHandled = dupFlag.status === 200 && dupFlag.json?.alreadyActive === true && dupFlag.json?.flagId === flagId;
 
     // ── 5. Wrong driver (Driver-B) tries to ack Bus-A flag → denied ─────
     console.log('test: wrong driver ack...');
@@ -99,6 +109,12 @@ test.describe('waiting flag lifecycle', () => {
     console.log(`  → HTTP ${wrongAck.status} (expected 403)`);
     const wrongAckDenied = wrongAck.status === 403;
     console.log(`  → denied: ${wrongAckDenied}`);
+    const legacyWrongAck = await apiCall('POST', '/api/ack-waiting', dTokB, { waitingFlagId: flagId });
+    expect(legacyWrongAck.status).toBe(403);
+    const wrongWaitResponse = await apiCall('POST', '/api/driver/respond-wait', dTokB, {
+      studentId: studentA.uid, busId: busB.id, response: 'accepted',
+    });
+    expect(wrongWaitResponse.status).toBe(403);
 
     // ── 6. Student tries to ack (not driver role) → denied ──────────────
     console.log('test: student ack attempt...');
@@ -106,6 +122,8 @@ test.describe('waiting flag lifecycle', () => {
     console.log(`  → HTTP ${studentAck.status} (expected 403)`);
     const studentAckDenied = studentAck.status === 403;
     console.log(`  → denied: ${studentAckDenied}`);
+    const legacyStudentAck = await apiCall('POST', '/api/ack-waiting', sTokA, { waitingFlagId: flagId });
+    expect(legacyStudentAck.status).toBe(403);
 
     // ── 7. Correct driver (Driver-A) acknowledges ───────────────────────
     console.log('test: correct driver ack...');
@@ -128,7 +146,7 @@ test.describe('waiting flag lifecycle', () => {
 
     // ── 8. Re-ack same flag → idempotent ────────────────────────────────
     console.log('test: re-ack same flag (idempotent)...');
-    const reAck = await apiCall('POST', '/api/driver/ack-flag', dTokA, { flagId });
+    const reAck = await apiCall('POST', '/api/ack-waiting', dTokA, { waitingFlagId: flagId });
     console.log(`  → HTTP ${reAck.status} (should be 200 idempotent)`);
     const reAckOk = reAck.status === 200;
     expect(reAckOk).toBe(true);
@@ -157,7 +175,7 @@ test.describe('waiting flag lifecycle', () => {
     const checks = [
       { name: 'Flag created on correct bus', ok: flagCreated && flags?.[0]?.bus_id === busA.id },
       { name: 'Flag belongs to correct student', ok: flags?.[0]?.student_uid === studentA.uid },
-      { name: 'Duplicate flag returns 409', ok: dupHandled },
+      { name: 'Duplicate returns the committed pickup', ok: dupHandled },
       { name: 'Wrong driver ack denied (403)', ok: wrongAckDenied },
       { name: 'Student ack denied (403)', ok: studentAckDenied },
       { name: 'Correct driver acknowledged', ok: ackSuccess },
@@ -183,32 +201,9 @@ test.describe('waiting flag lifecycle', () => {
     const studentA = personas.students.find(s => s.busId === busA.id) || personas.students[0];
     const sTokA = await mintIdToken(studentA.uid);
 
-    // Ensure no active trip for this bus
-    await supabase().from('active_trips').delete().eq('bus_id', busA.id);
-
-    // Try to raise flag → should fail (no active trip to link to)
-    // Note: the API may still create the flag with trip_id=null, depending on business rules.
-    // We verify the flag is created but with trip_id=null.
-    const flagCreate = await apiCall('POST', '/api/student/waiting-flag', sTokA, {
-      busId: busA.id, routeId: 'fake-route', stop_name: 'No Trip Stop', accuracy: 15,
-      stopLat: 26.15, stopLng: 91.75, message: 'no trip',
-    });
-    console.log(`flag without trip: HTTP ${flagCreate.status}`);
-
-    // Verify: flag may be created with trip_id=null or rejected
-    if (flagCreate.status === 200) {
-      const flagId = flagCreate.json?.flagId || flagCreate.json?.flag?.id;
-      if (flagId) {
-        const { data: flag } = await supabase()
-          .from('waiting_flags').select('trip_id').eq('id', flagId).maybeSingle();
-        console.log(`flag trip_id: ${flag?.trip_id}`);
-        // Cleanup: delete the flag
-        await supabase().from('waiting_flags').delete().eq('id', flagId);
-      }
-    }
-    // Either 200 (with null trip_id) or 4xx is acceptable — the important thing
-    // is that the system doesn't crash and the flag doesn't link to a wrong trip.
-    expect(true).toBe(true);
+    const flagCreate = await apiCall('POST', '/api/student/waiting-flag', sTokA, pickup(busA.id));
+    expect(flagCreate.status).toBe(409);
+    expect(flagCreate.json?.code).toBe('NO_ACTIVE_TRIP');
   });
 
   test.describe('Waiting Flag Trust & Abuse Invariants', () => {
@@ -242,31 +237,20 @@ test.describe('waiting flag lifecycle', () => {
 
       const dp = personas.drivers[0];
       const busId = dp.busId!;
-      const routeId = dp.routeId!;
       const sp = personas.students.find(s => s.busId === busId) || personas.students[0];
       const studentToken = await mintIdToken(sp.uid);
+      await startDriver(dp);
 
       // Clean prior flags
       await supabase().from('waiting_flags').delete().eq('student_uid', sp.uid);
 
-      const promises = Array.from({ length: 5 }).map((_, idx) =>
-        apiCall('POST', '/api/student/waiting-flag', studentToken, {
-          busId,
-          routeId,
-          stop_name: 'Ulubari',
-          lat: 26.1512,
-          lng: 91.7485,
-          message: `Spam attempt ${idx}`,
-        })
-      );
+      const promises = Array.from({ length: 5 }, () =>
+        apiCall('POST', '/api/student/waiting-flag', studentToken, pickup(busId)));
 
       const results = await Promise.all(promises);
-      const successes = results.filter(r => r.status === 200);
-      const conflicts = results.filter(r => r.status === 409);
-
-      console.log(`Concurrent spam results: 200 OK: ${successes.length}, 409 Conflict: ${conflicts.length}`);
-      expect(successes.length).toBe(1);
-      expect(conflicts.length).toBe(4);
+      expect(results.map(result => result.status)).toEqual([200, 200, 200, 200, 200]);
+      const ids = new Set(results.map(result => result.json?.flagId));
+      expect(ids.size).toBe(1);
 
       // Verify in database: exactly 1 row in waiting_flags for this student
       const { data: dbFlags } = await supabase()
@@ -276,6 +260,7 @@ test.describe('waiting flag lifecycle', () => {
         .in('status', ['raised', 'acknowledged']);
 
       expect(dbFlags).toHaveLength(1);
+      expect(ids.has(dbFlags?.[0]?.id)).toBe(true);
 
       // Clean up
       await supabase().from('waiting_flags').delete().eq('student_uid', sp.uid);
@@ -287,22 +272,15 @@ test.describe('waiting flag lifecycle', () => {
 
       const dp = personas.drivers[0];
       const busId = dp.busId!;
-      const routeId = dp.routeId!;
       const sp = personas.students.find(s => s.busId === busId) || personas.students[0];
       const studentToken = await mintIdToken(sp.uid);
+      await startDriver(dp);
 
       // Clean prior flag
       await supabase().from('waiting_flags').delete().eq('student_uid', sp.uid);
 
       // Create a flag
-      const createRes = await apiCall('POST', '/api/student/waiting-flag', studentToken, {
-        busId,
-        routeId,
-        stop_name: 'Cancellation Test Stop',
-        lat: 26.1445,
-        lng: 91.7362,
-        message: 'Flag to cancel',
-      });
+      const createRes = await apiCall('POST', '/api/student/waiting-flag', studentToken, pickup(busId));
       expect(createRes.status).toBe(200);
       const flagId = createRes.json?.flagId || createRes.json?.flag?.id;
       expect(flagId).toBeTruthy();

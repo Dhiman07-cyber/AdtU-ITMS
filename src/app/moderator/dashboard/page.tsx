@@ -63,7 +63,7 @@ export default function ModeratorDashboard() {
           console.error('Error fetching active trips:', res.status);
         } else {
           const json = await res.json();
-          const activeTripList = json?.data?.activeTripData || [];
+          const activeTripList = json?.data?.activeTrips || json?.data?.activeTripData || [];
           setDriverStatuses(activeTripList.map((t: any) => ({
             driver_uid: t.driverUid,
             bus_id: t.busId,
@@ -84,7 +84,7 @@ export default function ModeratorDashboard() {
     };
 
     fetchData();
-  }, []);
+  }, [currentUser]);
 
   return (
     <div className="itms-admin-container space-y-6">

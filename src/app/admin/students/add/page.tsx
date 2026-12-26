@@ -12,6 +12,7 @@ import { signalCollectionRefresh } from '@/hooks/useEventDrivenRefresh';
 import { type CapacityCheckResult } from '@/lib/bus-capacity-checker';
 import { getAllBuses,getAllRoutes } from '@/lib/dataService';
 import { Route } from '@/lib/types';
+import type { DeadlineConfig } from '@/lib/types/deadline-config';
 import { calculateValidUntilDate } from '@/lib/utils/date-utils';
 import { Camera,Loader2,Trash2 } from "lucide-react";
 import Link from 'next/link';
@@ -63,7 +64,6 @@ export default function AddStudentForm() {
 
   // Helper function to get initial form data from localStorage
   const getInitialFormData = (): StudentFormData => {
-    const currentYear = new Date().getUTCFullYear();
     const defaultValidUntil = '';
 
     const defaultData: StudentFormData = {
@@ -88,8 +88,8 @@ export default function AddStudentForm() {
       shift: '',
       approvedBy: '',
       sessionDuration: '1',
-      sessionStartYear: currentYear,
-      sessionEndYear: currentYear + 1,
+      sessionStartYear: 0,
+      sessionEndYear: 0,
       validUntil: defaultValidUntil,
       pickupPoint: '',
     };
@@ -106,8 +106,8 @@ export default function AddStudentForm() {
             ...parsed,
             profilePhoto: null, // Never restore file objects
             // Recalculate session dates if needed
-            sessionStartYear: parsed.sessionStartYear || currentYear,
-            sessionEndYear: parsed.sessionEndYear || currentYear + 1,
+            sessionStartYear: parsed.sessionStartYear || 0,
+            sessionEndYear: parsed.sessionEndYear || 0,
             validUntil: parsed.validUntil || defaultValidUntil
           };
         }
@@ -144,42 +144,58 @@ export default function AddStudentForm() {
 
   // Initialize bus fee and deadline state from live config (no hardcoded fallbacks)
   const [busFee, setBusFee] = useState<number>(0);
-  const [academicDeadline, setAcademicDeadline] = useState<{ month: number; day: number } | null>(null);
+  const [academicDeadline, setAcademicDeadline] = useState<DeadlineConfig | null>(null);
+  const [policyCycleInitialized, setPolicyCycleInitialized] = useState(false);
 
-  // Fetch system config to get current bus fee and deadline config from canonical source
+  // Resolve cycle-specific policy and fee; legacy global settings are not authoritative.
   useEffect(() => {
-    const fetchConfig = async () => {
+    const fetchCurrentCycle = async () => {
       try {
-        const response = await fetch('/api/settings/system-config');
-        if (response.ok) {
-          const data = await response.json();
-          if (data.config) {
-            // Update Bus Fee
-            if (data.config.busFee?.amount) {
-              setBusFee(data.config.busFee.amount);
-              console.log('💰 [Admin] Fetched current bus fee:', data.config.busFee.amount);
-            }
-          }
-        }
-
-        // Fetch academic deadline from canonical deadline config endpoint
-        const dlResponse = await fetch('/api/settings/deadline-config');
-        if (dlResponse.ok) {
-          const dlData = await dlResponse.json();
-          if (dlData.config?.academicYear) {
-            setAcademicDeadline({
-              month: dlData.config.academicYear.anchorMonth,
-              day: dlData.config.academicYear.anchorDay
-            });
-            console.log('📅 [Admin] Fetched academic deadline from canonical config:', dlData.config.academicYear.anchorMonth, dlData.config.academicYear.anchorDay);
+        const policyResponse = await fetch('/api/academic-policy', { cache: 'no-store' });
+        if (policyResponse.ok) {
+          const policyData = await policyResponse.json();
+          if (Number.isInteger(policyData.cycleStartYear)) {
+            setFormData((current) => current.sessionStartYear === 0
+              ? { ...current, sessionStartYear: policyData.cycleStartYear }
+              : current);
           }
         }
       } catch (error) {
-        console.error('Error fetching config:', error);
+        console.error('Error fetching current academic cycle:', error);
+      } finally {
+        setPolicyCycleInitialized(true);
       }
     };
-    fetchConfig();
+    fetchCurrentCycle();
   }, []);
+
+  useEffect(() => {
+    if (!policyCycleInitialized) return;
+    let cancelled = false;
+    const cycleStartYear = Number(formData.sessionStartYear);
+    if (!Number.isInteger(cycleStartYear) || cycleStartYear < 2000 || cycleStartYear > 2200) {
+      setAcademicDeadline(null);
+      setBusFee(0);
+      return;
+    }
+    Promise.all([
+      fetch(`/api/academic-policy?cycleStartYear=${cycleStartYear}`, { cache: 'no-store' }),
+      fetch(`/api/settings/bus-fees?cycleStartYear=${cycleStartYear}&purpose=new_registration`, { cache: 'no-store' }),
+    ]).then(async ([policyResponse, feeResponse]) => {
+      const policyData = policyResponse.ok ? await policyResponse.json() : null;
+      const feeData = feeResponse.ok ? await feeResponse.json() : null;
+      if (cancelled) return;
+      setAcademicDeadline(policyData?.policy || null);
+      const amount = Number(feeData?.amount);
+      setBusFee(Number.isFinite(amount) && amount > 0 ? amount : 0);
+    }).catch((error) => {
+      if (cancelled) return;
+      console.error('Error fetching selected cycle policy and fee:', error);
+      setAcademicDeadline(null);
+      setBusFee(0);
+    });
+    return () => { cancelled = true; };
+  }, [formData.sessionStartYear, policyCycleInitialized]);
 
   // 5. Enable auto-save ONLY after data dependencies (routes/buses) are loaded
   useEffect(() => {
@@ -286,15 +302,10 @@ export default function AddStudentForm() {
   // Calculate session end year and validUntil date using dynamic deadline config
   const calculateSessionEnd = (startYear: number, durationYears: number) => {
     // Ensure valid numbers
-    const validStartYear = isNaN(startYear) ? new Date().getUTCFullYear() : startYear;
+    const validStartYear = Number.isInteger(startYear) && startYear >= 2000 ? startYear : 0;
     const validDuration = isNaN(durationYears) ? 1 : durationYears;
-
+    if (!academicDeadline || !validStartYear) return { endYear: 0, validUntil: '' };
     const endYear = validStartYear + validDuration;
-
-    // If deadline config not yet loaded from server, return empty validUntil until fetched
-    if (!academicDeadline) {
-      return { endYear, validUntil: '' };
-    }
 
     // Calculate validUntil using the utility and dynamic deadline
     const validUntilDate = calculateValidUntilDate(validStartYear, validDuration, academicDeadline);
@@ -622,9 +633,6 @@ export default function AddStudentForm() {
     }
     const approvedByValue = approverName ? `${approverName} (${idSuffix})` : '';
 
-    const currentYear = new Date().getFullYear();
-    const { endYear, validUntil } = calculateSessionEnd(currentYear, 1);
-
     setFormData({
       name: '',
       email: '',
@@ -648,9 +656,9 @@ export default function AddStudentForm() {
       approvedBy: approvedByValue,
       // Reset session fields
       sessionDuration: '1',
-      sessionStartYear: currentYear,
-      sessionEndYear: endYear,
-      validUntil: validUntil,
+      sessionStartYear: 0,
+      sessionEndYear: 0,
+      validUntil: '',
       pickupPoint: '',
     });
     setPreviewUrl(null);

@@ -30,6 +30,7 @@
  */
 
 import { adminAuth } from '@/lib/firebase-admin';
+import { startGpsTimer } from '@/lib/observability/gps-timing';
 import { isDriverActive } from '@/lib/security/driver-status';
 import { isModeratorActive } from '@/lib/security/moderator-permissions';
 import { applyRateLimit,createRateLimitId,RateLimits } from '@/lib/security/rate-limiter';
@@ -246,6 +247,7 @@ export function withSecurity<T = any>(
         const method = request.method;
         const pathname = reqUrl.pathname;
         const url = pathname;
+        const gpsRequestId = method === 'POST' && pathname === '/api/location/update' ? requestId : undefined;
 
         // ── Cross-Origin Preflight (OPTIONS) ──
         if (method === 'OPTIONS') {
@@ -336,8 +338,10 @@ export function withSecurity<T = any>(
                     }
                 } else {
                     try {
-                        const decodedToken = await adminAuth.verifyIdToken(token);
-                        const resolved = await resolveUserRole(decodedToken.uid);
+                        const timeAuth = startGpsTimer('firebase_authentication', gpsRequestId);
+                        const decodedToken = await adminAuth.verifyIdToken(token).finally(timeAuth);
+                        const timeRole = startGpsTimer('role_resolution', gpsRequestId);
+                        const resolved = await resolveUserRole(decodedToken.uid).finally(timeRole);
                         auth = {
                             uid: decodedToken.uid,
                             email: decodedToken.email || '',
@@ -387,7 +391,8 @@ export function withSecurity<T = any>(
 
                 // ── 3b. Suspended/inactive driver gate (F-DRV-01) ──────────
                 if (auth.role === 'driver' && auth.uid) {
-                    const active = await isDriverActive(auth.uid);
+                    const timeDriver = startGpsTimer('driver_status', gpsRequestId);
+                    const active = await isDriverActive(auth.uid).finally(timeDriver);
                     if (!active) {
                         console.warn(`[${requestId}] Suspended/inactive driver blocked: ${auth.uid.substring(0,8)}... on ${url}`);
                         return NextResponse.json(

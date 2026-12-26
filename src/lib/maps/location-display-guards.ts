@@ -4,10 +4,43 @@
 
 export const BUS_FIX_MAX_AGE_MS = 30_000;
 
+/**
+ * Canonical extent of the Guwahati PMTiles vector dataset:
+ * [[westLng, southLat], [eastLng, northLat]]
+ */
+export const GUWAHATI_MAP_BOUNDS: [[number, number], [number, number]] = [
+    [91.45, 26.00],
+    [92.05, 26.35],
+];
+
+export function isWithinGuwahatiBounds(lat: number, lng: number): boolean {
+    if (!isValidLatLng(lat, lng)) return false;
+    const [[w, s], [e, n]] = GUWAHATI_MAP_BOUNDS;
+    return lat >= s && lat <= n && lng >= w && lng <= e;
+}
+
+export function clampLatLngToBounds(lat: number, lng: number): { lat: number; lng: number } {
+    const [[w, s], [e, n]] = GUWAHATI_MAP_BOUNDS;
+    return {
+        lat: Math.max(s, Math.min(n, lat)),
+        lng: Math.max(w, Math.min(e, lng)),
+    };
+}
+
 export function isFreshBusFix(timestampMs: number, nowMs = Date.now()): boolean {
     const ageMs = nowMs - timestampMs;
     return Number.isFinite(timestampMs) && timestampMs > 0 &&
         ageMs >= -BUS_FIX_MAX_AGE_MS && ageMs < BUS_FIX_MAX_AGE_MS;
+}
+
+export function getDriverGpsStatus(
+    acceptedAt: number | undefined,
+    failure: 'offline' | 'rejected' | null,
+    nowMs = Date.now(),
+) {
+    if (failure) return failure;
+    if (acceptedAt === undefined) return 'waiting';
+    return isFreshBusFix(acceptedAt, nowMs) ? 'live' : 'stale';
 }
 
 export function isValidLatLng(lat: number, lng: number): boolean {

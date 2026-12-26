@@ -1,6 +1,15 @@
+import { checkApplication } from '@/domains/application';
 import { getUserById,updateUser } from '@/domains/identity';
 import { withSecurity } from '@/lib/security/api-security';
 import { NextResponse } from 'next/server';
+
+const PENDING_APP_STATES = new Set([
+  'submitted',
+  'pending',
+  'awaiting_verification',
+  'verified_upcoming',
+  'pending_seat_allocation',
+]);
 
 /**
  * GET /api/auth/user
@@ -24,9 +33,23 @@ export const GET = withSecurity(
       const user = await getUserById(uid);
 
       if (!user) {
+        let hasPendingApp = false;
+        let applicationState: string | null = null;
+        try {
+          const appCheck = await checkApplication(uid);
+          if (appCheck.hasApplication && appCheck.state) {
+            applicationState = appCheck.state;
+            hasPendingApp = PENDING_APP_STATES.has(appCheck.state);
+          }
+        } catch (appErr) {
+          console.warn('Could not check pending application in /api/auth/user:', appErr);
+        }
+
         return NextResponse.json({
           success: true,
           exists: false,
+          hasPendingApp,
+          applicationState,
           message: 'User not found',
         });
       }

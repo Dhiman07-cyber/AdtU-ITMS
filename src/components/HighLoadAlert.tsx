@@ -2,8 +2,7 @@
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card,CardContent } from '@/components/ui/card';
-import { AlertTriangle,Bus,ChevronRight,Settings,TrendingUp,Users,Zap } from 'lucide-react';
+import { AlertTriangle,Bus,ChevronRight,Settings,Users } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useMemo,useState } from 'react';
 // Migrated: Server-side API → PostgreSQL (no Firestore client reads)
@@ -123,224 +122,222 @@ export default function HighLoadAlert({ role, className = '' }: HighLoadAlertPro
   const criticalCount = overloadedBuses.filter(b => b.reason === 'both').length;
   const highCount = overloadedBuses.filter(b => b.reason !== 'both').length;
 
+  const getLoadBarClass = (count: number, capacity: number) => {
+    const seatsLeft = capacity - count;
+    if (seatsLeft <= 0) {
+      return 'bg-red-500 dark:bg-red-500/90';
+    }
+    if (seatsLeft <= 10) {
+      return 'bg-amber-400 dark:bg-amber-400/90';
+    }
+    return 'bg-emerald-500 dark:bg-emerald-500/90';
+  };
+
+  const handleOpenBusReassignment = (bus: OverloadInfo) => {
+    const targetShift = bus.reason === 'evening' ? 'evening' : 'morning';
+    setSelectedBus(bus.busId);
+    router.push(
+      `/${role}/smart-allocation?tab=students&busId=${encodeURIComponent(bus.busId)}&shift=${targetShift}`
+    );
+  };
+
   if (overloadedBuses.length === 0) {
     return null;
   }
 
   return (
-    <motion.div
+    <motion.section
+      aria-label="High-load buses alert"
+      role="status"
       className={className}
-      initial={{ opacity: 0, y: 20 }}
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4 }}
+      transition={{ duration: 0.3 }}
     >
-      <Card className="relative overflow-hidden bg-gradient-to-br from-zinc-900 via-zinc-900 to-zinc-800 border-zinc-700/50 shadow-xl cursor-pointer">
-        {/* Animated gradient background */}
-        <div className="absolute inset-0 bg-gradient-to-r from-amber-500/5 via-red-500/5 to-orange-500/5" />
-        <div className="absolute top-0 right-0 w-48 h-48 bg-amber-500/10 rounded-full blur-3xl" />
-        <div className="absolute bottom-0 left-0 w-32 h-32 bg-red-500/10 rounded-full blur-3xl" />
+      <div className="rounded-2xl border border-amber-300/70 dark:border-amber-500/25 bg-gradient-to-br from-amber-50/75 via-stone-50 to-orange-50/45 dark:from-[#1A1D24] dark:via-[#171A21] dark:to-[#221D1A] shadow-sm overflow-hidden">
+        {/* Header */}
+        <div className="px-5 pt-5 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-amber-200/70 dark:border-amber-500/15 bg-amber-100/30 dark:bg-amber-950/15">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-300" />
+            </div>
+            <div className="min-w-0 pt-1">
+              <h3 className="text-base sm:text-lg font-bold text-slate-800 dark:text-stone-100 leading-tight">
+                High-Load Buses
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-stone-400 mt-0.5">
+                {totalStudents} students over capacity • {overloadedBuses.length} {overloadedBuses.length === 1 ? 'bus needs' : 'buses need'} attention
+              </p>
+            </div>
+          </div>
 
-        <CardContent className="relative px-6 py-2.5 md:px-8 md:py-3">
-          {/* Header Row */}
-          <div className="flex items-center justify-between mb-2.5 md:mb-3">
-            <div className="flex items-center gap-1.5 md:gap-2.5">
-              {/* Icon with pulse effect */}
-              <div className="relative">
-                <div className="absolute inset-0 bg-amber-500/30 rounded-xl blur-md animate-pulse" />
-                <div className="relative w-7 h-7 md:w-8.5 md:h-8.5 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-lg">
-                  <AlertTriangle className="h-3.5 w-3.5 md:h-4 md:w-4 text-white" />
-                </div>
-              </div>
+          <Button
+            size="sm"
+            onClick={() => router.push(`/${role}/smart-allocation`)}
+            className="bg-slate-800 hover:bg-slate-900 text-amber-50 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-200 border border-slate-700/20 dark:border-amber-400/30 h-9 px-4 text-xs sm:text-sm font-semibold rounded-xl shadow-xs whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto transition-colors"
+          >
+            <Settings className="w-4 h-4 mr-2" />
+            <span>Manage Overload</span>
+          </Button>
+        </div>
 
-              <div>
-                <div className="flex items-center gap-1 md:gap-1.5">
-                  <h3 className="text-xs md:text-sm font-bold text-white">High-Load Buses</h3>
-                  <Badge className="bg-red-500/20 text-red-400 border border-red-500/30 text-[7px] md:text-[8px] px-0.5 md:px-1 py-0 font-bold whitespace-nowrap">
-                    <span className="w-1 h-1 md:w-1.5 md:h-1.5 bg-red-500 rounded-full animate-pulse mr-1 inline-block" />
-                    LIVE
-                  </Badge>
-                </div>
-                <p className="text-[8px] md:text-[9.5px] text-zinc-400">
-                  {totalStudents} students over capacity • {overloadedBuses.length} buses attention
-                </p>
-              </div>
+        {/* Content */}
+        <div className="p-5 space-y-4">
+          {/* Summary Strip */}
+          <div className="grid grid-cols-3 gap-3 sm:gap-4">
+            <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/80 dark:border-rose-500/20 px-4 py-3.5 text-center">
+              <p className="text-xs font-semibold text-rose-700 dark:text-rose-300 uppercase tracking-wide">
+                Critical
+              </p>
+              <p className="text-2xl font-bold text-slate-800 dark:text-stone-100 mt-1 leading-none">
+                {criticalCount}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-stone-400 mt-1.5">
+                Both shifts full
+              </p>
             </div>
 
-            <Button
-              size="sm"
-              onClick={() => router.push(`/${role}/smart-allocation`)}
-              className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white shadow-lg shadow-purple-500/20 h-6 md:h-7 text-[9px] md:text-[10px] px-4 md:px-5 font-semibold whitespace-nowrap"
-            >
-              <Settings className="h-2.5 w-2.5 md:h-3 md:w-3 mr-1 md:mr-1.5" />
-              <span className="hidden xs:inline">Manage Overload</span>
-              <span className="xs:hidden">Manage</span>
-            </Button>
+            <div className="rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-500/20 px-4 py-3.5 text-center">
+              <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                High
+              </p>
+              <p className="text-2xl font-bold text-slate-800 dark:text-stone-100 mt-1 leading-none">
+                {highCount}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-stone-400 mt-1.5">
+                One shift full
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-teal-50/60 dark:bg-teal-950/25 border border-teal-200/80 dark:border-teal-500/20 px-4 py-3.5 text-center">
+              <p className="text-xs font-semibold text-teal-700 dark:text-teal-300 uppercase tracking-wide">
+                Total
+              </p>
+              <p className="text-2xl font-bold text-slate-800 dark:text-stone-100 mt-1 leading-none">
+                {overloadedBuses.length}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-stone-400 mt-1.5">
+                Affected buses
+              </p>
+            </div>
           </div>
 
-          {/* Stats Cards Row */}
-          <div className="grid grid-cols-3 gap-1.5 md:gap-2 mb-2.5 md:mb-3">
-            {/* Critical */}
-            <motion.div
-              whileHover={{ scale: 1.02 }}
-              className="bg-gradient-to-br from-red-500/10 to-red-900/20 border border-red-500/30 rounded-xl px-5 py-1.5 md:px-6 md:py-2 cursor-pointer"
-            >
-              <div className="flex items-center justify-between mb-0.5 md:mb-1">
-                <span className="text-[7.5px] md:text-[9px] font-semibold text-red-400 uppercase tracking-wide">Critical</span>
-                <div className="w-3.5 h-3.5 md:w-4 md:h-4 rounded-full bg-red-500/20 flex items-center justify-center">
-                  <Zap className="w-2 h-2 md:w-2.5 md:h-2.5 text-red-400" />
-                </div>
-              </div>
-              <div className="text-lg md:text-xl font-bold text-red-400">{criticalCount}</div>
-              <div className="text-[7.5px] md:text-[8.5px] text-red-400/60 leading-tight">Both shifts overloaded</div>
-            </motion.div>
+          {/* Overloaded Buses Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
+            <AnimatePresence>
+              {overloadedBuses.map((bus, index) => {
+                const isCritical = bus.reason === 'both';
 
-            {/* High */}
-            <motion.div
-              whileHover={{ scale: 1.02 }}
-              className="bg-gradient-to-br from-amber-500/10 to-amber-900/20 border border-amber-500/30 rounded-xl px-5 py-1.5 md:px-6 md:py-2 cursor-pointer"
-            >
-              <div className="flex items-center justify-between mb-0.5 md:mb-1">
-                <span className="text-[7.5px] md:text-[9px] font-semibold text-amber-400 uppercase tracking-wide">High</span>
-                <div className="w-3.5 h-3.5 md:w-4 md:h-4 rounded-full bg-amber-500/20 flex items-center justify-center">
-                  <TrendingUp className="w-2 h-2 md:w-2.5 md:h-2.5 text-amber-400" />
-                </div>
-              </div>
-              <div className="text-lg md:text-xl font-bold text-amber-400">{highCount}</div>
-              <div className="text-[7.5px] md:text-[8.5px] text-amber-400/60 leading-tight">Single shift overloaded</div>
-            </motion.div>
-
-            {/* Total Affected */}
-            <motion.div
-              whileHover={{ scale: 1.02 }}
-              className="bg-gradient-to-br from-cyan-500/10 to-cyan-900/20 border border-cyan-500/30 rounded-xl px-5 py-1.5 md:px-6 md:py-2 cursor-pointer"
-            >
-              <div className="flex items-center justify-between mb-0.5 md:mb-1">
-                <span className="text-[7.5px] md:text-[9px] font-semibold text-cyan-400 uppercase tracking-wide">Total</span>
-                <div className="w-3.5 h-3.5 md:w-4 md:h-4 rounded-full bg-cyan-500/20 flex items-center justify-center">
-                  <Bus className="w-2 h-2 md:w-2.5 md:h-2.5 text-cyan-400" />
-                </div>
-              </div>
-              <div className="text-lg md:text-xl font-bold text-cyan-400">{overloadedBuses.length}</div>
-              <div className="text-[7.5px] md:text-[8.5px] text-cyan-400/60 leading-tight">Buses overloaded</div>
-            </motion.div>
-          </div>
-
-          {/* Bus Cards - Horizontal Scroll */}
-          <div className="relative">
-            <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-zinc-600 scrollbar-track-zinc-800/50">
-              <AnimatePresence>
-                {overloadedBuses.map((bus, index) => (
+                return (
                   <motion.div
                     key={bus.busId}
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    transition={{ delay: index * 0.05 }}
-                    onClick={() => setSelectedBus(selectedBus === bus.busId ? null : bus.busId)}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Manage ${bus.busNumber} (${bus.routeName}) in Reassignment Hub`}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ delay: index * 0.03 }}
+                    onClick={() => handleOpenBusReassignment(bus)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleOpenBusReassignment(bus);
+                      }
+                    }}
                     className={cn(
-                      "flex-shrink-0 w-[190px] md:w-56 rounded-xl border px-4.5 py-2 md:px-5.5 md:py-2.5 cursor-pointer transition-all duration-200",
-                      bus.reason === 'both'
-                        ? 'bg-gradient-to-br from-red-950/60 to-red-900/40 border-red-500/40 hover:border-red-400/60'
-                        : 'bg-gradient-to-br from-amber-950/40 to-amber-900/30 border-amber-500/30 hover:border-amber-400/50',
-                      selectedBus === bus.busId && 'ring-2 ring-purple-500/50'
+                      "group rounded-xl border p-4 cursor-pointer transition-colors space-y-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60",
+                      isCritical
+                        ? "bg-rose-50/45 dark:bg-[#231B20] border-rose-200/85 dark:border-rose-500/25 hover:bg-rose-50/80 dark:hover:bg-[#2B2027] hover:border-rose-300 dark:hover:border-rose-400/40"
+                        : "bg-stone-100/75 dark:bg-[#1E2128] border-amber-200/80 dark:border-amber-500/20 hover:bg-amber-50/60 dark:hover:bg-[#252831] hover:border-amber-300 dark:hover:border-amber-400/35",
+                      selectedBus === bus.busId && "ring-2 ring-amber-500/45 border-amber-500/50"
                     )}
                   >
                     {/* Bus Header */}
-                    <div className="flex items-start justify-between mb-2">
-                      <div className="flex items-center gap-1 md:gap-1.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         <div className={cn(
-                          "w-6 h-6 md:w-7 md:h-7 rounded-lg flex items-center justify-center",
-                          bus.reason === 'both'
-                            ? 'bg-red-500/20'
-                            : 'bg-amber-500/20'
+                          "w-9 h-9 rounded-xl border flex items-center justify-center shrink-0",
+                          isCritical
+                            ? "bg-rose-500/12 border-rose-500/20 text-rose-700 dark:text-rose-300"
+                            : "bg-amber-500/12 border-amber-500/20 text-amber-700 dark:text-amber-300"
                         )}>
-                          <Bus className={cn(
-                            "w-3 h-3 md:w-3.5 md:h-3.5",
-                            bus.reason === 'both' ? 'text-red-400' : 'text-amber-400'
-                          )} />
+                          <Bus className="w-4.5 h-4.5" />
                         </div>
-                        <div>
-                          <div className={cn(
-                            "text-[11px] md:text-xs font-bold",
-                            bus.reason === 'both' ? 'text-red-200' : 'text-amber-200'
-                          )}>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-800 dark:text-stone-100 truncate">
                             {bus.busNumber}
-                          </div>
-                          <div className="text-[8px] md:text-[9px] text-zinc-400 truncate max-w-[80px] md:max-w-none">{bus.routeName}</div>
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-stone-400 truncate mt-0.5">
+                            {bus.routeName}
+                          </p>
                         </div>
                       </div>
+
                       <Badge className={cn(
-                        "text-[6.5px] md:text-[7.5px] px-1 py-0.5 font-bold",
-                        bus.reason === 'both'
-                          ? 'bg-red-500 text-white'
-                          : 'bg-amber-500 text-white'
+                        "text-[11px] px-2.5 py-0.5 font-semibold shrink-0 border",
+                        isCritical
+                          ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25 hover:bg-rose-500/12"
+                          : "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25 hover:bg-amber-500/12"
                       )}>
-                        {bus.reason === 'both' ? 'CRITICAL' : 'HIGH'}
+                        {isCritical ? 'Critical' : 'High'}
                       </Badge>
                     </div>
 
-                    {/* Load Bars */}
-                    <div className="space-y-1.5">
-                      {/* Morning */}
+                    {/* Shift Load Bars */}
+                    <div className="space-y-3">
                       {(bus.shift === 'Morning' || bus.shift === 'Both') && (
-                        <div>
-                          <div className="flex justify-between text-[9px] mb-0.5">
-                            <span className={cn(
-                              "font-medium",
-                              bus.morningCount > bus.capacity ? 'text-orange-400' : 'text-zinc-400'
-                            )}>
-                              🌅 Morning
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs sm:text-sm">
+                            <span className="font-medium text-slate-700 dark:text-stone-300">
+                              Morning
                             </span>
                             <span className={cn(
                               "font-bold",
-                              bus.morningCount > bus.capacity ? 'text-orange-400' : 'text-zinc-400'
+                              bus.morningCount >= bus.capacity
+                                ? "text-red-600 dark:text-red-400"
+                                : "text-slate-800 dark:text-stone-100"
                             )}>
-                              {bus.morningCount}/{bus.capacity}
+                              {bus.morningCount} / {bus.capacity}
                             </span>
                           </div>
-                          <div className="w-full bg-zinc-800 rounded-full h-1 overflow-hidden">
+                          <div className="w-full h-2 rounded-full bg-slate-200/85 dark:bg-stone-700/60 overflow-hidden">
                             <motion.div
                               initial={{ width: 0 }}
                               animate={{ width: `${Math.min((bus.morningCount / bus.capacity) * 100, 100)}%` }}
-                              transition={{ duration: 0.5, delay: index * 0.05 }}
+                              transition={{ duration: 0.45, delay: index * 0.03 }}
                               className={cn(
                                 "h-full rounded-full",
-                                bus.morningCount > bus.capacity
-                                  ? 'bg-gradient-to-r from-red-500 to-orange-500'
-                                  : 'bg-gradient-to-r from-zinc-600 to-zinc-500'
+                                getLoadBarClass(bus.morningCount, bus.capacity)
                               )}
                             />
                           </div>
                         </div>
                       )}
 
-                      {/* Evening */}
                       {(bus.shift === 'Evening' || bus.shift === 'Both') && (
-                        <div>
-                          <div className="flex justify-between text-[9px] mb-0.5">
-                            <span className={cn(
-                              "font-medium",
-                              bus.eveningCount > bus.capacity ? 'text-blue-400' : 'text-zinc-400'
-                            )}>
-                              🌙 Evening
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs sm:text-sm">
+                            <span className="font-medium text-slate-700 dark:text-stone-300">
+                              Evening
                             </span>
                             <span className={cn(
                               "font-bold",
-                              bus.eveningCount > bus.capacity ? 'text-blue-400' : 'text-zinc-400'
+                              bus.eveningCount >= bus.capacity
+                                ? "text-red-600 dark:text-red-400"
+                                : "text-slate-800 dark:text-stone-100"
                             )}>
-                              {bus.eveningCount}/{bus.capacity}
+                              {bus.eveningCount} / {bus.capacity}
                             </span>
                           </div>
-                          <div className="w-full bg-zinc-800 rounded-full h-1 overflow-hidden">
+                          <div className="w-full h-2 rounded-full bg-slate-200/85 dark:bg-stone-700/60 overflow-hidden">
                             <motion.div
                               initial={{ width: 0 }}
                               animate={{ width: `${Math.min((bus.eveningCount / bus.capacity) * 100, 100)}%` }}
-                              transition={{ duration: 0.5, delay: index * 0.05 + 0.1 }}
+                              transition={{ duration: 0.45, delay: index * 0.03 + 0.05 }}
                               className={cn(
                                 "h-full rounded-full",
-                                bus.eveningCount > bus.capacity
-                                  ? 'bg-gradient-to-r from-blue-500 to-indigo-500'
-                                  : 'bg-gradient-to-r from-zinc-600 to-zinc-500'
+                                getLoadBarClass(bus.eveningCount, bus.capacity)
                               )}
                             />
                           </div>
@@ -348,56 +345,43 @@ export default function HighLoadAlert({ role, className = '' }: HighLoadAlertPro
                       )}
                     </div>
 
-                    {/* Overload Info */}
-                    <div className="flex items-center justify-between mt-1.5 pt-1.5 border-t border-zinc-700/50">
-                      <div className={cn(
-                        "text-[9px] font-bold flex items-center gap-1",
-                        bus.reason === 'both' ? 'text-red-400' : 'text-amber-400'
+                    {/* Bus Footer */}
+                    <div className={cn(
+                      "pt-3 border-t flex items-center justify-between text-xs sm:text-sm font-semibold",
+                      isCritical
+                        ? "border-rose-200/70 dark:border-rose-500/15"
+                        : "border-amber-200/70 dark:border-amber-500/15"
+                    )}>
+                      <span className={cn(
+                        "inline-flex items-center gap-1.5",
+                        isCritical ? "text-rose-700 dark:text-rose-300" : "text-amber-700 dark:text-amber-300"
                       )}>
-                        <Users className="w-2.5 h-2.5" />
+                        <Users className="w-4 h-4" />
                         {bus.overloadCount} over capacity
-                      </div>
-                      <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-500 dark:text-stone-400 transition-transform group-hover:translate-x-0.5" />
                     </div>
                   </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
+                );
+              })}
+            </AnimatePresence>
           </div>
+        </div>
 
-          {/* Footer */}
-          <div className="flex items-center justify-between text-[7px] md:text-[9px] text-zinc-400 mt-2 md:mt-2.5 pt-1.5 md:pt-2 border-t border-zinc-700/50">
-            <div className="flex items-center gap-1.5">
-              <div className="relative">
-                <div className="w-1.5 h-1.5 md:w-2 md:h-2 bg-emerald-500 rounded-full" />
-                <div className="absolute inset-0 w-1.5 h-1.5 md:w-2 md:h-2 bg-emerald-500 rounded-full animate-ping opacity-75" />
-              </div>
-              <span>Real-time monitoring active</span>
-            </div>
-            <span className="font-bold text-amber-400">
-              {totalStudents} students need reassignment
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-amber-200/70 dark:border-amber-500/15 bg-amber-100/35 dark:bg-stone-950/45 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm">
+          <div className="flex items-center gap-2 text-slate-600 dark:text-stone-400">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
             </span>
+            <span>Real-time monitoring active</span>
           </div>
-        </CardContent>
-      </Card>
-
-      {/* Custom Scrollbar Styles */}
-      <style jsx global>{`
-        .scrollbar-thin::-webkit-scrollbar {
-          height: 6px;
-        }
-        .scrollbar-thin::-webkit-scrollbar-track {
-          background: rgba(39, 39, 42, 0.5);
-          border-radius: 3px;
-        }
-        .scrollbar-thin::-webkit-scrollbar-thumb {
-          background: rgba(113, 113, 122, 0.6);
-          border-radius: 3px;
-        }
-        .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-          background: rgba(161, 161, 170, 0.7);
-        }
-      `}</style>
-    </motion.div>
+          <span className="font-semibold text-amber-800 dark:text-amber-300">
+            {totalStudents} {totalStudents === 1 ? 'student needs' : 'students need'} reassignment
+          </span>
+        </div>
+      </div>
+    </motion.section>
   );
 }

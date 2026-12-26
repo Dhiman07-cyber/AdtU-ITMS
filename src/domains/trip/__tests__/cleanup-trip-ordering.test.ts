@@ -40,118 +40,42 @@ vi.mock('@/lib/services/location-write-throttle', () => ({
   clearTripBreadcrumbCache: vi.fn(),
 }));
 
+import { clearInMemoryLastLocation } from '@/domains/gps/services/gps-pipeline.service';
 import { cleanupTrip } from '../services/trip-cleanup.service';
 
-describe('WAIT-003: cleanupTrip — broadcast/delete ordering', () => {
+describe('cleanupTrip — committed flag removals', () => {
+  const trip = { driverId: 'd1', busId: 'b1', tripId: 't1' };
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('broadcasts removal events for flags that were actually deleted', async () => {
-    const deletedFlags = [
-      { id: 'f1', student_uid: 's1', bus_id: 'b1' },
-      { id: 'f2', student_uid: 's2', bus_id: 'b1' },
-    ];
-
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'waiting_flags') {
-        const chain: any = {};
-        chain.eq = vi.fn(() => chain);
-        chain.in = vi.fn(() => chain);
-        chain.select = vi.fn().mockResolvedValue({ data: deletedFlags, error: null });
-        return {
-          delete: vi.fn(() => chain),
-        };
-      }
-      if (table === 'device_sessions') {
-        return {
-          delete: vi.fn(() => ({
-            eq: vi.fn().mockResolvedValue({ data: null, error: null }),
-          })),
-        };
-      }
-      return { delete: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ data: null, error: null }) })) };
+  it('evicts the ended trip before broadcasting each committed removal', async () => {
+    await cleanupTrip({
+      ...trip,
+      removedFlags: [
+        { id: 'f1', student_uid: 's1', bus_id: 'b1' },
+        { id: 'f2', student_uid: 's2', bus_id: 'b1' },
+      ],
     });
 
-    await cleanupTrip({ driverId: 'd1', busId: 'b1', tripId: 't1' });
-
-    // Should broadcast waiting_flag_removed for each deleted flag
-    const removedCalls = mockEmitEvent.mock.calls.filter(
-      (c: any[]) => c[1] === 'waiting_flag_removed'
-    );
-    expect(removedCalls.length).toBe(4); // 2 flags × 2 channels (student + bus)
+    expect(clearInMemoryLastLocation).toHaveBeenCalledWith('b1', 't1');
+    expect(vi.mocked(clearInMemoryLastLocation).mock.invocationCallOrder[0])
+      .toBeLessThan(mockEmitEvent.mock.invocationCallOrder[0]);
+    expect(mockEmitEvent.mock.calls.map(([channel, event, body]) => [channel, event, body.flagId])).toEqual([
+      ['student_s1', 'waiting_flag_removed', 'f1'],
+      ['waiting_flags_b1', 'waiting_flag_removed', 'f1'],
+      ['student_s2', 'waiting_flag_removed', 'f2'],
+      ['waiting_flags_b1', 'waiting_flag_removed', 'f2'],
+    ]);
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 
-  it('does NOT broadcast for a flag that was created after the DELETE', async () => {
-    // Only f1 was actually deleted — f2 was created after the DELETE and wasn't affected
-    const onlyF1Deleted = [{ id: 'f1', student_uid: 's1', bus_id: 'b1' }];
+  it('leaves unrelated flags untouched and publishes nothing when none were removed', async () => {
+    await cleanupTrip({ ...trip, removedFlags: [] });
 
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'waiting_flags') {
-        const chain: any = {};
-        chain.eq = vi.fn(() => chain);
-        chain.in = vi.fn(() => chain);
-        chain.select = vi.fn().mockResolvedValue({ data: onlyF1Deleted, error: null });
-        return {
-          delete: vi.fn(() => chain),
-        };
-      }
-      if (table === 'device_sessions') {
-        return {
-          delete: vi.fn(() => ({
-            eq: vi.fn().mockResolvedValue({ data: null, error: null }),
-          })),
-        };
-      }
-      return { delete: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ data: null, error: null }) })) };
-    });
-
-    await cleanupTrip({ driverId: 'd1', busId: 'b1', tripId: 't1' });
-
-    const removedCalls = mockEmitEvent.mock.calls.filter(
-      (c: any[]) => c[1] === 'waiting_flag_removed'
-    );
-    // Only f1 was deleted → only f1 should be broadcast (1 flag × 2 channels = 2)
-    expect(removedCalls.length).toBe(2);
-    // Verify it's f1, not f2
-    expect(removedCalls[0][0]).toBe('student_s1');
-  });
-
-  it('returns empty deleted list when no flags exist — no broadcast', async () => {
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'waiting_flags') {
-        const chain: any = {};
-        chain.eq = vi.fn(() => chain);
-        chain.in = vi.fn(() => chain);
-        chain.select = vi.fn().mockResolvedValue({ data: [], error: null });
-        return {
-          delete: vi.fn(() => chain),
-        };
-      }
-      if (table === 'device_sessions') {
-        return {
-          delete: vi.fn(() => ({
-            eq: vi.fn().mockResolvedValue({ data: null, error: null }),
-          })),
-        };
-      }
-      return { delete: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ data: null, error: null }) })) };
-    });
-
-    await cleanupTrip({ driverId: 'd1', busId: 'b1', tripId: 't1' });
-
-    const removedCalls = mockEmitEvent.mock.calls.filter(
-      (c: any[]) => c[1] === 'waiting_flag_removed'
-    );
-    expect(removedCalls.length).toBe(0);
-  });
-
-  it('scopes late cleanup to the ended trip and preserves device sessions', async () => {
-    const select = vi.fn().mockResolvedValue({ data: [], error: null });
-    const eq = vi.fn(() => ({ select }));
-    mockFrom.mockReturnValue({ delete: () => ({ eq }) });
-    await cleanupTrip({ driverId: 'd1', busId: 'b1', tripId: 't1' });
-    expect(eq.mock.calls).toEqual([['trip_id', 't1']]);
-    expect(mockFrom).not.toHaveBeenCalledWith('device_sessions');
+    expect(clearInMemoryLastLocation).toHaveBeenCalledWith('b1', 't1');
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockEmitEvent).not.toHaveBeenCalled();
   });
 });

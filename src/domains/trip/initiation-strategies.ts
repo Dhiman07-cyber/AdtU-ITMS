@@ -3,7 +3,7 @@ import { parseQRPayload,validateQRContract } from './qr-contract';
 
 export interface InitiationInput {
   busId: string;
-  shift: 'Morning' | 'Evening';
+  shift: 'Morning' | 'Evening' | 'Both';
 }
 
 export type InitiationResult = {
@@ -22,7 +22,7 @@ export interface TripInitiationStrategy {
 export class ManualTripInitiationStrategy implements TripInitiationStrategy {
   readonly name = 'manual';
 
-  async resolve(input: { busId: string; shift: 'Morning' | 'Evening' }): Promise<InitiationResult> {
+  async resolve(input: { busId: string; shift: 'Morning' | 'Evening' | 'Both' }): Promise<InitiationResult> {
     if (!input.busId) return { success: false, error: 'busId is required' };
     if (!input.shift) return { success: false, error: 'shift is required' };
     return { success: true, data: { busId: input.busId, shift: input.shift } };
@@ -32,7 +32,7 @@ export class ManualTripInitiationStrategy implements TripInitiationStrategy {
 export class QRCodeTripInitiationStrategy implements TripInitiationStrategy {
   readonly name = 'qr';
 
-  async resolve(input: { rawQR: string; shift: 'Morning' | 'Evening' }): Promise<InitiationResult> {
+  async resolve(input: { rawQR: string; shift: 'Morning' | 'Evening' | 'Both' }): Promise<InitiationResult> {
     if (!input.rawQR) return { success: false, error: 'QR payload is required' };
     if (!input.shift) return { success: false, error: 'shift is required' };
 

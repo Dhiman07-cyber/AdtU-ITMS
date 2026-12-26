@@ -18,26 +18,24 @@ import { Tooltip,TooltipContent,TooltipProvider,TooltipTrigger } from "@/compone
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from "@/contexts/toast-context";
 import { signalCollectionRefresh } from '@/hooks/useEventDrivenRefresh';
-import { getAllBuses,getAllDrivers,getAllRoutes,getBusById } from "@/lib/dataService";
-import { Driver,Route } from "@/lib/types";
+import { getAllRoutes,getBusById } from "@/lib/dataService";
+import { Route } from "@/lib/types";
 import { AlertTriangle,Info } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { startTransition, use, useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
 
 interface Bus {
   id: string;
   busId: string;
   busNumber: string;
-  color: string;
   capacity: number;
-  assignedDriverId?: string;
-  driverUID?: string;
-  activeDriverId?: string;
   routeId: string;
   shift: string;
   status: string;
   activeTripId?: string;
+  morningLoad?: number;
+  eveningLoad?: number;
   load?: {
     morningCount: number;
     eveningCount: number;
@@ -47,9 +45,7 @@ interface Bus {
 type BusFormData = {
   busId: string;
   busNumber: string;
-  color: string;
   capacity: string;
-  driverUID: string;
   routeId: string;
   shift: string;
   status: string;
@@ -69,9 +65,7 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
   const [formData, setFormData] = useState<BusFormData>({
     busId: "",
     busNumber: "",
-    color: "",
     capacity: "55",
-    driverUID: "",
     routeId: "",
     shift: "",
     status: "active",
@@ -80,8 +74,6 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
   });
 
   const [routes, setRoutes] = useState<Route[]>([]);
-  const [drivers, setDrivers] = useState<Driver[]>([]);
-  const [buses, setBuses] = useState<any[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   // Confirmation Dialog
@@ -97,44 +89,34 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
   const fetchBusData = async () => {
     try {
       setLoading(true);
-      const [routesData, driversData, busResponse, busesData] = await Promise.all([
+      const [routesData, busResponse] = await Promise.all([
         getAllRoutes(),
-        getAllDrivers(),
         getBusById(id),
-        getAllBuses()
       ]);
 
-      startTransition(() => {
-        setRoutes(routesData);
-        setDrivers(driversData);
-        setBuses(busesData);
+      setRoutes(routesData);
 
-        if (busResponse) {
-          const bus = busResponse as unknown as Bus;
-          setBusData(bus);
+      if (busResponse) {
+        const bus = busResponse as unknown as Bus;
+        setBusData(bus);
 
-          const mLoad = bus.load?.morningCount || 0;
-          const eLoad = bus.load?.eveningCount || 0;
+        const mLoad = bus.morningLoad ?? bus.load?.morningCount ?? 0;
+        const eLoad = bus.eveningLoad ?? bus.load?.eveningCount ?? 0;
 
-          let displayId = bus.busId || bus.id;
-          if (displayId.startsWith('bus_')) displayId = displayId.replace('bus_', '');
+        let displayId = bus.busId || bus.id;
+        if (displayId.startsWith('bus_')) displayId = displayId.replace('bus_', '');
 
-          setFormData({
-            busId: displayId,
-            busNumber: bus.busNumber,
-            color: bus.color || "White",
-            capacity: bus.capacity.toString(),
-            driverUID: bus.assignedDriverId || bus.driverUID || bus.activeDriverId || "",
-            routeId: bus.routeId,
-            shift: bus.shift || "",
-            status: bus.status || "active",
-            morningLoad: mLoad.toString(),
-            eveningLoad: eLoad.toString()
-          });
-        }
-      });
-
-      if (!busResponse) {
+        setFormData({
+          busId: displayId,
+          busNumber: bus.busNumber,
+          capacity: bus.capacity.toString(),
+          routeId: bus.routeId ?? "",
+          shift: bus.shift || "",
+          status: bus.status || "active",
+          morningLoad: mLoad.toString(),
+          eveningLoad: eLoad.toString()
+        });
+      } else {
         addToast('Bus not found', 'error');
         router.push('/admin/buses');
       }
@@ -181,7 +163,6 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
     if (!formData.busNumber.trim()) newErrors.busNumber = "Required";
-    if (!formData.color.trim()) newErrors.color = "Required";
 
     // Capacity Check
     const cap = parseInt(formData.capacity);
@@ -195,7 +176,6 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
       newErrors.capacity = `Cannot be less than assigned students (${currentMembers})`;
     }
 
-    if (!formData.driverUID) newErrors.driverUID = "Required";
     if (!formData.routeId) newErrors.routeId = "Required";
     if (!formData.shift) newErrors.shift = "Required";
 
@@ -224,14 +204,9 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
     const changes: string[] = [];
     if (busData?.busNumber !== formData.busNumber) changes.push(`Bus ID: ${busData?.busNumber} -> ${formData.busNumber}`);
     if (busData?.capacity !== parseInt(formData.capacity)) changes.push(`Capacity: ${busData?.capacity} -> ${formData.capacity}`);
-    if (busData?.color !== formData.color) changes.push(`Color: ${busData?.color} -> ${formData.color}`);
     if (busData?.shift !== formData.shift) changes.push(`Shift: ${busData?.shift} -> ${formData.shift}`);
 
-    const oldDriver = busData?.assignedDriverId || busData?.driverUID;
-    if (oldDriver !== formData.driverUID) {
-      const dName = drivers.find(d => (d.uid || d.id) === formData.driverUID)?.fullName || "New Driver";
-      changes.push(`Driver: Reassigning to ${dName}`);
-    }
+    if (busData?.status !== formData.status) changes.push(`Status: ${busData?.status} -> ${formData.status}`);
 
     if (busData?.routeId !== formData.routeId) {
       const rName = routes.find(r => (r.routeId || r.id) === formData.routeId)?.routeName || "New Route";
@@ -267,9 +242,7 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
         body: JSON.stringify({
           busId: id,
           busNumber: formData.busNumber,
-          color: formData.color,
           capacity: parseInt(formData.capacity),
-          driverUID: formData.driverUID,
           routeId: formData.routeId,
           shift: formData.shift,
           status: formData.status,
@@ -380,7 +353,7 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
             <AlertTriangle className="h-4 w-4" />
             <AlertTitle>Active Trip in Progress</AlertTitle>
             <AlertDescription>
-              Some fields (Driver, Route) are locked until the current trip ends.
+              Bus configuration is locked until the current trip ends.
             </AlertDescription>
           </Alert>
         )}
@@ -406,46 +379,9 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
                 {errors.busNumber && <p className="text-red-500 text-[10px] mt-0.5">{errors.busNumber}</p>}
               </div>
 
-              {/* Color */}
-              <div>
-                <Label htmlFor="color" className="block text-xs font-medium text-gray-300 mb-1">Color <span className="text-red-500">*</span></Label>
-                <Select value={formData.color} onValueChange={(val) => handleInputChange('color', val)}>
-                  <SelectTrigger className="border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white">
-                    <SelectValue placeholder="Select Color" />
-                  </SelectTrigger>
-                  <SelectContent position="popper" side="bottom" align="start">
-                    <SelectItem value="White">White</SelectItem>
-                    <SelectItem value="Yellow">Yellow</SelectItem>
-                  </SelectContent>
-                </Select>
-                {errors.color && <p className="text-red-500 text-[10px] mt-0.5">{errors.color}</p>}
-              </div>
-
-              {/* Driver - Disabled if active trip */}
-              <div>
-                <Label htmlFor="driver" className="block text-xs font-medium text-gray-300 mb-1">
-                  Driver <span className="text-red-500">*</span>
-                  {activeTripWarning && <span className="ml-2 text-[10px] text-amber-500">Locked (Active Trip)</span>}
-                </Label>
-                <Select
-                  value={formData.driverUID}
-                  onValueChange={(val) => handleInputChange('driverUID', val)}
-                  disabled={!!busData?.activeTripId}
-                >
-                  <SelectTrigger className={`border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white ${busData?.activeTripId ? 'opacity-50 cursor-not-allowed' : ''}`}>
-                    <SelectValue placeholder="Select Driver" />
-                  </SelectTrigger>
-                  <SelectContent position="popper" side="bottom" align="start" className="max-h-80 bg-gray-900 border-gray-700">
-                    <div className="px-2 py-1.5 text-xs font-bold text-yellow-500 uppercase tracking-wider bg-gray-800/50">
-                      Reserved
-                    </div>
-                    {drivers.filter(d => !d.busId || d.busId === formData.busId || d.busId === id || d.uid === formData.driverUID).map(driver => (
-                      <SelectItem key={driver.uid} value={driver.uid || ''}>{driver.fullName || driver.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {errors.driverUID && <p className="text-red-500 text-[10px] mt-0.5">{errors.driverUID}</p>}
-              </div>
+              <p className="text-sm text-slate-600 dark:text-gray-300">
+                Change the assigned driver in <Link className="underline" href="/moderator/driver-assignment">Driver Assignment</Link>.
+              </p>
 
               {/* Capacity */}
               <div>
@@ -478,10 +414,10 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
                 <div className="relative flex items-center">
                   <Select
                     value={formData.routeId}
-                    onValueChange={(val) => handleInputChange('routeId', val)}
+                    onValueChange={(val) => { if (val) handleInputChange('routeId', val); }}
                     disabled={!!busData?.activeTripId}
                   >
-                    <SelectTrigger className={`flex-1 border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white pr-14 ${busData?.activeTripId ? 'opacity-50 cursor-not-allowed' : ''}`}>
+                    <SelectTrigger id="route" className={`flex-1 border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white pr-14 ${busData?.activeTripId ? 'opacity-50 cursor-not-allowed' : ''}`}>
                       <SelectValue placeholder="Select Route" />
                     </SelectTrigger>
                     <SelectContent position="popper" side="bottom" align="start" className="max-h-60">
@@ -518,7 +454,7 @@ export default function EditBusPage({ params }: { params: Promise<{ id: string }
               <div>
                 <Label htmlFor="status" className="block text-xs font-medium text-gray-300 mb-1">Status <span className="text-red-500">*</span></Label>
                 <Select value={formData.status} onValueChange={(val) => handleInputChange('status', val)}>
-                  <SelectTrigger className="border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white">
+                  <SelectTrigger id="status" className="border-2 border-gray-300 dark:border-white/10 focus:border-blue-500 dark:focus:border-blue-400 bg-white dark:bg-gray-800 text-gray-900 dark:text-white">
                     <SelectValue placeholder="Select Status" />
                   </SelectTrigger>
                   <SelectContent position="popper" side="bottom" align="start">

@@ -77,6 +77,9 @@ const STUDENT_FIELD_MAP: Record<string, string> = {
   durationYears: 'session_duration',
   sessionStartYear: 'session_start_year',
   sessionEndYear: 'session_end_year',
+  academicPolicyRevisionId: 'academic_policy_revision_id',
+  academicPolicySnapshot: 'academic_policy_snapshot',
+  academicPolicyBoundAt: 'academic_policy_bound_at',
   semester: 'semester',
   validUntil: 'valid_until',
   softBlock: 'soft_block',
@@ -140,6 +143,9 @@ function pgRowToStudent(row: Record<string, any>): Student {
     sessionDuration: row.session_duration,
     sessionStartYear: row.session_start_year,
     sessionEndYear: row.session_end_year,
+    academicPolicyRevisionId: row.academic_policy_revision_id || undefined,
+    academicPolicySnapshot: row.academic_policy_snapshot || undefined,
+    academicPolicyBoundAt: row.academic_policy_bound_at || undefined,
     semester: row.semester,
     validUntil: row.valid_until,
     softBlock: row.soft_block,
@@ -621,15 +627,18 @@ export async function pgGetBusOccupancyStats(): Promise<{
     if (!data || data.length === 0) break;
 
     for (const row of data) {
-      const isActive = row.status === 'active' || (['soft_blocked', 'pending_deletion'].includes(row.status) && !row.seat_released_at);
+      const isActive =
+        !row.seat_released_at &&
+        (row.status === 'active' || ['soft_blocked', 'pending_deletion'].includes(row.status));
       if (!isActive || !row.bus_id) continue;
 
       if (!occupancy[row.bus_id]) {
         occupancy[row.bus_id] = { total: 0, morning: 0, evening: 0 };
       }
+      const normShift = String(row.shift || 'Morning').trim().toLowerCase();
       occupancy[row.bus_id].total += 1;
-      if (row.shift === 'Morning') occupancy[row.bus_id].morning += 1;
-      if (row.shift === 'Evening') occupancy[row.bus_id].evening += 1;
+      if (normShift === 'morning' || normShift === 'both') occupancy[row.bus_id].morning += 1;
+      if (normShift === 'evening' || normShift === 'both') occupancy[row.bus_id].evening += 1;
 
       if (row.stop_name) {
         if (!stops[row.bus_id]) stops[row.bus_id] = {};

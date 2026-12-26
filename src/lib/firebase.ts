@@ -1,15 +1,16 @@
-// Import the functions you need from the SDKs you need
-import { getApp,getApps,initializeApp } from 'firebase/app';
-import { 
-  browserLocalPersistence, 
-  browserPopupRedirectResolver, 
-  getAuth, 
-  indexedDBLocalPersistence, 
-  initializeAuth 
+// Import only the Firebase SDKs actually needed at boot (app + auth).
+// Firestore, Storage, and Messaging are NOT eagerly bundled here because
+// data is served via PostgreSQL/Supabase APIs and FCM is lazily loaded for students only.
+import { getApp, getApps, initializeApp } from 'firebase/app';
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  connectAuthEmulator,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
 } from 'firebase/auth';
-import { Firestore,getFirestore } from 'firebase/firestore';
-import { getMessaging,Messaging } from 'firebase/messaging';
-import { getStorage } from 'firebase/storage';
+import { validateAuthEmulator } from './firebase-emulator-config';
 
 // Your web app's Firebase configuration
 const firebaseConfig = {
@@ -22,16 +23,15 @@ const firebaseConfig = {
   measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID,
 };
 
-// Initialize Firebase Client SDK (Auth, Firestore, Messaging, Storage)
+// Initialize Firebase Client SDK (App + Auth only)
 let app: ReturnType<typeof getApp>;
 let auth: ReturnType<typeof getAuth>;
-let db: Firestore;
-let storage: ReturnType<typeof getStorage>;
-let messaging: Messaging;
+const db: any = null;
+const storage: any = null;
+const messaging: any = null;
 
 try {
   if (typeof window !== 'undefined') {
-    // Browser environment initialization
     app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
     try {
       // Use indexedDBLocalPersistence with automatic fallback to browserLocalPersistence (localStorage).
@@ -43,40 +43,20 @@ try {
     } catch {
       auth = getAuth(app);
     }
+    const emulatorHost = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;
+    if (validateAuthEmulator(emulatorHost, firebaseConfig.projectId, process.env.NODE_ENV) && !auth.emulatorConfig) {
+      connectAuthEmulator(auth, `http://${emulatorHost}`);
+    }
     auth.useDeviceLanguage();
-
-    try {
-      db = getFirestore(app);
-    } catch (e: any) {
-      db = null as any;
-    }
-
-    try {
-      storage = getStorage(app);
-    } catch (e: any) {
-      storage = null as any;
-    }
-
-    try {
-      messaging = getMessaging(app);
-    } catch (e: any) {
-      messaging = null as any;
-    }
   } else {
     // Server-side environment: Client SDK services default to null (server uses firebase-admin)
     app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
     auth = getAuth(app);
-    db = null as any;
-    storage = null as any;
-    messaging = null as any;
   }
-} catch (error: any) {
+} catch {
   app = null as any;
   auth = null as any;
-  db = null as any;
-  storage = null as any;
-  messaging = null as any;
 }
 
-export { app,auth,db,messaging,storage };
+export { app, auth, db, messaging, storage };
 

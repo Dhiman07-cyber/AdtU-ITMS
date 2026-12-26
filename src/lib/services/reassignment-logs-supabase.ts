@@ -477,19 +477,23 @@ class ReassignmentLogsService {
                 .update({
                     status: 'committed',
                     changes: rollbackChanges,
+                    rollback_of: operationId,
                     meta: {
-                        rollbackOf: operationId,
                         revertedDocs,
                         completedAt: new Date().toISOString(),
                     },
                 })
                 .eq('operation_id', rollbackOpId);
 
-            // Mark original operation as rolled_back
-            await this.updateLogStatus(operationId, 'rolled_back', {
-                rolledBackBy: rollbackOpId,
-                rolledBackAt: new Date().toISOString(),
-            });
+            // Mark original operation as rolled_back using authoritative top-level columns
+            await this.getClient()
+                .from('reassignment_logs')
+                .update({
+                    status: 'rolled_back',
+                    rolled_back_by: rollbackOpId,
+                    rolled_back_at: new Date().toISOString(),
+                })
+                .eq('operation_id', operationId);
 
             return {
                 success: true,

@@ -8,7 +8,7 @@
  * Approval/rejection/renewal/reassignment stay in dataService and the
  * Application flow; this service covers student domain operations.
  */
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
 import { getTransportEntitlement,hasTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
@@ -108,7 +108,11 @@ export async function applyPaymentValidity(
 
   if (finalValidUntil) {
     try {
-      const deadlineConfig = await getDeadlineConfig();
+      const deadlineConfig = (student as any).academicPolicySnapshot;
+      if (!validateAcademicPolicy(deadlineConfig)) {
+        console.error(`[applyPaymentValidity] Refused to apply validity to ${studentUid}: no valid student-bound academic policy snapshot.`);
+        return false;
+      }
       const blockDates = computeBlockDatesFromValidUntil(finalValidUntil, deadlineConfig);
       softBlock = (typeof blockDates.softBlock === 'string' ? blockDates.softBlock : (blockDates.softBlock as any)?.toISOString());
       hardBlock = (typeof blockDates.hardBlock === 'string' ? blockDates.hardBlock : (blockDates.hardBlock as any)?.toISOString());

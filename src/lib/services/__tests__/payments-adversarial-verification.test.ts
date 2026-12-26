@@ -39,7 +39,7 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           paymentId: 'pay_no_start',
           studentUid: 'stud_1',
           amount: 5000,
-          method: 'Online',
+          method: 'Offline',
           status: 'Completed',
           sessionEndYear: 2027,
           durationYears: 1,
@@ -53,7 +53,7 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           paymentId: 'pay_no_end',
           studentUid: 'stud_1',
           amount: 5000,
-          method: 'Online',
+          method: 'Offline',
           status: 'Completed',
           sessionStartYear: 2026,
           durationYears: 1,
@@ -67,7 +67,7 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           paymentId: 'pay_invalid_order',
           studentUid: 'stud_1',
           amount: 5000,
-          method: 'Online',
+          method: 'Offline',
           status: 'Completed',
           sessionStartYear: 2027,
           sessionEndYear: 2026,
@@ -131,7 +131,9 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           status: 'Completed',
           sessionStartYear: 2026,
           sessionEndYear: 2027,
+          durationYears: 1,
           razorpayPaymentId: 'rzp_already_there',
+          razorpayOrderId: 'order_already_there',
         })
       ).rejects.toThrow('ALREADY_PROCESSED');
     });
@@ -165,6 +167,9 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           status: 'Completed',
           sessionStartYear: 2026,
           sessionEndYear: 2027,
+          durationYears: 1,
+          razorpayPaymentId: 'rzp_existing_pk',
+          razorpayOrderId: 'order_existing_pk',
         })
       ).rejects.toThrow('ALREADY_PROCESSED');
     });
@@ -208,7 +213,9 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           status: 'Completed',
           sessionStartYear: 2026,
           sessionEndYear: 2027,
+          durationYears: 1,
           razorpayPaymentId: 'rzp_new_capture',
+          razorpayOrderId: 'order_new_capture',
         })
       ).rejects.toThrow('DUPLICATE_SESSION_PAYMENT');
     });
@@ -251,6 +258,9 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           status: 'Completed',
           sessionStartYear: 2026,
           sessionEndYear: 2027,
+          durationYears: 1,
+          razorpayPaymentId: 'rzp_lookup_err',
+          razorpayOrderId: 'order_lookup_err',
         })
       ).rejects.toThrow(/PAYMENT_LOOKUP_FAILED/);
     });
@@ -289,7 +299,9 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
           status: 'Completed',
           sessionStartYear: 2026,
           sessionEndYear: 2027,
+          durationYears: 1,
           razorpayPaymentId: 'rzp_unrelated',
+          razorpayOrderId: 'order_unrelated',
         })
       ).rejects.toThrow('UNIQUE_CONSTRAINT_VIOLATION');
     });
@@ -326,6 +338,7 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
             pending_payments: '425',
             duplicate_refund_count: '50',
             unresolved_review_count: '25',
+            refund_denied_count: '0',
             total_revenue: '10000000',
             online_payments: '1500',
             offline_payments: '500',
@@ -357,11 +370,12 @@ describe('PaymentsSupabaseService — Final Adversarial Verification', () => {
         status: 'Completed',
         amount: 5000,
         method: 'Online',
+        currency: 'INR',
       }));
 
       // Page 2: 550 rows (200 Completed at 5,000, 100 Duplicate_Pending_Refund at 5,000, 50 Captured_Pending_Review at 5,000, 200 Pending)
       const page2 = [
-        ...Array.from({ length: 200 }, () => ({ status: 'Completed', amount: 5000, method: 'Offline' })),
+        ...Array.from({ length: 200 }, () => ({ status: 'Completed', amount: 5000, method: 'Offline', currency: 'INR' })),
         ...Array.from({ length: 100 }, () => ({ status: 'Duplicate_Pending_Refund', amount: 5000, method: 'Online' })),
         ...Array.from({ length: 50 }, () => ({ status: 'Captured_Pending_Review', amount: 5000, method: 'Online' })),
         ...Array.from({ length: 200 }, () => ({ status: 'Pending', amount: 5000, method: 'Online' })),

@@ -12,10 +12,12 @@ import { routeMessage, sendToSocket } from './socket-router';
 import { metricsService } from './metrics-service';
 import { logger } from './structured-logger';
 import { encode as encodeMsg } from './socket-encoder';
-import { checkRateLimit, clearRateLimitsFor } from './rate-limiter';
+import { allowSocketHandshake, checkRateLimit, clearRateLimitsFor } from './rate-limiter';
 import { validatePayload, validateMessage, checkReplay } from './message-validator';
 import { healthService } from './health-service';
+import { getSocketClientIp } from './client-ip';
 import { enqueueOffline, drainQueue } from './offline-queue';
+import { areShiftsCompatible } from '@/lib/utils/shift-utils';
 import crypto from 'crypto';
 
 const MAX_BATCH_SIZE = parseInt(process.env.BROADCAST_BATCH_SIZE || '100', 10);
@@ -25,6 +27,37 @@ const PRE_AUTH_BUFFER_LIMIT = 32;
  *  Prevents backpressure-induced silent drops in ws.send(). GPS payloads are ~200 bytes,
  *  so 16KB == ~80 queued events before we start shedding. */
 const MAX_BUFFERED_AMOUNT = 16 * 1024;
+
+const activeTripShiftByBus = new Map<string, string>();
+
+function extractBusKeyFromChannel(channel: string): string | null {
+  const m = channel.match(/^(?:bus:|bus_location_|trip-status-|waiting_flags_)(.+)$/);
+  return m ? m[1].trim().toLowerCase().replace(/^bus_/, '') : null;
+}
+
+function resolveBroadcastTripShift(channel: string, event: string, payload: Record<string, unknown>): string | null {
+  const busKey = extractBusKeyFromChannel(channel);
+  const payloadShift = typeof payload.shift === 'string' && payload.shift.trim() ? payload.shift.trim() : null;
+  if (busKey) {
+    if (event === 'trip_ended' || event === 'trip_superseded') {
+      activeTripShiftByBus.delete(busKey);
+    } else if (payloadShift && (event === 'trip_started' || event === 'bus_location_update')) {
+      activeTripShiftByBus.set(busKey, payloadShift);
+    }
+  }
+  return payloadShift ?? (busKey ? activeTripShiftByBus.get(busKey) ?? null : null);
+}
+
+function canDeliverToSubscriber(
+  entry: { session: { role: string; shift?: string } },
+  channel: string,
+  tripShift: string | null
+): boolean {
+  if (entry.session.role !== 'student') return true;
+  if (!extractBusKeyFromChannel(channel)) return true;
+  if (!tripShift) return true;
+  return Boolean(entry.session.shift) && areShiftsCompatible(entry.session.shift!, tripShift);
+}
 
 export class WebSocketServer {
   private wss: WsServer | null = null;
@@ -40,12 +73,13 @@ export class WebSocketServer {
       }
 
       const socketId = crypto.randomUUID();
-      // F-WS-06: Extract rightmost proxy-appended IP from X-Forwarded-For (matching HTTP INV-AUTH-006)
-      const xff = request.headers['x-forwarded-for'];
-      const xffRaw = Array.isArray(xff) ? xff[xff.length - 1] : xff;
-      const xffParts = xffRaw ? xffRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
-      const clientIp = xffParts.length > 0 ? xffParts[xffParts.length - 1] : undefined;
-      const ip = clientIp || request.socket?.remoteAddress || 'unknown';
+      const ip = getSocketClientIp(request);
+      if (!allowSocketHandshake(ip)) {
+        metricsService.inc('rateLimitBlocks');
+        metricsService.inc('connectionsRejected');
+        ws.close(1013, 'Connection rate limit exceeded');
+        return;
+      }
 
       ws.on('error', (err) => {
         metricsService.inc('errors');
@@ -185,16 +219,15 @@ export class WebSocketServer {
           // hijack another user's session under their own auth.
           const oldSession = sessionManager.findByReconnectToken(reconnectToken);
           if (oldSession && oldSession.uid === auth.uid) {
-            const savedChannels = new Set(oldSession.subscriptions);
             subscriptionManager.unsubscribeAll(oldSession.socketId, oldSession);
             const restored = sessionManager.restoreSession(reconnectToken, socketId);
             if (restored) {
+              // Do not blindly restore stale subscriptions; require client to re-subscribe
+              // on auth_ok so bus/shift/entitlement checks run against current state.
+              restored.subscriptions.clear();
               session = restored;
-              for (const ch of savedChannels) {
-                subscriptionManager.subscribe(socketId, ch, ws, session);
-              }
               metricsService.inc('reconnectsHandled');
-              logger.info('session_restored', { uid: auth.uid, socketId, restoredChannels: Array.from(savedChannels) });
+              logger.info('session_restored', { uid: auth.uid, socketId });
             }
           }
         }
@@ -334,10 +367,11 @@ export class WebSocketServer {
     }
 
     // Rate limiting: normal clients are throttled; authenticated internal server role is strictly exempt.
-    if (session.role !== 'server' && !checkRateLimit(ip, session.uid, session.socketId)) {
+    const rejectedBuckets = session.role === 'server' ? [] : checkRateLimit(ip, session.uid, session.socketId, parsed.type);
+    if (rejectedBuckets.length) {
       metricsService.inc('rateLimitBlocks');
       metricsService.inc('errors');
-      logger.warn('rate_limit_blocked', { uid: session.uid, role: session.role, ip, socketId: session.socketId });
+      logger.warn('rate_limit_blocked', { uid: session.uid, role: session.role, ip, socketId: session.socketId, rejectedBuckets });
       sendToSocket(ws, { type: 'error', message: 'Rate limit exceeded' });
       return;
     }
@@ -378,15 +412,17 @@ export class WebSocketServer {
       }
       return;
     }
+    const tripShift = resolveBroadcastTripShift(channel, event, payload);
     const msg = encodeMsg({ type: 'message', channel, event, payload });
     let sent = 0;
 
     for (const socketId of subscriberIds) {
       const entry = connectionRegistry.get(socketId);
-      // Send only to sockets that are OPEN and not already saturated. A socket
-      // whose writable buffer is full will silently drop (or delay) additional
-      // frames — enqueueOffline gives the message a durable retry path instead.
-      if (entry && entry.ws.readyState === entry.ws.OPEN && entry.ws.bufferedAmount < MAX_BUFFERED_AMOUNT) {
+      if (!entry) continue;
+      if (!canDeliverToSubscriber(entry, channel, tripShift)) continue;
+      // GPS has a current-state snapshot. A slow business-event subscriber
+      // reconnects to drain queued events and reconcile against that state.
+      if (entry.ws.readyState === entry.ws.OPEN && entry.ws.bufferedAmount < MAX_BUFFERED_AMOUNT) {
         entry.ws.send(msg, (err: Error | undefined) => {
           if (err) {
             metricsService.inc('errors');
@@ -400,8 +436,9 @@ export class WebSocketServer {
           }
         });
         sent++;
-      } else if (entry) {
+      } else if (entry && event !== 'bus_location_update') {
         enqueueOffline(entry.session.uid, channel, event, payload);
+        if (entry.ws.readyState === entry.ws.OPEN) entry.ws.close(1013, 'Reconnect to refresh state');
       }
     }
 
@@ -416,10 +453,20 @@ export class WebSocketServer {
       return;
     }
 
+    const expandedChannels: string[] = [];
+    for (const ch of channels) {
+      expandedChannels.push(ch);
+      if (ch.startsWith('bus_location_')) {
+        expandedChannels.push(`bus:${ch.slice('bus_location_'.length)}`);
+      } else if (ch.startsWith('bus:')) {
+        expandedChannels.push(`bus_location_${ch.slice('bus:'.length)}`);
+      }
+    }
+
     // Build a map: socketId → the channel it subscribed through.
     // A socket may appear in multiple channels; use the first match (deterministic).
     const socketToChannel = new Map<string, string>();
-    for (const channel of channels) {
+    for (const channel of expandedChannels) {
       const subs = Array.from(subscriptionManager.getSubscribers(channel));
       for (const sid of subs) {
         if (!socketToChannel.has(sid)) {
@@ -428,10 +475,13 @@ export class WebSocketServer {
       }
     }
 
+    const tripShift = channels.length > 0 ? resolveBroadcastTripShift(channels[0], event, payload) : null;
     let sent = 0;
     for (const [socketId, channel] of socketToChannel) {
       const entry = connectionRegistry.get(socketId);
-      if (entry && entry.ws.readyState === entry.ws.OPEN && entry.ws.bufferedAmount < MAX_BUFFERED_AMOUNT) {
+      if (!entry) continue;
+      if (!canDeliverToSubscriber(entry, channel, tripShift)) continue;
+      if (entry.ws.readyState === entry.ws.OPEN && entry.ws.bufferedAmount < MAX_BUFFERED_AMOUNT) {
         // Encode with the subscriber's own channel so client routing fires correctly.
         const msg = encodeMsg({ type: 'message', channel, event, payload });
         entry.ws.send(msg, (err: Error | undefined) => {
@@ -441,8 +491,9 @@ export class WebSocketServer {
           }
         });
         sent++;
-      } else if (entry) {
+      } else if (entry && event !== 'bus_location_update') {
         enqueueOffline(entry.session.uid, channel, event, payload);
+        if (entry.ws.readyState === entry.ws.OPEN) entry.ws.close(1013, 'Reconnect to refresh state');
       }
     }
 

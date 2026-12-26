@@ -1,5 +1,5 @@
-import { checkBusCapacity,getAllBuses } from '@/domains/fleet/services/fleet.service';
-import { getAll as getAllRoutes } from '@/domains/route/services/route.service';
+import { checkBusCapacity } from '@/domains/fleet/services/fleet.service';
+import { getCachedBuses, getCachedRoutes } from '@/domains/fleet/services/capacity-cache';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { applyRateLimit,createRateLimitId,RateLimits } from '@/lib/security/rate-limiter';
 import { handleApiError } from '@/lib/security/safe-error';
@@ -43,40 +43,6 @@ export async function GET(request: NextRequest) {
   } catch (error: any) {
     return NextResponse.json(handleApiError(error, 'buses-capacity-get', 'Failed to check capacity'), { status: 500 });
   }
-}
-
-interface CacheEntry<T> {
-  data: T;
-  expiresAt: number;
-}
-let cachedRoutes: CacheEntry<any[]> | null = null;
-let cachedBuses: CacheEntry<any[]> | null = null;
-const CACHE_TTL_MS = 30_000;
-
-export function invalidateCapacityCache(): void {
-  cachedRoutes = null;
-  cachedBuses = null;
-}
-export const invalidateCapacityRouteCache = invalidateCapacityCache;
-
-async function getCachedRoutes(): Promise<any[]> {
-  const now = Date.now();
-  if (cachedRoutes && cachedRoutes.expiresAt > now) {
-    return cachedRoutes.data;
-  }
-  const routes = await getAllRoutes();
-  cachedRoutes = { data: routes, expiresAt: now + CACHE_TTL_MS };
-  return routes;
-}
-
-async function getCachedBuses(): Promise<any[]> {
-  const now = Date.now();
-  if (cachedBuses && cachedBuses.expiresAt > now) {
-    return cachedBuses.data;
-  }
-  const buses = await getAllBuses();
-  cachedBuses = { data: buses, expiresAt: now + CACHE_TTL_MS };
-  return buses;
 }
 
 /**

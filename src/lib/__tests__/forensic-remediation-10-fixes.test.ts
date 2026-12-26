@@ -111,7 +111,7 @@ describe('10 Forensic Remediations Suite', () => {
 
   // ── FIX 6: Coalesced Shared Snapshot & Driver Display ──────────────────────
   it('Fix 6: Driver display cache handles lookup and invalidation properly', async () => {
-    const { clearDriverDisplayCache } = await import('@/app/api/student/dashboard-data/route');
+    const { clearDriverDisplayCache } = await import('@/lib/services/driver-display-cache');
     expect(typeof clearDriverDisplayCache).toBe('function');
     clearDriverDisplayCache();
   });

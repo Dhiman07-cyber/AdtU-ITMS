@@ -6,6 +6,7 @@ import { ThemeProvider } from '@/components/theme-provider';
 import { AuthProvider } from '@/contexts/auth-context';
 import { NotificationProvider } from '@/contexts/NotificationContext';
 import { ToastProvider } from '@/contexts/toast-context';
+import { Toaster } from 'sonner';
 import { suppressConsoleWarnings } from '@/lib/console-suppress';
 import { Analytics as VercelAnalytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
@@ -76,10 +77,21 @@ export default function RootLayout({
     <html lang="en" className="min-h-full dark" suppressHydrationWarning>
 
       <head>
+        <style
+          dangerouslySetInnerHTML={{
+            __html: `html.itms-boot-redirecting,html.itms-boot-redirecting body{background:#05060e!important;overflow:hidden!important}html.itms-boot-redirecting body>*{visibility:hidden!important}html.itms-boot-redirecting::after{content:"";position:fixed;inset:0;margin:auto;width:72px;height:72px;background:url('/adtu-new-logo.svg') center/contain no-repeat;animation:itms-boot-pulse 1.5s ease-in-out infinite;z-index:2147483647}@keyframes itms-boot-pulse{0%,100%{opacity:1}50%{opacity:.45}}`,
+          }}
+        />
         <script
           id="itms-theme-script"
           dangerouslySetInnerHTML={{
             __html: `(function(){try{var t=localStorage.getItem('itms-theme')||'dark';if(t==='light'){document.documentElement.classList.remove('dark');document.documentElement.classList.add('light');document.documentElement.style.colorScheme='light';}else{document.documentElement.classList.add('dark');document.documentElement.classList.remove('light');document.documentElement.style.colorScheme='dark';}}catch(e){}})();`,
+          }}
+        />
+        <script
+          id="itms-boot-redirect-script"
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{if(location.pathname!=='/')return;var dest=null;var hint=localStorage.getItem('adtu_bus_session_hint');if(hint==='student'||hint==='driver'||hint==='admin'||hint==='moderator'){dest='/'+hint;}else if(hint==='apply'){dest='/apply/form';}if(!dest){var raw=localStorage.getItem('adtu_bus_user_data');if(raw){var u=JSON.parse(raw);var r=u&&u.role;if(r==='student'||r==='driver'||r==='admin'||r==='moderator'){dest='/'+r;}}}if(!dest){var st=localStorage.getItem('applicationState');var pending=localStorage.getItem('adtu_bus_pending_app')==='1';var needs=localStorage.getItem('adtu_bus_needs_app')==='1';var hasDraft=Boolean(localStorage.getItem('applicationDraft'));if(pending||needs||hasDraft||(st&&/^(draft|verified|submitted|pending|awaiting_verification|verified_upcoming|pending_seat_allocation)$/.test(st))){dest='/apply/form';}}if(dest){document.documentElement.classList.add('itms-boot-redirecting');location.replace(dest);setTimeout(function(){document.documentElement.classList.remove('itms-boot-redirecting');},4000);}}catch(e){}})();`,
           }}
         />
       </head>
@@ -103,6 +115,7 @@ export default function RootLayout({
                         </>
                       )}
                     </AppShell>
+                    <Toaster position="top-right" richColors closeButton />
                   </SmoothScrollProvider>
                 </NotificationProvider>
               </AuthProvider>

@@ -58,11 +58,23 @@ import {
   invalidateActiveTripCache
 } from '@/domains/gps/services/gps-persistence.service';
 
-import {
-  updateLiveBusLocation,
-  clearLiveBusLocation,
-  getLiveBusLocation
-} from '../../../../server/socket-router';
+import { readCurrentTripLocation, toTripLocationEvent } from '@/domains/gps/services/current-trip-location';
+
+const view = vi.hoisted(() => ({ row: null as any }));
+vi.mock('@/lib/supabase-server', () => ({
+  getSupabaseServer: () => ({
+    from: (name: string) => {
+      expect(name).toBe('current_trip_live_locations');
+      const query = {
+        select: () => query,
+        in: () => query,
+        eq: () => query,
+        maybeSingle: async () => ({ data: view.row, error: null }),
+      };
+      return query;
+    },
+  }),
+}));
 
 describe('Realtime & GPS Architecture Simplification — Verification Battery', () => {
   const bus1 = 'bus_arch_01';
@@ -70,9 +82,17 @@ describe('Realtime & GPS Architecture Simplification — Verification Battery', 
   const trip1 = 'trip_arch_01';
   const route1 = 'route_arch_01';
 
+  function seedCurrentFix(lat: number, lng: number) {
+    const timestamp = new Date().toISOString();
+    view.row = {
+      trip_id: trip1, bus_id: bus1, driver_id: driver1, ownership_generation: 7,
+      fix_time: timestamp, location: { lat, lng, timestamp, tripId: trip1 },
+    };
+  }
+
   beforeEach(() => {
     clearInMemoryLastLocation(bus1);
-    clearLiveBusLocation(bus1);
+    view.row = null;
   });
 
   // 1. Normal 3-second GPS flow
@@ -239,15 +259,14 @@ describe('Realtime & GPS Architecture Simplification — Verification Battery', 
   });
 
   // 8. Ended trip
-  it('8. ended trip: ensures memory and snapshot are cleared on trip termination', () => {
-    updateLiveBusLocation(bus1, { lat: 26.1445, lng: 91.7362, timestamp: new Date().toISOString() });
-    setInMemoryLastLocation(bus1, { lat: 26.1445, lng: 91.7362, timestamp: new Date().toISOString() } as any);
+  it('8. ended trip: clears legacy memory and returns no authoritative snapshot', async () => {
+    seedCurrentFix(26.1445, 91.7362);
+    setInMemoryLastLocation(bus1, view.row.location);
 
-    // Trip ends
-    clearLiveBusLocation(bus1);
+    view.row = null;
     clearInMemoryLastLocation(bus1);
 
-    expect(getLiveBusLocation(bus1)).toBeUndefined();
+    expect(await readCurrentTripLocation(bus1)).toBeNull();
     expect(getLastLocationForBus(bus1)).toBeNull();
   });
 
@@ -261,17 +280,12 @@ describe('Realtime & GPS Architecture Simplification — Verification Battery', 
   });
 
   // 10. WebSocket disconnect/reconnect
-  it('10. WebSocket disconnect/reconnect: serves immediate snapshot on reconnection', () => {
-    updateLiveBusLocation(bus1, {
-      lat: 26.1448,
-      lng: 91.7365,
-      speed: 40,
-      timestamp: new Date().toISOString(),
+  it('10. WebSocket reconnect reads a location with its ownership generation', async () => {
+    seedCurrentFix(26.1448, 91.7365);
+    const snapshot = await readCurrentTripLocation(bus1);
+    expect(snapshot && toTripLocationEvent(snapshot)).toMatchObject({
+      lat: 26.1448, busId: bus1, tripId: trip1, ownershipGeneration: 7,
     });
-
-    const snapshot = getLiveBusLocation(bus1);
-    expect(snapshot).toBeDefined();
-    expect(snapshot?.lat).toBe(26.1448);
   });
 
   // 11. Driver network interruption
@@ -301,21 +315,10 @@ describe('Realtime & GPS Architecture Simplification — Verification Battery', 
   });
 
   // 12. WebSocket server restart
-  it('12. WebSocket server restart: Next.js memory cache survives WS process lifecycle', () => {
-    setInMemoryLastLocation(bus1, {
-      lat: 26.1454,
-      lng: 91.7374,
-      timestamp: new Date().toISOString(),
-    } as any);
-
-    // Simulated WS restart purges WS cache
-    clearLiveBusLocation(bus1);
-    expect(getLiveBusLocation(bus1)).toBeUndefined();
-
-    // Student HTTP status still gets latest position from Next.js memory
-    const httpFallback = getLastLocationForBus(bus1);
-    expect(httpFallback).not.toBeNull();
-    expect(httpFallback?.lat).toBe(26.1454);
+  it('12. WebSocket restart leaves the authoritative snapshot available without process memory', async () => {
+    seedCurrentFix(26.1454, 91.7374);
+    expect(getLastLocationForBus(bus1)).toBeNull();
+    expect((await readCurrentTripLocation(bus1))?.location.lat).toBe(26.1454);
   });
 
   // 13. Simultaneous multiple buses (isolation)
@@ -351,19 +354,18 @@ describe('Realtime & GPS Architecture Simplification — Verification Battery', 
   });
 
   // 14. Multiple students watching same bus
-  it('14. multiple students watching same bus: serves identical snapshot to all subscribers', () => {
-    updateLiveBusLocation(bus1, { lat: 26.1460, lng: 91.7380, timestamp: new Date().toISOString() });
-    const student1View = getLiveBusLocation(bus1);
-    const student2View = getLiveBusLocation(bus1);
-
-    expect(student1View).toEqual(student2View);
+  it('14. multiple students watching the same bus read the same authoritative fix', async () => {
+    seedCurrentFix(26.1460, 91.7380);
+    const [first, second] = await Promise.all([readCurrentTripLocation(bus1), readCurrentTripLocation(bus1)]);
+    expect(first?.ownership_generation).toBe(7);
+    expect(first).toEqual(second);
   });
 
-  // 15. Trip end while students connected
-  it('15. trip end while students connected: live bus location cleared', () => {
-    updateLiveBusLocation(bus1, { lat: 26.1460, lng: 91.7380, timestamp: new Date().toISOString() });
-    clearLiveBusLocation(bus1);
-    expect(getLiveBusLocation(bus1)).toBeUndefined();
+  it('15. trip end while students connected does not fall back to the previous position', async () => {
+    seedCurrentFix(26.1460, 91.7380);
+    setInMemoryLastLocation(bus1, view.row.location);
+    view.row = null;
+    expect(await readCurrentTripLocation(bus1)).toBeNull();
   });
 
   // 16. Late GPS after trip end

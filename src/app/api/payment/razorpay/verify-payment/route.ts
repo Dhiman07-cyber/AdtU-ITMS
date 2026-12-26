@@ -1,4 +1,5 @@
 import { processCapturedPayment } from '@/lib/payment/payment.service';
+import { normalizeRazorpayOrderNotes } from '@/lib/payment/razorpay-order-notes';
 import {
     fetchOrderDetails,
     fetchPaymentDetails,
@@ -42,16 +43,6 @@ type OnlineTransactionRecord = {
     status: 'completed';
     purpose: 'new_registration' | 'renewal';
 };
-
-function noteString(notes: RazorpayNotes, key: string): string {
-    const value = notes[key];
-    return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-}
-
-function parseDuration(value: string): number {
-    const parsed = Number.parseInt(value || '1', 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-}
 
 function normalizePurpose(value: string): 'new_registration' | 'renewal' {
     const normalized = value.toLowerCase();
@@ -98,12 +89,14 @@ export const POST = withSecurity<VerifyPaymentBody>(
         }
 
         const trustedNotes = orderDetails.notes || {};
-        const trustedUserId = noteString(trustedNotes, 'userId');
-        const trustedEnrollmentId = noteString(trustedNotes, 'enrollmentId') || noteString(trustedNotes, 'studentId');
-        const trustedStudentName = noteString(trustedNotes, 'studentName') || noteString(trustedNotes, 'userName') || 'Unknown';
-        const trustedDurationYears = parseDuration(noteString(trustedNotes, 'durationYears'));
-        const trustedPurpose = normalizePurpose(noteString(trustedNotes, 'type') || noteString(trustedNotes, 'purpose'));
-        const trustedAmount = Number(orderDetails.amount || 0) / 100;
+        const normalizedNotes = normalizeRazorpayOrderNotes(trustedNotes);
+        const trustedUserId = normalizedNotes.userId;
+        const trustedEnrollmentId = normalizedNotes.enrollmentId;
+        const trustedStudentName = normalizedNotes.studentName || 'Unknown';
+        const trustedPurpose = normalizedNotes.orderType || normalizePurpose(normalizedNotes.rawPurpose);
+        const orderAmountPaise = Number(orderDetails.amount);
+        const paymentAmountPaise = Number(paymentDetails.amount);
+        const trustedAmount = orderAmountPaise / 100;
 
         if (!trustedUserId || trustedUserId !== auth.uid) {
             console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] User mismatch. trustedUserId:`, trustedUserId, `auth.uid:`, auth.uid);
@@ -122,7 +115,9 @@ export const POST = withSecurity<VerifyPaymentBody>(
         if (
             paymentDetails.id !== razorpay_payment_id ||
             paymentDetails.order_id !== razorpay_order_id ||
-            Number(paymentDetails.amount || 0) !== Number(orderDetails.amount || 0) ||
+            !Number.isSafeInteger(orderAmountPaise) || orderAmountPaise <= 0 ||
+            !Number.isSafeInteger(paymentAmountPaise) || paymentAmountPaise <= 0 ||
+            paymentAmountPaise !== orderAmountPaise ||
             !isOrderCurrencyValid ||
             !isPaymentCurrencyValid
         ) {

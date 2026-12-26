@@ -40,21 +40,24 @@ const FacultyDepartmentSelector: React.FC<FacultyDepartmentSelectorProps> = ({
   }, [initialFaculty, initialDepartment]);
 
   // Load all faculties when component mounts
-  useEffect(() => {
-    const loadAllFaculties = async () => {
-      try {
-        const faculties = await searchFaculties(''); // Empty query returns all faculties
-        setAllFaculties(faculties);
-        // Show all faculties when input is empty
-        if (!facultyInput.trim()) {
-          setFilteredFaculties(faculties);
-        }
-      } catch (error) {
-        console.error('Error loading faculties:', error);
+  const loadAllFaculties = async () => {
+    setLoadingFaculties(true);
+    try {
+      const faculties = await searchFaculties(''); // Empty query returns all faculties
+      setAllFaculties(faculties);
+      // Show all faculties when input is empty
+      if (!facultyInput.trim()) {
+        setFilteredFaculties(faculties);
       }
-    };
+    } catch (error) {
+      console.error('Error loading faculties:', error);
+    } finally {
+      setLoadingFaculties(false);
+    }
+  };
 
-    loadAllFaculties();
+  useEffect(() => {
+    void loadAllFaculties();
   }, []);
 
   // Filter faculties based on input
@@ -188,10 +191,10 @@ const FacultyDepartmentSelector: React.FC<FacultyDepartmentSelectorProps> = ({
             }}
             onFocus={handleFacultyFocus}
             placeholder="Select or search faculty..."
-            className="w-full text-xs h-10 bg-slate-50 dark:bg-transparent border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors"
+            className="w-full text-xs h-10 bg-white dark:bg-[#080a13] border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-colors"
           />
           {showFacultySuggestions && (
-            <div className="absolute z-20 w-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md shadow-xl dark:shadow-2xl overflow-hidden">
+            <div className="absolute z-20 w-full mt-1 bg-white dark:bg-[#0c0e1a] border border-slate-200 dark:border-slate-800 rounded-md shadow-xl dark:shadow-2xl overflow-hidden">
               <div className="h-48 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700">
                 {loadingFaculties ? (
                   <div className="px-3 py-4 text-center text-slate-500 text-[10px] flex flex-col items-center gap-2">
@@ -238,11 +241,11 @@ const FacultyDepartmentSelector: React.FC<FacultyDepartmentSelectorProps> = ({
             }}
             onFocus={handleDepartmentFocus}
             placeholder={facultySelected ? "Select or search department..." : "Choose faculty first..."}
-            className="w-full text-xs h-10 bg-slate-50 dark:bg-transparent border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full text-xs h-10 bg-white dark:bg-[#080a13] border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             disabled={!facultySelected}
           />
           {showDepartmentSuggestions && facultySelected && (
-            <div className="absolute z-20 w-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md shadow-xl dark:shadow-2xl overflow-hidden">
+            <div className="absolute z-20 w-full mt-1 bg-white dark:bg-[#0c0e1a] border border-slate-200 dark:border-slate-800 rounded-md shadow-xl dark:shadow-2xl overflow-hidden">
               <div className="h-48 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700">
                 {loadingDepartments ? (
                   <div className="px-3 py-4 text-center text-slate-500 text-[10px] flex flex-col items-center gap-2">

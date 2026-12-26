@@ -3,56 +3,38 @@ import { APP_NAME } from '@/config/runtime';
 import { getLegalConfig, getSystemConfig } from '@/domains/admin';
 import { ArrowLeft, Bookmark, Zap } from 'lucide-react';
 import Link from 'next/link';
-
-interface TermsSection {
-  id: string;
-  title: string;
-  content: string;
-}
-
-interface TermsConfig {
-  title: string;
-  sections: TermsSection[];
-}
+import { connection } from 'next/server';
 
 export default async function PrivacyPolicyPage() {
-  let config: TermsConfig | null = null;
-  let updatedAt: string | null = null;
+  await connection();
+  const [policy, sysConfig] = await Promise.all([
+    getLegalConfig('privacy').catch(() => {
+      console.error('Unable to read privacy policy');
+      return null;
+    }),
+    getSystemConfig().catch(() => null),
+  ]);
+  const appName = sysConfig?.data?.appName?.trim() || APP_NAME;
+  const rawConfig = policy?.data;
+  const config = rawConfig
+    ? JSON.parse(
+        JSON.stringify(rawConfig)
+          .replace(/AdtU Bus Services/gi, appName)
+          .replace(/AdtU ITMS/gi, appName)
+      )
+    : rawConfig;
+  const updatedAt = policy?.updatedAt;
 
-  try {
-    const privacyConfigResult = await getLegalConfig('privacy');
-    let rawConfig = privacyConfigResult.data;
-    updatedAt = privacyConfigResult.updatedAt;
-
-    try {
-      const systemConfigResult = await getSystemConfig();
-      const appName = systemConfigResult.data?.appName || APP_NAME;
-      if (rawConfig && typeof rawConfig === 'object') {
-        let configStr = JSON.stringify(rawConfig);
-        configStr = configStr.replace(/AdtU Bus Services/g, appName);
-        rawConfig = JSON.parse(configStr);
-      }
-    } catch {
-      // Graceful fallback
-    }
-
-    config = rawConfig as TermsConfig | null;
-  } catch (error) {
-    console.error('Failed to load privacy policy on server:', error);
-  }
-
-  const appName = APP_NAME;
-
-  if (!config) {
+  if (!config?.sections?.length) {
     return (
       <div className="flex-1 min-h-[calc(100dvh-120px)] flex items-center justify-center bg-[#08090C]">
         <div className="text-center p-8 rounded-3xl bg-white/[0.02] border border-white/5 max-w-sm mx-6 backdrop-blur-2xl">
           <div className="w-16 h-16 bg-red-500/10 rounded-2xl flex items-center justify-center mx-auto mb-6">
             <ArrowLeft className="text-red-500 h-6 w-6" />
           </div>
-          <h2 className="text-xl font-bold text-slate-200 tracking-tight">Sync Failed</h2>
+          <h2 className="text-xl font-bold text-slate-200 tracking-tight">Policy temporarily unavailable</h2>
           <p className="text-slate-500 mt-2 leading-relaxed text-sm">
-            Unable to retrieve policy documents.
+            Please reload this page to try again.
           </p>
           <Button asChild className="mt-6 bg-slate-800 hover:bg-slate-700 text-white h-11 px-6 rounded-xl font-bold transition-all">
             <Link href="/">Back to Dashboard</Link>

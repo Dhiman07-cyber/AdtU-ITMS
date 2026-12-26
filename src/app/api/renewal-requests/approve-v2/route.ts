@@ -1,6 +1,6 @@
 import * as Application from '@/domains/application';
+import { validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
 import { deleteAsset, extractPublicId } from '@/lib/cloudinary-server';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { checkRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
@@ -92,13 +92,14 @@ export async function POST(request: NextRequest) {
         const studentEmail = fd.studentEmail || app.email || app.applicantEmail;
         if (studentEmail) {
           try {
-            const deadlineConfig = await getDeadlineConfig().catch(() => null);
-            const endYear = ((app.formData as any)?.sessionEndYear as number) || (new Date().getFullYear() + 1);
+            const policy = (app as any).academicPolicySnapshot;
+            const endYear = Number(app.sessionEndYear || (app.formData as any)?.sessionEndYear);
             const durationYears = Number((app.formData as any)?.durationYears || 1);
             const startYear = endYear - durationYears;
-            const computedValidUntil = deadlineConfig
-              ? calculateValidUntilDate(startYear, durationYears, deadlineConfig)
-              : new Date(Date.UTC(endYear, 5, 30));
+            if (!validateAcademicPolicy(policy) || !Number.isInteger(endYear) || !Number.isInteger(startYear)) {
+              throw new Error('Renewal application has no authoritative academic policy and session.');
+            }
+            const computedValidUntil = calculateValidUntilDate(startYear, durationYears, policy);
 
             const { sendApplicationApprovedNotification } = await import('@/lib/services/admin-email.service');
             await sendApplicationApprovedNotification({

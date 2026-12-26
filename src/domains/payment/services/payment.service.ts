@@ -22,6 +22,8 @@ import {
 	rejectOfflinePayment,
 } from '@/lib/payment/payment.service';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
+import type { PaymentRecord } from '@/lib/services/payments-supabase';
+import { rupeesToPaise } from '@/lib/payment/fee-snapshot';
 
 export {
 	approveOfflinePayment,createOfflinePaymentAtApproval,createOnlinePayment,
@@ -42,6 +44,67 @@ export async function getPending() {
 
 export async function getById(paymentId: string) {
   return getPaymentByIdLegacy(paymentId);
+}
+
+/**
+ * Resolve provider-confirmed payment evidence for an application operation.
+ * The caller supplies the authenticated owner and the session the order was
+ * created for; client-supplied payment fields are never sufficient evidence.
+ */
+export async function getVerifiedOnlinePayment(input: {
+  paymentId?: string;
+  orderId?: string;
+  studentUid: string;
+  sessionStartYear?: number;
+  sessionEndYear?: number;
+  durationYears?: number;
+}): Promise<PaymentRecord | null> {
+  if (!input.studentUid || (!input.paymentId && !input.orderId)) return null;
+
+  const [byPaymentId, byRazorpayPaymentId, byOrderId] = await Promise.all([
+    input.paymentId ? paymentsSupabaseService.getPaymentById(input.paymentId) : Promise.resolve(null),
+    input.paymentId ? paymentsSupabaseService.getPaymentByRazorpayId(input.paymentId) : Promise.resolve(null),
+    input.orderId ? paymentsSupabaseService.getPaymentByRazorpayOrderId(input.orderId) : Promise.resolve(null),
+  ]);
+  const candidates = new Map<string, PaymentRecord>();
+  for (const record of [byPaymentId, byRazorpayPaymentId, byOrderId]) {
+    if (record?.payment_id) candidates.set(record.payment_id, record);
+  }
+  if (candidates.size !== 1) return null;
+
+  const payment = [...candidates.values()][0];
+  const amountPaise = rupeesToPaise(payment.amount) || 0;
+  if (
+    payment.status !== 'Completed' || payment.method !== 'Online' || payment.currency !== 'INR' ||
+    payment.student_uid !== input.studentUid || !payment.razorpay_payment_id || !payment.razorpay_order_id ||
+    !Number.isSafeInteger(amountPaise) || amountPaise <= 0 ||
+    (input.paymentId && payment.payment_id !== input.paymentId && payment.razorpay_payment_id !== input.paymentId) ||
+    (input.orderId && payment.razorpay_order_id !== input.orderId) ||
+    (input.sessionStartYear !== undefined && payment.session_start_year !== input.sessionStartYear) ||
+    (input.sessionEndYear !== undefined && payment.session_end_year !== input.sessionEndYear) ||
+    (input.durationYears !== undefined && payment.duration_years !== input.durationYears)
+  ) return null;
+
+  return payment;
+}
+
+export async function markVerifiedOnlineEntitlementActive(input: {
+  paymentId: string;
+  studentUid: string;
+  metadata: Record<string, unknown>;
+}): Promise<boolean> {
+  const payment = (await paymentsSupabaseService.getPaymentById(input.paymentId)) ||
+    (await paymentsSupabaseService.getPaymentByRazorpayId(input.paymentId));
+  if (
+    !payment || payment.status !== 'Completed' || payment.method !== 'Online' ||
+    payment.student_uid !== input.studentUid || !payment.razorpay_payment_id ||
+    rupeesToPaise(payment.amount) === null || payment.currency !== 'INR'
+  ) return false;
+
+  return paymentsSupabaseService.updatePaymentMetadata(payment.payment_id, {
+    ...input.metadata,
+    entitlement_status: 'active',
+  });
 }
 
 export async function getDetails(paymentId: string) {
@@ -76,6 +139,9 @@ export async function upsertApprovalPayment(input: {
   routeId?: string;
   metadata?: Record<string, unknown>;
 }): Promise<string | null> {
+  if (input.method === 'Online' && input.status === 'Completed') {
+    throw new Error('Online payment completion must come from verified provider capture evidence.');
+  }
   return paymentsSupabaseService.upsertPayment(input);
 }
 

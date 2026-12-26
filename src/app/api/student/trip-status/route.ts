@@ -6,6 +6,7 @@ import { getStudentProfileAndShift } from '@/lib/student-shift-resolver';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { isShiftCompatible, isMatchingBusId } from '@/lib/utils';
 import { getSharedBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
+import { recoverPickupPoint } from '@/domains/gps/services/recover-pickup-point';
 import { NextResponse } from 'next/server';
 
 /**
@@ -63,14 +64,18 @@ export const GET = withSecurity(
             }
         }
 
-        // Optimization 1: Singleflight deduplication & 3-second shared bus snapshot.
-        // If 60 students on the same bus reconnect or poll simultaneously, only 1 query
-        // hits PostgreSQL; the other 59 resolve in <0.05ms from memory.
-        const snapshot = await getSharedBusTripSnapshot(busId);
+        let snapshot: Awaited<ReturnType<typeof getSharedBusTripSnapshot>>;
+        try {
+            snapshot = await getSharedBusTripSnapshot(busId, true);
+        } catch (error) {
+            console.error('Could not load current trip status:', error);
+            return NextResponse.json({ error: 'Trip status is temporarily unavailable' }, { status: 503 });
+        }
 
         if (!snapshot.tripActive || !snapshot.tripData) {
             return NextResponse.json({
                 tripActive: false,
+                authorityGeneration: snapshot.authorityGeneration,
                 tripData: null,
                 activeWaitingFlag: null,
             });
@@ -81,6 +86,7 @@ export const GET = withSecurity(
             if (!studentProfile.shift || !isShiftCompatible(studentProfile.shift, snapshot.tripData.shift)) {
                 return NextResponse.json({
                     tripActive: false,
+                    authorityGeneration: snapshot.authorityGeneration,
                     tripData: null,
                     reason: 'shift_mismatch',
                     activeWaitingFlag: null,
@@ -88,15 +94,33 @@ export const GET = withSecurity(
             }
         }
 
-        let activeWaitingFlag: any = null;
+        let activeWaitingFlag = null;
+        let recentPickupOutcome = null;
+        let pickupStatus: 'available' | 'unavailable' = 'available';
         if (auth.role === 'student' && auth.uid) {
-            activeWaitingFlag = snapshot.activeFlagsByStudentUid?.[auth.uid] || null;
+            const flag = snapshot.activeFlagsByStudentUid?.[auth.uid];
+            if (flag) {
+                try {
+                    const point = await recoverPickupPoint(getSupabaseServer(), {
+                        id: flag.id, student_uid: auth.uid, bus_id: flag.busId, trip_id: snapshot.tripData.tripId,
+                    });
+                    if (point) activeWaitingFlag = { id: flag.id, studentUid: flag.studentUid, status: flag.status };
+                } catch {
+                    pickupStatus = 'unavailable';
+                }
+            } else {
+                const latest = snapshot.latestPickupByStudentUid?.[auth.uid];
+                if (latest) recentPickupOutcome = { id: latest.id, status: latest.status };
+            }
         }
 
         return NextResponse.json({
             tripActive: true,
+            authorityGeneration: snapshot.authorityGeneration,
             tripData: snapshot.tripData,
             activeWaitingFlag,
+            recentPickupOutcome,
+            pickupStatus,
         });
     },
     {

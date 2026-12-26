@@ -65,20 +65,27 @@ export async function GET(request: NextRequest) {
       reconciliation,
     };
 
-    // Durable, admin-visible summary of the whole sweep.
-    await createAuditEvent({
-      category: 'system',
-      action: 'integrity_sweep_completed',
-      summary: 'Integrity sweep completed',
-      severity: 'medium',
-      actor_id: SYSTEM_ACTOR.id,
-      actor_name: SYSTEM_ACTOR.name,
-      actor_role: SYSTEM_ACTOR.role,
-      target_type: 'cron',
-      target_id: 'cron:integrity-sweep',
-      target_name: '',
-      metadata: report,
-    });
+    // Only persist an audit event when findings or reconciliation actions/errors occurred.
+    const recon = reconciliation as Record<string, unknown> | null | undefined;
+    const hasNotableReconciliation =
+      Boolean(recon) &&
+      !recon?.skipped &&
+      (Boolean(recon?.error) || Number(recon?.released || 0) > 0);
+    if (integrity.totalFindings > 0 || hasNotableReconciliation) {
+      await createAuditEvent({
+        category: 'system',
+        action: 'integrity_sweep_completed',
+        summary: `Integrity sweep found ${integrity.totalFindings} finding(s)`,
+        severity: integrity.totalFindings > 0 ? 'high' : 'medium',
+        actor_id: SYSTEM_ACTOR.id,
+        actor_name: SYSTEM_ACTOR.name,
+        actor_role: SYSTEM_ACTOR.role,
+        target_type: 'cron',
+        target_id: 'cron:integrity-sweep',
+        target_name: 'Integrity Sweep',
+        metadata: report,
+      });
+    }
 
     return NextResponse.json({ success: true, ...report });
   } catch (error: any) {

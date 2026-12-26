@@ -3,17 +3,22 @@ import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { EndTripSchema } from '@/lib/security/validation-schemas';
 import { NextResponse } from 'next/server';
+import type { z } from 'zod';
 
 export const POST = withSecurity(
   async (request, { auth, body }) => {
     const startTime = Date.now();
-    const { busId, tripId } = body as any;
+    const { busId, tripId } = body as z.infer<typeof EndTripSchema>;
     const driverUid = auth.uid;
 
-    const result = await tripService.endTrip({ driverId: driverUid, busId, tripId });
+    const deviceId = body.deviceId || request.headers.get('x-device-id');
+    if (!deviceId) return NextResponse.json({ error: 'A registered device is required' }, { status: 409 });
+    const result = await tripService.endTrip({ driverId: driverUid, busId, tripId, deviceId });
 
     if (!result.success) {
-      return NextResponse.json({ error: result.reason }, { status: 403 });
+      const status = result.status ?? 503;
+      const error = status === 503 ? 'Trip termination is temporarily unavailable. Please retry.' : result.reason;
+      return NextResponse.json({ error }, { status });
     }
 
     return NextResponse.json({

@@ -218,7 +218,7 @@ export async function adminReconcileBusLoads(options: ReconcileOptions = {}): Pr
   if (busesCorrected > 0 && !dryRun) {
     try {
       invalidateBusCache();
-      const { invalidateCapacityCache } = await import('@/app/api/buses/capacity/route');
+      const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
       invalidateCapacityCache();
     } catch {
       // cache invalidation is best-effort

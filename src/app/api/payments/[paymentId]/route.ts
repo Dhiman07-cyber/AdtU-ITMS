@@ -1,23 +1,22 @@
 /**
  * Payment Details API Route
- * 
+ *
  * GET /api/payments/[paymentId]
  * Returns detailed payment information for the modal view.
- * 
+ *
  * Authentication: Required (Admin, Moderator, or owning Student)
  */
 
 import { getUserById } from '@/domains/identity';
 import { verifyToken } from '@/lib/firebase-admin';
 import { getPaymentDetails } from '@/lib/payment/payment.service';
-import { NextRequest,NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ paymentId: string }> }
 ) {
     try {
-        // Verify authentication
         const token = request.headers.get('Authorization')?.replace('Bearer ', '');
         if (!token) {
             return NextResponse.json(
@@ -37,7 +36,6 @@ export async function GET(
         }
         const userId = decodedToken.uid;
 
-        // Get user data via Identity domain API
         const user = await getUserById(userId);
         const userData = user as any;
 
@@ -57,7 +55,6 @@ export async function GET(
             );
         }
 
-        // Fetch payment details
         const details = await getPaymentDetails(paymentId);
 
         if (!details) {
@@ -77,10 +74,11 @@ export async function GET(
             }
         }
 
-        // Serialize dates to ISO strings for JSON response
         const serializedDetails = {
             ...details,
-            validUntil: details.validUntil.toISOString(),
+            validUntil: details.validUntil && Number.isFinite(details.validUntil.getTime())
+                ? details.validUntil.toISOString()
+                : null,
             createdAt: details.createdAt.toISOString(),
             updatedAt: details.updatedAt.toISOString(),
             approver: details.approver ? {
@@ -93,7 +91,6 @@ export async function GET(
             success: true,
             data: serializedDetails
         });
-
     } catch (error) {
         console.error('Error fetching payment details:', error);
         return NextResponse.json(

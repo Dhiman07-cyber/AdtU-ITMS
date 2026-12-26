@@ -1,24 +1,28 @@
 "use client";
 
-import AdminSidebar from '@/components/AdminSidebar';
-import Footer from '@/components/Footer';
-import ModeratorSidebar from '@/components/ModeratorSidebar';
-import Navbar from '@/components/Navbar';
-import RightActionBar from '@/components/RightActionBar';
-import PWAInstallPrompt from '@/components/PWAInstallPrompt';
+import dynamic from 'next/dynamic';
 import { useTheme } from '@/components/theme-provider';
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from '@/contexts/auth-context';
 import { cn } from '@/lib/utils';
 import { usePathname } from 'next/navigation';
-import { createContext,Suspense,useContext,useEffect,useState } from 'react';
-
-
-import UniversalAccessBlockScreen from '@/components/UniversalAccessBlockScreen';
-import { FCMTokenManager } from '@/components/FCMTokenManager';
-import FloatingPermissionBanner from '@/components/FloatingPermissionBanner';
-import MapRuntimeBootstrap from '@/components/maps/MapRuntimeBootstrap';
+import { createContext, Suspense, useContext, useEffect, useState } from 'react';
 import ResponsiveLayoutRoot from '@/components/layout/ResponsiveLayoutRoot';
+
+// Code-split route/role-specific shell chrome so landing, login, apply, student,
+// driver, moderator, and admin routes only download the JS they actually render.
+const AdminSidebar = dynamic(() => import('@/components/AdminSidebar'), { ssr: false });
+const ModeratorSidebar = dynamic(() => import('@/components/ModeratorSidebar'), { ssr: false });
+const RightActionBar = dynamic(() => import('@/components/RightActionBar'), { ssr: false });
+const Navbar = dynamic(() => import('@/components/Navbar'), { ssr: false });
+const Footer = dynamic(() => import('@/components/Footer'), { ssr: false });
+const UniversalAccessBlockScreen = dynamic(() => import('@/components/UniversalAccessBlockScreen'), { ssr: false });
+const FCMTokenManager = dynamic(
+  () => import('@/components/FCMTokenManager').then((m) => ({ default: m.FCMTokenManager })),
+  { ssr: false }
+);
+const FloatingPermissionBanner = dynamic(() => import('@/components/FloatingPermissionBanner'), { ssr: false });
+const MapRuntimeBootstrap = dynamic(() => import('@/components/maps/MapRuntimeBootstrap'), { ssr: false });
 
 interface SidebarContextType {
   collapsed: boolean;
@@ -42,6 +46,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const { theme } = useTheme();
+
+  // Persist sidebar collapsed state across refreshes
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('adtu_sidebar_collapsed');
+      if (saved === '1') setSidebarCollapsed(true);
+    } catch {}
+  }, []);
+
+  const handleSetCollapsed = (value: boolean) => {
+    setSidebarCollapsed(value);
+    try {
+      localStorage.setItem('adtu_sidebar_collapsed', value ? '1' : '0');
+    } catch {}
+  };
 
   // Check if user access has been revoked or suspended by admin
   const isAccessRevoked =
@@ -89,7 +108,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // Show navbar/footer based on specific page logic
   // Update: Hide footer on /apply/form, terms, privacy, fleet-map, verification, full-height workspace routes, and all student/driver sub-pages
   const showNavAndFooter = !authLoading && !isLandingPage && !isLoginPage && !isApplyPage && !isContactPage && !isTermsPage && !isPrivacyPage && currentUser;
-  const showGlobalNavbar = showNavAndFooter && !isAdminArea && !isModeratorArea; // Hide top navbar for Admin and Moderator
+  const showGlobalNavbar = showNavAndFooter; // On Admin/Moderator areas, rendered mobile-only via md:hidden below
   const showRightBar =
     Boolean(pathname) &&
     [
@@ -162,14 +181,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <TooltipProvider delayDuration={0}>
         <SidebarContext.Provider value={{
           collapsed: sidebarCollapsed,
-          setCollapsed: setSidebarCollapsed,
+          setCollapsed: handleSetCollapsed,
           mobileOpen,
           setMobileOpen
         }}>
           <ResponsiveLayoutRoot>
             <div className="app-shell tabular-nums" suppressHydrationWarning>
             {showGlobalNavbar && (
-              <div id="app-navbar" suppressHydrationWarning>
+              <div id="app-navbar" className={(isAdminArea || isModeratorArea) ? "md:hidden" : undefined} suppressHydrationWarning>
                 <Navbar
                   onMenuToggle={handleMenuToggle}
                   isSidebarOpen={mobileOpen}
@@ -216,13 +235,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <main
                     suppressHydrationWarning
                     className={cn(
-                      "main-content",
+                      "main-content pt-14 md:pt-0",
                       isWorkspaceHubPage && "lg:overflow-hidden lg:h-[100dvh] lg:max-h-[100dvh]"
                     )}
                     style={{
                       gridColumn: 2,
                       gridRow: 1,
-                      paddingTop: '0',
                       paddingRight: '0',
                       paddingLeft: '0',
                       paddingBottom: '0',
@@ -257,7 +275,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   {children}
                 </main>
                 {showGlobalFooter && (
-                  <div id="app-footer" className="pb-16 md:pb-0 bg-[#F5DFD5] dark:bg-[#0E0F12] transition-colors duration-200">
+                  <div id="app-footer" className="bg-slate-100 dark:bg-[#0E0F12] transition-colors duration-200">
                     <Footer />
                   </div>
                 )}
@@ -268,9 +286,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {!authLoading && Boolean(currentUser) && (userData?.role === 'student' || userData?.role === 'driver') && (
               <FloatingPermissionBanner />
             )}
-
-            {/* PWA Install Prompt - Only shows on landing page */}
-            {isLandingPage && <PWAInstallPrompt />}
 
             {/* FCM Token Manager - Students only */}
             {Boolean(currentUser) && userData?.role === 'student' && <FCMTokenManager />}

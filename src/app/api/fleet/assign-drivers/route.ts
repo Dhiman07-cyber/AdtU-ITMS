@@ -219,7 +219,7 @@ export async function POST(req: NextRequest) {
             console.warn('[assign-drivers] Bus snapshot invalidation warning:', tripSnapErr);
         }
         try {
-            const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+            const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
             invalidateCapacityRouteCache();
         } catch (capErr) {
             console.warn('[assign-drivers] Capacity cache invalidation warning:', capErr);

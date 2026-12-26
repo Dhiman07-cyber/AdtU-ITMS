@@ -9,15 +9,11 @@ export class RedisPubSub implements PubSubAdapter {
   }
 
   async subscribe(channel: string, handler: (message: string) => void): Promise<void> {
-    if (redisClient.isReady()) {
-      await redisClient.subscribe(channel, handler);
-    }
+    await redisClient.subscribe(channel, handler);
   }
 
   async unsubscribe(channel: string): Promise<void> {
-    if (redisClient.isReady()) {
-      await redisClient.unsubscribe(channel);
-    }
+    await redisClient.unsubscribe(channel);
   }
 }
 

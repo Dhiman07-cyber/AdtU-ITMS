@@ -76,7 +76,7 @@ export function OptimizedInput({
         placeholder={placeholder}
         required={required}
         disabled={disabled}
-        className={className || "text-xs h-9"}
+        className={`border-slate-200 dark:border-slate-800 bg-white dark:bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus-visible:border-rose-500 dark:focus-visible:border-blue-500 focus-visible:ring-1 focus-visible:ring-rose-500 dark:focus-visible:ring-blue-500 transition-colors ${className || "text-xs h-9"}`}
       />
     </div>
   );

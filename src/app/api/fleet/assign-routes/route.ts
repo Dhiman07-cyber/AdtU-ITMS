@@ -198,7 +198,7 @@ export async function POST(req: NextRequest) {
             console.warn('[assign-routes] Wildcard student cache invalidation warning:', assignErr);
         }
         try {
-            const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+            const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
             invalidateCapacityRouteCache();
         } catch (capErr) {
             console.warn('[assign-routes] Capacity cache invalidation warning:', capErr);

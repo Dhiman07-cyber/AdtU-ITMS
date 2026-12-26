@@ -13,7 +13,14 @@ export async function authApiFetch(
     options: AuthFetchOptions = {}
 ): Promise<Response> {
     const { timeoutMs = 12000, query, headers, cache, ...rest } = options;
-    const token = currentUser ? await currentUser.getIdToken() : null;
+    const token = currentUser
+        ? await Promise.race([
+            currentUser.getIdToken(),
+            new Promise<string>((_, reject) =>
+                setTimeout(() => reject(new Error('Auth token lookup timed out')), 6000)
+            ),
+        ]).catch(() => null)
+        : null;
 
     const url = new URL(input, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
     if (query) {
@@ -31,7 +38,7 @@ export async function authApiFetch(
     const resolvedCache = cache ?? 'no-store';
 
     // Automatically set Content-Type for JSON mutation requests
-    const isMutation = ['POST', 'PUT', 'PATCH'].includes(method);
+    const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
     const autoHeaders: Record<string, string> = {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         Accept: 'application/json',
@@ -42,7 +49,10 @@ export async function authApiFetch(
     
     while (true) {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+        const timeout = setTimeout(
+            () => controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, 'AbortError')),
+            timeoutMs
+        );
 
         try {
             const response = await fetch(url.toString(), {

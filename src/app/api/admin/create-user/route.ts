@@ -1,10 +1,12 @@
-import { getSystemConfig } from '@/domains/admin';
 import { createAuditEvent } from '@/domains/audit';
-import { getBusById,incrementBusCapacity } from '@/domains/fleet';
+import { getBusById, incrementBusCapacity, invalidateBusCache } from '@/domains/fleet';
+import { invalidateCapacityCache } from '@/domains/fleet/services/capacity-cache';
+import { invalidateStudentAssignmentCache } from '@/domains/student';
 import { createAdmin,createDriver,createModerator,createStudent,createUser,getStudentById } from '@/domains/identity';
+import { resolveAcademicPolicyRevision, resolveCurrentAcademicPolicyRevision } from '@/domains/calendar/services/academic-policy.service';
 import * as routeService from '@/domains/route';
 import { sendBusFullAlert } from '@/lib/busCapacityService';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { getCurrentBusFee } from '@/lib/bus-fee-service';
 import { adminAuth } from '@/lib/firebase-admin';
 import { withSecurity } from '@/lib/security/api-security';
 import { invalidateCachedRole } from '@/lib/security/role-cache';
@@ -19,8 +21,9 @@ import {
 import { generateReceiptPdf } from '@/lib/services/receipt.service';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { generateOfflinePaymentId } from '@/lib/types/payment';
+import { createAuthoritativeFeeSnapshot } from '@/lib/payment/fee-snapshot';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
-import { calculateRenewalDate } from '@/lib/utils/renewal-utils';
+import { calculateValidUntilDate } from '@/lib/utils/date-utils';
 import { normalizeShift } from '@/lib/utils/shift-utils';
 import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import { NextResponse } from 'next/server';
@@ -76,11 +79,7 @@ export const POST = withSecurity<CreateUserBody>(
         const currentUserRole = auth.role;
 
         // 1. Parallelize initial validation & configuration fetching
-        const [approverInfo, systemConfigResult, deadlineConfig] = await Promise.all([
-            getUpdaterInfo(currentUserUid),
-            getSystemConfig(),
-            getDeadlineConfig()
-        ]);
+        const approverInfo = await getUpdaterInfo(currentUserUid);
 
         const currentUserName = approverInfo.name || auth.name || 'System';
         const currentUserEmployeeId = approverInfo.roleOrEmployeeId || (currentUserRole === 'admin' ? 'ADMIN' : 'MOD');
@@ -92,7 +91,7 @@ export const POST = withSecurity<CreateUserBody>(
             dob, licenseNumber, joiningDate, aadharNumber, driverId,
             employeeId, staffId, routeId, busId,
             address, bloodGroup, shift, durationYears, sessionDuration,
-            sessionStartYear, sessionEndYear, validUntil, pickupPoint, stop_name, status
+            sessionStartYear, sessionEndYear, pickupPoint, stop_name, status
         } = body;
 
         if (currentUserRole === 'moderator') {
@@ -146,6 +145,15 @@ export const POST = withSecurity<CreateUserBody>(
             authUserCreated = true;
         }
 
+        const rejectStudentSetup = async (payload: Record<string, unknown>, status: number) => {
+            if (authUserCreated) {
+                await adminAuth.deleteUser(uid).catch((error: any) => {
+                    console.error('[create-user] Failed to remove Auth user after rejected student setup:', error.message);
+                });
+            }
+            return NextResponse.json(payload, { status });
+        };
+
         const now = new Date().toISOString();
 
         // Wrap the PG write section so that if it throws we can attempt to
@@ -156,37 +164,56 @@ export const POST = withSecurity<CreateUserBody>(
         try {
 
         if (role === 'student') {
-            let finalValidUntil = validUntil;
-            let finalSessionEndYear = sessionEndYear;
-
-            if (!finalValidUntil) {
-                const { newValidUntil } = calculateRenewalDate(null, finalDuration, deadlineConfig);
-                finalValidUntil = newValidUntil;
-                finalSessionEndYear = new Date(finalValidUntil).getFullYear();
+            const requestedCycle = Number(sessionStartYear);
+            const academicPolicy = Number.isInteger(requestedCycle) && requestedCycle >= 2000 && requestedCycle <= 2200
+                ? await resolveAcademicPolicyRevision(requestedCycle).catch(() => null)
+                : await resolveCurrentAcademicPolicyRevision().catch(() => null);
+            if (!academicPolicy) {
+                return await rejectStudentSetup({ success: false, error: 'A published academic policy is required to create a student profile.' }, 409);
             }
-
-            const blockDates = computeBlockDatesFromValidUntil(finalValidUntil, deadlineConfig);
-            const busFeeAmount = Number(systemConfigResult.data?.busFee?.amount || 0);
-            if (!busFeeAmount || busFeeAmount <= 0) {
-                return NextResponse.json(
-                    { message: 'Official bus fee is not configured in Firestore settings. Please configure bus fee in settings and try again.' },
-                    { status: 500 }
-                );
+            if (Number.isInteger(requestedCycle) && requestedCycle > 0 && academicPolicy.academic_cycle_start_year !== requestedCycle) {
+                return await rejectStudentSetup({ success: false, error: 'The selected academic cycle has no applicable published policy.' }, 409);
             }
-            const totalAmount = busFeeAmount * finalDuration;
+            const authoritativeStartYear = academicPolicy.academic_cycle_start_year;
+            const authoritativeEndYear = Number(sessionEndYear) || authoritativeStartYear + Number(finalDuration);
+            if (!Number.isInteger(Number(finalDuration)) || Number(finalDuration) < 1 || Number(finalDuration) > 10 ||
+                !Number.isInteger(authoritativeEndYear) || authoritativeEndYear <= authoritativeStartYear || authoritativeEndYear - authoritativeStartYear > 10) {
+                return await rejectStudentSetup({ success: false, error: 'A valid academic session and duration are required.' }, 400);
+            }
+            const feeRevision = await getCurrentBusFee(authoritativeStartYear, 'new_registration').catch(() => null);
+            if (!feeRevision) {
+                return await rejectStudentSetup({ success: false, message: 'No published cycle fee is available for this student.' }, 409);
+            }
+            const duration = authoritativeEndYear - authoritativeStartYear;
+            const feeSnapshot = createAuthoritativeFeeSnapshot({
+                amountPerYearRupees: feeRevision.amount,
+                academicCycleStartYear: authoritativeStartYear,
+                purpose: 'new_registration',
+                feeRevisionId: feeRevision.id,
+                durationYears: duration,
+                feeVersion: feeRevision.version,
+                feeUpdatedAt: feeRevision.updatedAt,
+            });
+            if (!feeSnapshot) return await rejectStudentSetup({ success: false, error: 'The published cycle fee is invalid.' }, 503);
+            const totalAmount = feeSnapshot.totalAmountPaise / 100;
             const paymentId = totalAmount > 0 ? generateOfflinePaymentId('new_registration') : null;
+            const finalValidUntil = calculateValidUntilDate(authoritativeStartYear, duration, academicPolicy.policy).toISOString();
+            const finalSessionEndYear = authoritativeEndYear;
+            const blockDates = computeBlockDatesFromValidUntil(finalValidUntil, academicPolicy.policy);
 
             const studentDoc = {
                 address: address || '', alternatePhone: alternatePhone || '', altPhone: alternatePhone || '', approvedAt: now,
                 approvedBy: approvedByDisplay, bloodGroup: bloodGroup || '',
                 busId: busId || (routeId ? routeId.replace('route_', 'bus_') : ''),
                 createdAt: now, department: department || '', dob: dob || '',
-                durationYears: finalDuration, email, enrollmentId: enrollmentId || '',
+                durationYears: duration, email, enrollmentId: enrollmentId || '',
                 faculty: faculty || '', fullName: name, gender: gender || '',
                 parentName: parentName || '', parentPhone: parentPhone || '',
                 phoneNumber: phone || '', phone: phone || '', profilePhotoUrl: profilePhotoUrl || '',
                 role: 'student', routeId: routeId || '', semester: semester || '',
-                sessionEndYear: finalSessionEndYear, sessionStartYear: sessionStartYear || new Date().getFullYear(),
+                sessionEndYear: finalSessionEndYear, sessionStartYear: authoritativeStartYear,
+                academicPolicyRevisionId: academicPolicy.id,
+                academicPolicySnapshot: academicPolicy.policy,
                 shift: normalizeShift(shift), status: 'active', stop_name: final_stop_name,
                 uid, updatedAt: now, validUntil: finalValidUntil,
                 softBlock: blockDates.softBlock, hardBlock: blockDates.hardBlock,
@@ -200,9 +227,15 @@ export const POST = withSecurity<CreateUserBody>(
                 const createdPaymentId = await paymentsSupabaseService.createPayment({
                     paymentId, studentId: enrollmentId || '', studentUid: uid, studentName: name,
                     stop_name: final_stop_name, amount: totalAmount, method: 'Offline', status: 'Completed',
-                    sessionStartYear: sessionStartYear || new Date().getFullYear(),
-                    sessionEndYear: finalSessionEndYear, durationYears: finalDuration,
+                    sessionStartYear: authoritativeStartYear,
+                    sessionEndYear: finalSessionEndYear, durationYears: duration,
                     validUntil: new Date(finalValidUntil), transactionDate: new Date(),
+                    metadata: {
+                        fee_snapshot: feeSnapshot,
+                        academic_policy_revision_id: academicPolicy.id,
+                        academic_policy_revision: academicPolicy.revision,
+                        academic_policy_snapshot: academicPolicy.policy,
+                    },
                     offlineTransactionId: `manual_entry_${Date.now()}`,
                     approvedBy: { type: 'Manual', userId: currentUserUid, empId: currentUserEmployeeId, name: currentUserName, role: currentUserRole === 'admin' ? 'Admin' : 'Moderator' },
                     approvedAt: new Date(),
@@ -249,21 +282,30 @@ export const POST = withSecurity<CreateUserBody>(
             let capRouteId = '';
 
             if (studentBusId && !alreadyExisted) {
-                // Increment capacity in PG (source of truth). Admin-create
-                // intentionally over-fills: enforceCapacity=false is the
-                // explicit admin override (audited below via capExceeded),
-                // so the seat count stays truthful instead of silently
-                // under-counting.
+                const enforceCapacity = currentUserRole !== 'admin';
                 try {
-                    const capResult = await incrementBusCapacity(studentBusId, studentDoc.shift, false);
+                    const capResult = await incrementBusCapacity(studentBusId, studentDoc.shift, enforceCapacity);
                     capNewMembers = capResult.newShiftLoad;
                     capLimit = capResult.capacity;
                     capExceeded = capNewMembers > capLimit;
                     const busData = await getBusById(studentBusId);
                     capBusNumber = busData?.busNumber || '';
                     capRouteId = busData?.routeId || '';
-                } catch (pgErr) {
-                    console.warn(`⚠️ create-user: PG capacity increment failed for bus ${studentBusId}; student created without capacity increment:`, pgErr);
+                    invalidateBusCache();
+                    invalidateCapacityCache();
+                    await invalidateStudentAssignmentCache(uid).catch(() => {});
+                } catch (pgErr: any) {
+                    if (enforceCapacity) {
+                        // Roll back student profile & user when a moderator hits a full bus or invalid busId
+                        const { deleteStudent, deleteUser } = await import('@/domains/identity');
+                        await deleteStudent(uid).catch(() => {});
+                        await deleteUser(uid).catch(() => {});
+                        return NextResponse.json(
+                            { success: false, error: pgErr?.message || 'Selected bus is at full capacity or invalid.' },
+                            { status: 409 }
+                        );
+                    }
+                    console.warn(`⚠️ create-user: PG capacity increment failed for bus ${studentBusId}:`, pgErr);
                 }
             } else if (studentBusId && alreadyExisted) {
                 capAlreadyCounted = true;
@@ -306,8 +348,8 @@ export const POST = withSecurity<CreateUserBody>(
                             const emailData: StudentAddedEmailData = {
                                 studentName: name, studentEmail: email, studentPhone: phone || '', enrollmentId: enrollmentId || '',
                                 faculty: faculty || '', department: department || '', semester: semester || '', shift: shift || 'Morning',
-                                routeName, busName, pickupPoint: resolved_stop_name, sessionStartYear: sessionStartYear || new Date().getFullYear(),
-                                sessionEndYear: finalSessionEndYear, validUntil: finalValidUntil, durationYears: finalDuration,
+                                routeName, busName, pickupPoint: resolved_stop_name, sessionStartYear: authoritativeStartYear,
+                                sessionEndYear: finalSessionEndYear, validUntil: finalValidUntil, durationYears: duration,
                                 paymentAmount: totalAmount, transactionId: paymentId || 'N/A',
                                 addedBy: { name: currentUserName, employeeId: currentUserEmployeeId, role: 'moderator' },
                                 addedAt: now

@@ -11,6 +11,7 @@ interface AuthContextType {
   userData: User | null;
   loading: boolean;
   needsApplication: boolean;
+  hasPendingApp: boolean;
   isExpired: boolean; // Derived from validUntil - no Firestore writes!
   signInWithGoogle: () => Promise<{ success: boolean; error?: string; user?: FirebaseUser; needsApplication?: boolean }>;
   signOut: () => Promise<{ success: boolean; error?: string }>;
@@ -22,10 +23,32 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 // Local storage keys
 const CACHE_KEY = 'adtu_bus_user_data';
 const CACHE_EXPIRY_KEY = 'adtu_bus_cache_expiry';
+const SESSION_HINT_KEY = 'adtu_bus_session_hint';
+const PENDING_APP_HINT_KEY = 'adtu_bus_pending_app';
+const NEEDS_APP_HINT_KEY = 'adtu_bus_needs_app';
+const PENDING_APP_STATES = new Set([
+  'submitted',
+  'pending',
+  'awaiting_verification',
+  'verified_upcoming',
+  'pending_seat_allocation',
+]);
 
-// Cache duration: 5 minutes - balanced for real-time updates while reducing Firestore reads
-// Real-time listeners will still update immediately when data changes
-const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+// Stale-while-revalidate cache duration: 24 hours for instant cold-open UI paint.
+// AuthProvider ALWAYS revalidates in the background against /api/auth/user on every boot,
+// and every API call independently verifies the live Firebase Bearer token server-side.
+const CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 hours
+
+function setSessionHint(hint: 'student' | 'driver' | 'admin' | 'moderator' | 'apply' | null): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (hint) {
+      localStorage.setItem(SESSION_HINT_KEY, hint);
+    } else {
+      localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {}
+}
 
 /**
  * Get cached user data from localStorage
@@ -119,10 +142,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [userData, setUserData] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [needsApplication, setNeedsApplication] = useState(false);
+  const [hasPendingApp, setHasPendingApp] = useState(false);
 
 
   const [isExpired, setIsExpired] = useState(false);
   const signOutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hadUserRef = useRef(false);
 
   // Cleanup timers on unmount
   useEffect(() => {
@@ -135,111 +160,227 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let isMounted = true;
+    let authSettled = false;
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!isMounted) return;
+    const releaseLoading = () => {
+      authSettled = true;
+      clearTimeout(authInitTimeout);
+      if (isMounted) setLoading(false);
+    };
 
+    const getIdTokenWithTimeout = (user: FirebaseUser, timeoutMs = 6000): Promise<string> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        getSafeIdToken(user),
+        new Promise<string>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Auth token lookup timed out')), timeoutMs);
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    };
 
-      setCurrentUser(user);
+    const fetchAuthUserWithTimeout = async (token: string, timeoutMs = 6000): Promise<Response> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch('/api/auth/user', {
+          headers: { 'Authorization': `Bearer ${token}` },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
 
-      if (user) {
-        // Step 1: Try to load from cache first (INSTANT UI)
-        const cachedData = getCachedUserData();
-        if (cachedData && cachedData.uid === user.uid) {
+    // Safety net: if IndexedDB persistence or /api/auth/user stalls on cold reopen/refresh,
+    // ALWAYS release the loading gate within 8s so no page can hang indefinitely on a skeleton.
+    const authInitTimeout = setTimeout(() => {
+      if (!authSettled && isMounted) {
+        console.warn('⚠️ Auth initialization timed out; releasing loading gate.');
+        setLoading(false);
+      }
+    }, 8000);
 
-          setUserData(cachedData);
-          setNeedsApplication(false);
-          // Only check expiration for students (they have validUntil field)
-          if (cachedData.role === 'student') {
-            setIsExpired(checkIfExpired(cachedData.validUntil));
-          } else {
-            // Non-student users (admin, moderator, driver) are never expired
-            setIsExpired(false);
-          }
-          setLoading(false); // Show UI immediately with cached data
-        }
+    // Guard against failed Firebase client init (auth === null) so loading never hangs forever.
+    if (!auth) {
+      releaseLoading();
+      return () => {
+        isMounted = false;
+        clearTimeout(authInitTimeout);
+      };
+    }
 
-        // Step 2: Fetch user data from PostgreSQL via API
-        try {
-          const token = await getSafeIdToken(user);
-          const response = await fetch('/api/auth/user', {
-            headers: { 'Authorization': `Bearer ${token}` },
-          });
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = onAuthStateChanged(auth, async (user) => {
+        if (!isMounted) return;
 
-          if (!isMounted) return;
+        setCurrentUser(user);
 
-          if (response.ok) {
-            const result = await response.json();
+        if (user) {
+          hadUserRef.current = true;
+          // Step 1: Try to load from cache first (INSTANT UI)
+          const cachedData = getCachedUserData();
+          if (cachedData && cachedData.uid === user.uid) {
 
-            if (result.exists && result.user) {
-              const data = result.user as User;
-
-              // Update state and cache
-              setUserData(data);
-              setCachedUserData(data);
-              setNeedsApplication(false);
-
-              // Only check expiration for students (they have validUntil field)
-              if (data.role === 'student') {
-                setIsExpired(checkIfExpired(data.validUntil));
-              } else {
-                // Non-student users (admin, moderator, driver) are never expired
-                setIsExpired(false);
-              }
-              setLoading(false);
-            } else if (result.exists === false && !result.hasPendingApp) {
-              // FIX 24: User confirmed non-existent in database — needs to apply
-              setUserData(null);
-              setCachedUserData(null);
-              setNeedsApplication(true);
-              setIsExpired(false);
-              setLoading(false);
+            setUserData(cachedData);
+            setNeedsApplication(false);
+            setHasPendingApp(false);
+            // Only check expiration for students (they have validUntil field)
+            if (cachedData.role === 'student') {
+              setIsExpired(checkIfExpired(cachedData.validUntil));
             } else {
-              // Pending app exists or ambiguous exists flag
-              setUserData(null);
-              setNeedsApplication(false);
+              // Non-student users (admin, moderator, driver) are never expired
               setIsExpired(false);
-              setLoading(false);
             }
+            releaseLoading(); // Show UI immediately with cached data
           } else {
-            // FIX 24: API error (e.g. 500, 502, 503, 429) — keep cached user, do NOT redirect to /apply
+            // If we already know this browser has a submitted pending application or an
+            // in-progress application draft, release loading immediately so the user is
+            // routed straight back without waiting on a slow network/tunnel response.
+            try {
+              const storedAppState = localStorage.getItem('applicationState');
+              if (storedAppState && PENDING_APP_STATES.has(storedAppState)) {
+                setHasPendingApp(true);
+                setNeedsApplication(false);
+                releaseLoading();
+              } else if (
+                localStorage.getItem(NEEDS_APP_HINT_KEY) === '1' ||
+                Boolean(localStorage.getItem('applicationDraft'))
+              ) {
+                setNeedsApplication(true);
+                setHasPendingApp(false);
+                releaseLoading();
+              }
+            } catch {}
+          }
+
+          // Step 2: Fetch user data from PostgreSQL via API
+          try {
+            const token = await getIdTokenWithTimeout(user, 6000);
+            const response = await fetchAuthUserWithTimeout(token, 6000);
+
+            if (!isMounted) return;
+
+            if (response.ok) {
+              const result = await response.json();
+
+              if (result.exists && result.user) {
+                const data = result.user as User;
+
+                // Update state and cache
+                setUserData(data);
+                setCachedUserData(data);
+                if (data.role === 'student' || data.role === 'driver' || data.role === 'admin' || data.role === 'moderator') {
+                  setSessionHint(data.role);
+                }
+                setNeedsApplication(false);
+                setHasPendingApp(false);
+                try {
+                  localStorage.removeItem(PENDING_APP_HINT_KEY);
+                  localStorage.removeItem(NEEDS_APP_HINT_KEY);
+                } catch {}
+
+                // Only check expiration for students (they have validUntil field)
+                if (data.role === 'student') {
+                  setIsExpired(checkIfExpired(data.validUntil));
+                } else {
+                  // Non-student users (admin, moderator, driver) are never expired
+                  setIsExpired(false);
+                }
+                releaseLoading();
+              } else if (result.hasPendingApp) {
+                setUserData(null);
+                setCachedUserData(null);
+                setSessionHint('apply');
+                setNeedsApplication(false);
+                setHasPendingApp(true);
+                setIsExpired(false);
+                try {
+                  localStorage.setItem(PENDING_APP_HINT_KEY, '1');
+                  localStorage.removeItem(NEEDS_APP_HINT_KEY);
+                  if (result.applicationState) {
+                    localStorage.setItem('applicationState', result.applicationState);
+                  }
+                } catch {}
+                releaseLoading();
+              } else if (result.exists === false && !result.hasPendingApp) {
+                // FIX 24: User confirmed non-existent in database — needs to apply
+                setUserData(null);
+                setCachedUserData(null);
+                setSessionHint('apply');
+                setNeedsApplication(true);
+                setHasPendingApp(false);
+                setIsExpired(false);
+                try {
+                  localStorage.removeItem(PENDING_APP_HINT_KEY);
+                  localStorage.setItem(NEEDS_APP_HINT_KEY, '1');
+                } catch {}
+                releaseLoading();
+              } else {
+                // Ambiguous exists flag
+                setUserData(null);
+                setNeedsApplication(false);
+                setIsExpired(false);
+                releaseLoading();
+              }
+            } else {
+              // FIX 24: API error (e.g. 500, 502, 503, 429) — keep cached user, do NOT redirect to /apply
+              if (cachedData && cachedData.uid === user.uid) {
+                setUserData(cachedData);
+              }
+              setNeedsApplication(false);
+              releaseLoading();
+            }
+          } catch (error: any) {
+            if (!isMounted) return;
+
+            // FIX 24: Network/timeout error — use cached data if available, do NOT redirect to /apply
             if (cachedData && cachedData.uid === user.uid) {
               setUserData(cachedData);
             }
             setNeedsApplication(false);
-            setLoading(false);
+            releaseLoading();
           }
-        } catch (error: any) {
-          if (!isMounted) return;
-
-          // FIX 24: Network error — use cached data if available, do NOT redirect to /apply
-          if (cachedData && cachedData.uid === user.uid) {
-            setUserData(cachedData);
+        } else {
+          // No user logged in
+          if (hadUserRef.current) {
+            hadUserRef.current = false;
+            setSigningOut(true);
+            if (signOutTimerRef.current) clearTimeout(signOutTimerRef.current);
+            signOutTimerRef.current = setTimeout(() => {
+              setSigningOut(false);
+              signOutTimerRef.current = null;
+            }, 3000);
           }
+          setUserData(null);
+          setCachedUserData(null);
+          setSessionHint(null);
           setNeedsApplication(false);
-          setLoading(false);
+          setHasPendingApp(false);
+          setIsExpired(false);
+          try {
+            localStorage.removeItem(PENDING_APP_HINT_KEY);
+            localStorage.removeItem(NEEDS_APP_HINT_KEY);
+            localStorage.removeItem('applicationState');
+          } catch {}
+          releaseLoading();
         }
-      } else {
-        // No user logged in
-        if (currentUser) {
-          setSigningOut(true);
-          if (signOutTimerRef.current) clearTimeout(signOutTimerRef.current);
-          signOutTimerRef.current = setTimeout(() => {
-            setSigningOut(false);
-            signOutTimerRef.current = null;
-          }, 3000);
-        }
-        setUserData(null);
-        setCachedUserData(null);
-        setNeedsApplication(false);
-        setIsExpired(false);
-        setLoading(false);
-      }
-    });
+      }, (authError) => {
+        console.error('Firebase onAuthStateChanged error:', authError);
+        releaseLoading();
+      });
+    } catch (error) {
+      console.error('Failed to subscribe to Firebase auth state:', error);
+      releaseLoading();
+    }
 
     return () => {
       isMounted = false;
-      unsubscribe();
+      clearTimeout(authInitTimeout);
+      unsubscribe?.();
     };
   }, []);
 
@@ -251,7 +392,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Check if user needs to apply for service
         if (response.needsApplication) {
           setNeedsApplication(true);
+          setSessionHint('apply');
+          try {
+            localStorage.setItem(NEEDS_APP_HINT_KEY, '1');
+          } catch {}
           return { success: true, user: response.user, needsApplication: true };
+        }
+        if ((response as any).userData?.role) {
+          const r = (response as any).userData.role;
+          if (r === 'student' || r === 'driver' || r === 'admin' || r === 'moderator') {
+            setSessionHint(r);
+          }
+          setCachedUserData((response as any).userData);
         }
         // For the first admin, they might not have a user document yet
         // We'll handle this in the calling component
@@ -278,11 +430,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Clear state immediately to prevent any more operations
       setUserData(null);
       setNeedsApplication(false);
+      setHasPendingApp(false);
       setIsExpired(false);
       setCurrentUser(null);
 
       // Clear auth, student dashboard, and moderator permission caches (F-FE-03)
       setCachedUserData(null);
+      setSessionHint(null);
+      try {
+        localStorage.removeItem(PENDING_APP_HINT_KEY);
+        localStorage.removeItem(NEEDS_APP_HINT_KEY);
+        localStorage.removeItem('applicationState');
+      } catch {}
       try {
         const { clearStudentCache } = await import('@/lib/student-cache');
         clearStudentCache();
@@ -327,10 +486,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshUserData = useCallback(async () => {
     if (!currentUser) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const token = await getSafeIdToken(currentUser);
       const response = await fetch('/api/auth/user', {
         headers: { 'Authorization': `Bearer ${token}` },
+        cache: 'no-store',
+        signal: controller.signal,
       });
 
       if (response.ok) {
@@ -349,6 +512,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     } catch (err) {
       console.error('Failed to refresh user data:', err);
+    } finally {
+      clearTimeout(timer);
     }
   }, [currentUser]);
 
@@ -357,11 +522,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     userData,
     loading,
     needsApplication,
+    hasPendingApp,
     isExpired,
     signInWithGoogle: signInWithGoogleContext,
     signOut,
     refreshUserData
-  }), [currentUser, userData, loading, needsApplication, isExpired, signInWithGoogleContext, signOut, refreshUserData]);
+  }), [currentUser, userData, loading, needsApplication, hasPendingApp, isExpired, signInWithGoogleContext, signOut, refreshUserData]);
 
   return (
     <AuthContext.Provider value={value}>

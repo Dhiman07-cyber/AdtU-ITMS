@@ -217,6 +217,9 @@ const nextConfig: NextConfig = {
   // Add headers for security, mobile compatibility, and Razorpay
   async headers() {
     const isProduction = process.env.NODE_ENV === 'production';
+    const authEmulator = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;
+    const emulatorConnectSource = !isProduction && process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.startsWith('demo-') &&
+      authEmulator && /^(127\.0\.0\.1|localhost):\d+$/.test(authEmulator) ? `http://${authEmulator}` : '';
 
     // Shared security headers for all routes
     const securityHeaders = [
@@ -246,9 +249,10 @@ const nextConfig: NextConfig = {
           "style-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://vercel.live https://*.vercel.live",
           "img-src 'self' data: blob: https: https://res.cloudinary.com https://lh3.googleusercontent.com https://api.dicebear.com https://checkout.razorpay.com https://www.google.com https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com https://*.googletagmanager.com https://vercel.live https://*.vercel.live",
           "font-src 'self' data: https://checkout.razorpay.com https://fonts.openmaptiles.org https://demotiles.maplibre.org https://vercel.live https://*.vercel.live",
-          isProduction
+          (isProduction
             ? "connect-src 'self' ws://* wss://* ws: wss: https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vercel.live https://*.vercel.live https://vitals.vercel-insights.com"
-            : "connect-src 'self' ws://localhost:* ws://127.0.0.1:* ws://* wss://* ws: wss: http://localhost:* https://*.devtunnels.ms https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vercel.live https://*.vercel.live https://vitals.vercel-insights.com",
+            : "connect-src 'self' ws://localhost:* ws://127.0.0.1:* ws://* wss://* ws: wss: http://localhost:* https://*.devtunnels.ms https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vercel.live https://*.vercel.live https://vitals.vercel-insights.com"
+          ) + (emulatorConnectSource ? ` ${emulatorConnectSource}` : ''),
           "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com https://*.firebaseapp.com https://vercel.live https://*.vercel.live https://www.google.com",
           "frame-ancestors 'self' https://accounts.google.com https://*.firebaseapp.com https://adtu-itms.vercel.app",
           "media-src 'self' blob: data: https://*.supabase.co https://*.supabase.in",

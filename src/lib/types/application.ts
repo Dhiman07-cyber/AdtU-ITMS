@@ -200,6 +200,11 @@ export interface Application {
   // Supabase Ledger tracking
   paymentId?: string;
   sessionStartYear?: number;
+  sessionEndYear?: number;
+  /** Immutable cycle-scoped policy binding selected when the application begins. */
+  academicPolicyRevisionId?: string;
+  academicPolicySnapshot?: Record<string, unknown>;
+  academicPolicyBoundAt?: string;
 
   // ── Phase 2: application categorisation & future-session eligibility ──
   /**

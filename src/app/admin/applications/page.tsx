@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card,CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/auth-context";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect,useMemo,useState } from "react";
 // Migrated: Server-side API → PostgreSQL (no Firestore client reads)
@@ -214,6 +215,16 @@ export default function AdminApplicationsPage() {
   // Filter & Search States
   const [searchQuery, setSearchQuery] = useState("");
   const [shiftFilter, setShiftFilter] = useState<string[]>([]);
+  const [busFilter, setBusFilter] = useState<string[]>([]);
+
+  const sortedBusOptions = useMemo(() => {
+    const list = Array.isArray(buses) ? [...buses] : [];
+    return list.sort((a: any, b: any) => {
+      const numA = parseInt(String(a.busId || a.id || '').replace(/\D/g, ''), 10) || 0;
+      const numB = parseInt(String(b.busId || b.id || '').replace(/\D/g, ''), 10) || 0;
+      return numA - numB;
+    });
+  }, [buses]);
 
   // Local-First + Server Fallback search (Fix 133)
   const {
@@ -288,9 +299,9 @@ export default function AdminApplicationsPage() {
     }
   };
 
-  // Redirect if user is not an admin
+  // Allow both admin and moderator (moderator page re-exports this component)
   useEffect(() => {
-    if (userData && userData.role !== "admin") {
+    if (userData && userData.role !== "admin" && userData.role !== "moderator") {
       router.push(`/${userData.role}`);
     }
   }, [userData, router]);
@@ -860,11 +871,6 @@ export default function AdminApplicationsPage() {
         <div className="flex items-center justify-between gap-2 w-full">
           <div className="flex items-center gap-2.5 min-w-0">
             <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight pb-1 truncate">Student Applications</h1>
-            <div className="hidden md:block shrink-0">
-              <Badge className="text-[10px] font-bold px-2 py-0.5 bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-400 dark:border-indigo-500/30 uppercase tracking-tight rounded-md">
-                {activeSection === 'applications' ? 'Freshers' : activeSection === 'upcoming' ? 'Upcoming' : 'Renewals'}: {filteredData.length}
-              </Badge>
-            </div>
           </div>
           {/* Desktop action toolbar */}
           <div className="hidden md:flex items-center gap-2 shrink-0">
@@ -924,65 +930,61 @@ export default function AdminApplicationsPage() {
         </p>
       </div>
 
-      {/* Filter Toolbar - Full Width Layout */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="flex gap-2 p-1 bg-slate-100 dark:bg-[#12131A]/40 border border-slate-200/90 dark:border-white/[0.05] rounded-lg flex-1 sm:flex-initial">
+      {/* Filter Toolbar - Full Width Tabs */}
+      <div className="flex flex-col gap-3">
+        <div className="flex gap-2 border-b border-slate-200 dark:border-gray-700/30 w-full">
           <Button
             variant={activeSection === 'applications' ? 'default' : 'ghost'}
             onClick={() => setActiveSection('applications')}
             className={cn(
-              "flex-1 gap-2 h-9",
-              activeSection === 'applications' ? "bg-indigo-600 hover:bg-indigo-700 text-white" : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+              "flex-1 gap-2 h-9 cursor-pointer",
+              activeSection === 'applications'
+                ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
+                : "bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-slate-200 dark:bg-[#161b22] dark:text-zinc-300 dark:hover:text-white dark:hover:bg-slate-800 dark:border-gray-700/70"
             )}
             size="sm"
           >
             <FileText className="h-4 w-4" />
-            Freshers
+            {activeSection === 'applications' ? `Freshers (${filteredData.length})` : 'Freshers'}
           </Button>
           <Button
             variant={activeSection === 'upcoming' ? 'default' : 'ghost'}
             onClick={() => setActiveSection('upcoming')}
             className={cn(
-              "flex-1 gap-2 h-9 relative",
-              activeSection === 'upcoming' ? "bg-indigo-600 hover:bg-indigo-700 text-white" : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+              "flex-1 gap-2 h-9 relative cursor-pointer",
+              activeSection === 'upcoming'
+                ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
+                : "bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-slate-200 dark:bg-[#161b22] dark:text-zinc-300 dark:hover:text-white dark:hover:bg-slate-800 dark:border-gray-700/70"
             )}
             size="sm"
           >
             <Calendar className="h-4 w-4" />
-            Upcoming
-            {upcomingApplications.length > 0 && (
-              <span className="ml-1 inline-flex items-center justify-center text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full bg-purple-100 text-purple-700 border border-purple-200 dark:bg-purple-500/30 dark:text-purple-200 dark:border-purple-400/30">
-                {upcomingApplications.length}
-              </span>
-            )}
+            {activeSection === 'upcoming' ? `Upcoming (${filteredData.length})` : 'Upcoming'}
           </Button>
           <Button
             variant={activeSection === 'renewals' ? 'default' : 'ghost'}
             onClick={() => setActiveSection('renewals')}
             className={cn(
-              "flex-1 gap-2 h-9",
-              activeSection === 'renewals' ? "bg-indigo-600 hover:bg-indigo-700 text-white" : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+              "flex-1 gap-2 h-9 cursor-pointer",
+              activeSection === 'renewals'
+                ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
+                : "bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-slate-200 dark:bg-[#161b22] dark:text-zinc-300 dark:hover:text-white dark:hover:bg-slate-800 dark:border-gray-700/70"
             )}
             size="sm"
           >
             <ArrowRightLeft className="h-4 w-4" />
-            Renewals
-            {renewalRequests.length > 0 && (
-              <span className="ml-1 inline-flex items-center justify-center text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full bg-purple-100 text-purple-700 border border-purple-200 dark:bg-purple-500/30 dark:text-purple-200 dark:border-purple-400/30">
-                {renewalRequests.length}
-              </span>
-            )}
+            {activeSection === 'renewals' ? `Renewals (${filteredData.length})` : 'Renewals'}
           </Button>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2 flex-1 w-full font-sans">
+        <div className="flex flex-col sm:flex-row gap-2 flex-1 w-full font-sans bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-t-2xl p-4 pb-3 border-b-0 -mb-6">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 dark:text-zinc-500" />
             <Input
               placeholder={activeSection === 'renewals' ? "Search renewals..." : "Search by name, enrollment ID, phone..."}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10 pr-8 h-10 w-full bg-[#EAECEF]/70 dark:bg-[#161b22] border-[#D0D5DD] dark:border-gray-700 focus:border-indigo-500/50 transition-all text-sm text-slate-900 dark:text-white"
+              className="pl-10 pr-8 h-10 w-full bg-white dark:bg-[#161b22] border-[#D0D5DD] dark:border-gray-700 focus:border-blue-500/60 transition-all text-sm text-slate-900 dark:text-white"
             />
             {isSearchLoading && (
               <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-slate-400 dark:text-zinc-400" />
@@ -998,17 +1000,66 @@ export default function AdminApplicationsPage() {
 
           <div className="flex gap-2">
             {(activeSection === 'applications' || activeSection === 'upcoming') && (
+              <>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="outline"
                     className={cn(
-                      "hidden md:flex h-10 gap-2 border-slate-200 dark:border-white/[0.05] bg-white dark:bg-[#12131A] hover:bg-slate-50 dark:hover:bg-zinc-900 text-slate-700 dark:text-zinc-200 transition-all text-sm px-4",
+                      "hidden md:flex h-10 gap-2 border-[#D0D5DD] dark:border-gray-700 bg-white dark:bg-[#161b22] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-zinc-200 transition-all text-sm px-4",
+                      busFilter.length > 0 && "border-blue-500/50 text-blue-600 dark:text-blue-400 font-medium"
+                    )}
+                  >
+                    <BusIcon className="h-4 w-4" />
+                    Bus
+                    {busFilter.length > 0 && (
+                      <Badge className="ml-1 bg-blue-600 text-white border-none h-5 px-1.5 min-w-[1.25rem] justify-center text-[10px]">
+                        {busFilter.length}
+                      </Badge>
+                    )}
+                    <ChevronDown className="h-4 w-4 opacity-50" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56 max-h-64 overflow-y-auto bg-white dark:bg-[#12131A] border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-zinc-300">
+                  <DropdownMenuLabel className="text-slate-500 dark:text-zinc-500 text-[10px] uppercase tracking-wider font-bold">Select Bus</DropdownMenuLabel>
+                  <DropdownMenuSeparator className="bg-slate-200 dark:bg-white/[0.05]" />
+                  {sortedBusOptions.map((bus: any) => {
+                    const id = String(bus.busId || bus.id || '');
+                    const label = bus.busNumber || `Bus ${id.replace(/\D/g, '') || id}`;
+                    return (
+                      <DropdownMenuCheckboxItem
+                        key={id}
+                        checked={busFilter.includes(id)}
+                        onCheckedChange={(checked) => {
+                          setBusFilter(checked ? [...busFilter, id] : busFilter.filter(b => b !== id));
+                        }}
+                        className="cursor-pointer focus:bg-slate-100 dark:focus:bg-white/[0.05]"
+                      >
+                        {label}
+                      </DropdownMenuCheckboxItem>
+                    );
+                  })}
+                  {busFilter.length > 0 && (
+                    <>
+                      <DropdownMenuSeparator className="bg-slate-200 dark:bg-white/[0.05]" />
+                      <DropdownMenuItem onClick={() => setBusFilter([])} className="cursor-pointer text-red-600 dark:text-red-400 focus:text-red-600 dark:focus:text-red-400 focus:bg-red-50 dark:focus:bg-red-400/10">
+                        Clear Bus Filter
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    className={cn(
+                      "hidden md:flex h-10 gap-2 border-[#D0D5DD] dark:border-gray-700 bg-white dark:bg-[#161b22] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-zinc-200 transition-all text-sm px-4",
                       shiftFilter.length > 0 && "border-indigo-500/50 text-indigo-600 dark:text-indigo-400 font-medium"
                     )}
                   >
                     <SlidersHorizontal className="h-4 w-4" />
-                    Filter by Shift
+                    Shift
                     {shiftFilter.length > 0 && (
                       <Badge className="ml-1 bg-indigo-500 text-white border-none h-5 px-1.5 min-w-[1.25rem] justify-center text-[10px]">
                         {shiftFilter.length}
@@ -1057,6 +1108,7 @@ export default function AdminApplicationsPage() {
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
+              </>
             )}
 
             {(shiftFilter.length > 0 || searchQuery !== "") && (
@@ -1096,8 +1148,67 @@ export default function AdminApplicationsPage() {
               <div className="animate-progress w-full h-full bg-indigo-500 origin-left-right"></div>
             </div>
           )}
-          {filteredData.length === 0 ? (
-            <Card className="bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-[#161b22] dark:to-[#1c2128] border border-slate-300/80 dark:border-gray-700/60">
+          {filteredData.length === 0 && (activeSection === 'applications' || activeSection === 'upcoming' || activeSection === 'renewals') ? (
+            <div className="bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 border-t-0 rounded-b-2xl rounded-t-none p-4 pt-1 shadow-sm min-h-[calc(100dvh-260px)] flex flex-col">
+              <div className="rounded-xl border border-slate-300/80 dark:border-gray-800 bg-[#EEF1F4] dark:bg-transparent overflow-hidden shadow-xs flex-1 flex flex-col min-h-0">
+                <div className="overflow-x-auto flex-1">
+                  <table className="w-full table-fixed min-w-[920px] border-collapse">
+                    <colgroup>
+                      <col className="w-[24%]" />
+                      <col className="w-[18%]" />
+                      <col className="w-[15%]" />
+                      <col className="w-[14%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[8%]" />
+                    </colgroup>
+                    <thead className="bg-[#E3E7EC] dark:bg-gray-800/50 border-b border-slate-300/80 dark:border-gray-800">
+                      <tr className="h-11 text-left text-xs font-bold text-slate-700 dark:text-slate-300">
+                        <th className="pl-[68px] pr-3 py-2.5">Student</th>
+                        <th className="px-3 py-2.5 text-center">Enrollment ID</th>
+                        <th className="px-3 py-2.5 text-center">Contact Details</th>
+                        <th className="px-3 py-2.5 text-center">Chosen Bus</th>
+                        <th className="px-3 py-2.5 text-center">Shift</th>
+                        <th className="px-3 py-2.5 text-center">Session</th>
+                        <th className="px-4 py-2.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td colSpan={7} className="py-24 text-center">
+                          <div className="flex flex-col items-center gap-4">
+                            <div className="p-4 bg-white dark:bg-gray-800 rounded-full border border-slate-200 dark:border-gray-700">
+                              <FileText className="h-8 w-8 text-muted-foreground" />
+                            </div>
+                            <div className="space-y-1.5">
+                              <h3 className="text-lg font-semibold text-slate-900 dark:text-white">No items found</h3>
+                              <p className="text-sm text-zinc-500 max-w-sm">
+                                There are no pending requests matching your criteria.
+                              </p>
+                            </div>
+                            {(searchQuery || shiftFilter.length > 0) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setSearchQuery("");
+                                  setShiftFilter([]);
+                                }}
+                                className="mt-2"
+                              >
+                                Clear filters
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          ) : filteredData.length === 0 ? (
+            <Card className="min-h-[65vh] flex flex-col justify-center bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-[#161b22] dark:to-[#1c2128] border border-slate-300/80 dark:border-gray-700/60">
               <CardContent className="py-20 text-center">
                 <div className="flex flex-col items-center gap-4">
                   <div className="p-4 bg-muted rounded-full">
@@ -1125,11 +1236,118 @@ export default function AdminApplicationsPage() {
                 </div>
               </CardContent>
             </Card>
+          ) : (activeSection === 'applications' || activeSection === 'upcoming') ? (
+            <div className="bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 border-t-0 rounded-b-2xl rounded-t-none p-4 pt-1 shadow-sm min-h-[calc(100dvh-260px)] flex flex-col">
+            <div className="rounded-xl border border-slate-300/80 dark:border-gray-800 bg-[#EEF1F4] dark:bg-transparent overflow-hidden shadow-xs flex-1 flex flex-col min-h-0">
+              <div className="overflow-x-auto flex-1">
+                <table className="w-full table-fixed min-w-[920px] border-collapse">
+                  <colgroup>
+                    <col className="w-[24%]" />
+                    <col className="w-[18%]" />
+                    <col className="w-[15%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[11%]" />
+                    <col className="w-[8%]" />
+                  </colgroup>
+                  <thead className="bg-[#E3E7EC] dark:bg-gray-800/50 border-b border-slate-300/80 dark:border-gray-800">
+                    <tr className="h-11 text-left text-xs font-bold text-slate-700 dark:text-slate-300">
+                      <th className="pl-[68px] pr-3 py-2.5">Student</th>
+                      <th className="px-3 py-2.5 text-center">Enrollment ID</th>
+                      <th className="px-3 py-2.5 text-center">Contact Details</th>
+                      <th className="px-3 py-2.5 text-center">Chosen Bus</th>
+                      <th className="px-3 py-2.5 text-center">Shift</th>
+                      <th className="px-3 py-2.5 text-center">Session</th>
+                      <th className="px-4 py-2.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
+                    {filteredData.map((item: any) => {
+                      const fd = item.formData || {};
+                      const appId = item.applicationId || item.id;
+                      const startYear = fd.sessionInfo?.sessionStartYear || item.sessionStartYear;
+                      const endYear = fd.sessionInfo?.sessionEndYear || (startYear ? Number(startYear) + (Number(fd.sessionInfo?.durationYears) || 1) : null);
+                      const sessionText = startYear && endYear ? `${startYear}–${endYear}` : '—';
+                      const meta = cardMeta.get(item.applicationId);
+                      const busLabel = meta?.capacity?.busNumber || fd.busAssigned || 'Pending';
+                      const shiftLabel = (fd.shift || meta?.capacity?.shift || 'morning').toLowerCase();
+
+                      return (
+                        <tr key={appId} className="hover:bg-slate-50 dark:hover:bg-white/[0.03] transition-colors">
+                          <td className="px-4 py-3.5 max-w-0">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <Avatar className="h-10 w-10 shrink-0 ring-1 ring-slate-200 dark:ring-white/10">
+                                <AvatarImage src={fd.profilePhotoUrl || undefined} />
+                                {(() => {
+                                  const initial = (fd.fullName || 'S').trim().charAt(0).toUpperCase() || 'S';
+                                  const palettes = [
+                                    'from-blue-500 to-blue-700',
+                                    'from-emerald-500 to-teal-700',
+                                    'from-amber-500 to-orange-600',
+                                    'from-sky-500 to-cyan-700',
+                                    'from-rose-500 to-red-600',
+                                    'from-teal-500 to-emerald-700',
+                                  ];
+                                  const bg = palettes[initial.charCodeAt(0) % palettes.length];
+                                  return (
+                                    <AvatarFallback className={`bg-gradient-to-br ${bg} text-white text-sm font-bold`}>
+                                      {initial}
+                                    </AvatarFallback>
+                                  );
+                                })()}
+                              </Avatar>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{fd.fullName || '—'}</p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{item.email || item.applicant_email || item.applicantEmail || fd.email || fd.studentEmail || '—'}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3.5 text-center font-mono text-[13px] text-slate-700 dark:text-slate-300 truncate">
+                            {fd.enrollmentId || '—'}
+                          </td>
+                          <td className="px-3 py-3.5 text-center font-mono text-[13px] text-slate-700 dark:text-slate-300">
+                            <p className="truncate leading-tight">{fd.phoneNumber || '—'}</p>
+                            {fd.alternatePhone && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">{fd.alternatePhone}</p>
+                            )}
+                          </td>
+                          <td className="px-3 py-3.5 text-center text-[13px] text-slate-800 dark:text-slate-200 truncate font-medium">
+                            {busLabel}
+                          </td>
+                          <td className="px-3 py-3.5 text-center">
+                            <span className={cn(
+                              "inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold capitalize border",
+                              shiftLabel === 'evening'
+                                ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20"
+                                : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/20"
+                            )}>
+                              {shiftLabel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3.5 text-center font-mono text-[13px] text-slate-700 dark:text-slate-300">
+                            {sessionText}
+                          </td>
+                          <td className="px-4 py-3.5 text-right">
+                            <Link
+                              href={`/${userData?.role === 'moderator' ? 'moderator' : 'admin'}/applications/${appId}`}
+                              className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+                            >
+                              View
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            </div>
           ) : (
             <div className="grid grid-cols-1 gap-4">
               {filteredData.map((item: any) => {
-                const isApplication = activeSection === 'applications' || activeSection === 'upcoming';
-                const isUpcoming = activeSection === 'upcoming';
+                const isApplication = false;
+                const isUpcoming = false;
                 const key = isApplication ? item.applicationId : item.id;
 
                 return (

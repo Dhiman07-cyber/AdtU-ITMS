@@ -1,18 +1,18 @@
-import { TableRowLoader } from '@/app/loading';
+import Image from 'next/image';
 
 export default function StudentLoading() {
   return (
-    <div className="w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-16 sm:pt-20 pb-12 space-y-5">
-      <div className="h-36 rounded-2xl md:rounded-3xl border border-rose-200/60 dark:border-white/10 bg-white/80 dark:bg-gray-900/80 animate-pulse" />
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6 animate-pulse">
-        {[0, 1, 2, 3].map((i) => (
-          <div
-            key={i}
-            className="h-32 rounded-2xl border border-rose-200/60 dark:border-white/10 bg-white/80 dark:bg-gray-900/80"
-          />
-        ))}
+    <div className="min-h-[80vh] w-full flex flex-col items-center justify-center gap-4 bg-[#FFF6F3] dark:bg-[#0a0f1f] px-4">
+      <div className="relative flex items-center justify-center">
+        <Image
+          src="/adtu-new-logo.svg"
+          alt="Assam down town University"
+          width={180}
+          height={64}
+          priority
+          className="h-14 sm:h-16 w-auto animate-pulse motion-reduce:animate-none"
+        />
       </div>
-      <TableRowLoader rows={4} />
     </div>
   );
 }

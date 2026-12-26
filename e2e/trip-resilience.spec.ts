@@ -165,7 +165,7 @@ test.describe('R2 · realtime trip_ended WS event vs HTTP fallback', () => {
     });
 
     // Browser session
-    await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(sTokCustom)}`);
+    await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(sTokCustom)}`);
     await page.waitForFunction(
       () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
       { timeout: 30_000 }
@@ -392,7 +392,7 @@ test.describe('R5 · post-trip late data rejection', () => {
     const sTokId = await mintIdToken(studentA.uid);
     const sTokCustom = await mintCustomToken(studentA.uid);
 
-    await page.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(sTokCustom)}`);
+    await page.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(sTokCustom)}`);
     await page.waitForFunction(
       () => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'),
       { timeout: 30_000 }

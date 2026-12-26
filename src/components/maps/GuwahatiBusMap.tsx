@@ -70,6 +70,7 @@ export default function GuwahatiBusMap({
 }: GuwahatiBusMapProps) {
   const [fatal, setFatal] = useState(false);
   const [fatalMsg, setFatalMsg] = useState<string | null>(null);
+  const [busOutOfBounds, setBusOutOfBounds] = useState(false);
   const { theme: globalTheme } = useTheme();
   const [mapTheme, setMapTheme] = useState<"light" | "dark">(() => {
     if (typeof window !== "undefined") {
@@ -98,9 +99,12 @@ export default function GuwahatiBusMap({
 
   // Reset fatal state when journey state changes to ensure fresh map mount
   useEffect(() => {
-    if (!journeyActive && fatal) {
-      setFatal(false);
-      setFatalMsg(null);
+    if (!journeyActive) {
+      setBusOutOfBounds(false);
+      if (fatal) {
+        setFatal(false);
+        setFatalMsg(null);
+      }
     }
   }, [journeyActive, fatal]);
 
@@ -199,9 +203,20 @@ export default function GuwahatiBusMap({
           points={points}
           restrictToGuwahati={true}
           onFatalError={handleFatal}
+          onBusOutOfBounds={setBusOutOfBounds}
           className="w-full h-full !rounded-none"
         />
       </div>
+
+      {busOutOfBounds && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30 max-w-[90%] sm:max-w-md px-3.5 py-2 rounded-xl bg-amber-950/90 border border-amber-500/40 text-amber-200 text-xs font-semibold shadow-lg backdrop-blur-md text-center"
+        >
+          Bus is currently outside the Guwahati map boundary.
+        </div>
+      )}
 
       {isFullScreen ? (
         <>

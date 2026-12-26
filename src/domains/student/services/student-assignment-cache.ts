@@ -222,9 +222,19 @@ export async function invalidateStudentAssignment(rawUid: string): Promise<void>
     assignmentL1Cache.clear();
     inFlightFetches.clear();
     try {
+      let cursor = '0';
+      do {
+        const res = await executeGpsRedisCommand(['SCAN', cursor, 'MATCH', `${REDIS_KEY_PREFIX}*`, 'COUNT', '100']);
+        if (!Array.isArray(res) || res.length < 2) break;
+        cursor = String(res[0]);
+        const keys = Array.isArray(res[1]) ? res[1].map(String) : [];
+        if (keys.length > 0) {
+          await executeGpsRedisCommand(['DEL', ...keys]);
+        }
+      } while (cursor !== '0');
       await executeGpsRedisCommand(['PUBLISH', 'student_assign_invalidate', '*']);
     } catch {
-      // Best-effort Redis publish
+      // Best-effort Redis scan/del/publish
     }
     try {
       publishRoleInvalidation('*');

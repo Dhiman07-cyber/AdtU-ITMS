@@ -24,31 +24,40 @@ export const DeleteStudentSchema = z.object({
     uid: z.string().min(1).max(128),
 });
 
+const OptionalPhoneSchema = z.union([PhoneSchema, z.literal(''), z.null()]).optional();
+
 export const UpdateStudentSchema = z.object({
     uid: z.string().min(1).max(128),
     fullName: z.string().max(200).optional(),
     name: z.string().max(200).optional(),
     email: z.string().email().optional(),
-    phone: PhoneSchema.optional(),
-    phoneNumber: PhoneSchema.optional(),
-    alternatePhone: PhoneSchema.optional(),
-    parentName: z.string().max(200).optional(),
-    parentPhone: PhoneSchema.optional(),
-    address: z.string().max(500).optional(),
-    dob: z.string().max(50).optional(),
-    bloodGroup: z.string().max(10).optional(),
+    phone: OptionalPhoneSchema,
+    phoneNumber: OptionalPhoneSchema,
+    alternatePhone: OptionalPhoneSchema,
+    parentName: z.string().max(200).nullable().optional(),
+    parentPhone: OptionalPhoneSchema,
+    address: z.string().max(500).nullable().optional(),
+    dob: z.string().max(50).nullable().optional(),
+    gender: z.string().max(50).nullable().optional(),
+    bloodGroup: z.string().max(10).nullable().optional(),
+    faculty: z.string().max(200).nullable().optional(),
     busId: z.string().max(100).nullable().optional(),
     busNumber: z.string().max(100).nullable().optional(),
+    busAssigned: z.string().max(200).nullable().optional(),
     routeId: z.string().max(100).nullable().optional(),
     routeName: z.string().max(200).nullable().optional(),
     stop_name: z.string().max(200).nullable().optional(),
+    pickupPoint: z.string().max(200).nullable().optional(),
     shift: z.enum(['Morning', 'Evening', 'morning', 'evening', 'Both']).optional(),
     status: z.enum(['active', 'soft_blocked', 'hard_blocked', 'expired', 'inactive']).optional(),
     validUntil: z.string().max(100).nullable().optional(),
-    semester: z.union([z.string(), z.number()]).optional(),
-    department: z.string().max(200).optional(),
-    enrollmentId: z.string().max(100).optional(),
-    profilePhotoUrl: z.string().url().nullable().optional(),
+    sessionDuration: z.union([z.string(), z.number()]).nullable().optional(),
+    sessionStartYear: z.union([z.string(), z.number()]).nullable().optional(),
+    sessionEndYear: z.union([z.string(), z.number()]).nullable().optional(),
+    semester: z.union([z.string(), z.number()]).nullable().optional(),
+    department: z.string().max(200).nullable().optional(),
+    enrollmentId: z.string().max(100).nullable().optional(),
+    profilePhotoUrl: z.union([z.string().url(), z.literal(''), z.null()]).optional(),
 }).strict();
 
 export const BusFeeQuerySchema = z.object({
@@ -56,7 +65,17 @@ export const BusFeeQuerySchema = z.object({
 });
 
 export const BusFeeUpdateSchema = z.object({
-    amount: z.number().min(0).max(1000000),
+    amount: z.number().positive().max(1000000),
+    cycleStartYear: z.number().int().min(2000).max(2200),
+    expectedVersion: z.number().int().min(0),
+    effectiveFrom: z.string().datetime({ offset: true }),
+    purpose: z.enum(['all', 'new_registration', 'renewal']).default('all'),
+});
+
+export const CancelBusFeeSchema = z.object({
+    revisionId: z.string().uuid(),
+    cycleStartYear: z.number().int().min(2000).max(2200),
+    purpose: z.enum(['all', 'new_registration', 'renewal']).default('all'),
 });
 
 export const InvalidTokensQuerySchema = z.object({
@@ -170,7 +189,7 @@ export const CreateOrderSchema = z.object({
     userName: z.string().max(200).optional(),
     enrollmentId: z.string().max(100).optional(),
     purpose: z.enum(['renewal', 'new_registration', 'Bus Service Payment']).optional(),
-    durationYears: z.number().int().min(1).max(5).optional(),
+    durationYears: z.number().int().min(1).max(5),
     notes: z.record(z.string(), z.string().max(500)).optional(),
 });
 
@@ -308,11 +327,13 @@ export const NotifyStudentsSchema = z.object({
 export const EndTripSchema = z.object({
     busId: z.string().min(1).max(100),
     tripId: z.string().max(200).optional(),
+    deviceId: z.string().trim().min(1).max(256).optional(),
 });
 
 export const HeartbeatSchema = z.object({
     tripId: z.string().min(1).max(200),
     busId: z.string().min(1).max(100),
+    deviceId: z.string().trim().min(1).max(256).optional(),
 });
 
 // ============================================================================
@@ -330,7 +351,7 @@ export const DeviceSessionSchema = z.object({
 // ============================================================================
 
 export const MarkBoardedSchema = z.object({
-    flagId: z.string().min(1).max(200),
+    flagId: z.string().uuid(),
 });
 
 export const BusIdSchema = z.object({
@@ -469,8 +490,8 @@ export const UpdateModeratorSchema = z.object({
 
 export const UpdatePermissionsSchema = z.object({
     permissions: z.object({
-        students: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean() }),
-        drivers: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean() }),
+        students: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean(), canRevoke: z.boolean().optional() }),
+        drivers: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean(), canRevoke: z.boolean().optional() }),
         buses: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean() }),
         routes: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean() }),
         applications: z.object({ canView: z.boolean(), canApprove: z.boolean(), canReject: z.boolean(), canGenerateVerificationCode: z.boolean(), canAppearInModeratorList: z.boolean() }),

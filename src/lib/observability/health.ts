@@ -54,17 +54,17 @@ class HealthChecker {
       return { status: 'UP', details: { projectId: projId } };
     });
 
-    // Redis Health Check (Optional Dependency)
     this.registerCheck('redis', async () => {
-      const redisUrl = process.env.REDIS_URL;
-      if (!redisUrl) {
-        return { status: 'UP', details: { mode: 'in-memory-fallback' } };
-      }
-      const { executeGpsRedisCommand } = await import('@/domains/gps/services/gps-redis-guard');
+      const { allowsGpsMemoryGuard, executeGpsRedisCommand } = await import('@/domains/gps/services/gps-redis-guard');
+      const unavailable = {
+        status: allowsGpsMemoryGuard() ? 'DEGRADED' as const : 'DOWN' as const,
+      };
+      if (!process.env.REDIS_URL) return { ...unavailable, error: 'Redis is not configured' };
+
       const reply = await executeGpsRedisCommand(['PING']);
       return reply === 'PONG'
         ? { status: 'UP', details: { responding: true } }
-        : { status: 'DOWN', error: 'Redis did not respond to PING' };
+        : { ...unavailable, error: 'Redis did not respond to PING' };
     });
   }
 

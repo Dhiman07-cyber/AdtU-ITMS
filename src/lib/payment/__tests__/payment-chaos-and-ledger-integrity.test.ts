@@ -55,6 +55,14 @@ const dbStudents = new Map<string, MockStudentProfile>();
 const dbBuses = new Map<string, MockBus>();
 const dbApplications = new Map<string, any>();
 const cacheInvalidations: string[] = [];
+const cyclePolicySnapshot = {
+  academicSessionStart: { month: 6, day: 1 },
+  academicYear: { anchorMonth: 5, anchorDay: 30 },
+  renewalDeadline: { month: 5, day: 15 },
+  softBlock: { month: 6, day: 15 },
+  hardDelete: { month: 7, day: 1 },
+  urgentWarningThreshold: { days: 14 },
+};
 
 // ── Mock Cache Invalidation ──────────────────────────────────────────────────
 vi.mock('@/domains/student', async (importOriginal) => {
@@ -565,7 +573,18 @@ describe('Payment Chaos, Concurrency & Financial Integrity Verification Suite', 
       sessionEndYear: 2027,
       durationYears: 1,
       razorpayOrderId: 'order_101',
-      purpose: 'Order created for renewal. Awaiting checkout capture.',
+      purpose: 'renewal',
+      notes: 'Order created for renewal. Awaiting checkout capture.',
+      metadata: {
+        academic_policy_revision_id: 'policy-2026',
+        academic_policy_revision: 1,
+        academic_policy_snapshot: cyclePolicySnapshot,
+        fee_snapshot: {
+          currency: 'INR', academicCycleStartYear: 2026, purpose: 'renewal', feeRevisionId: 'fee-2026-1',
+          amountPerYearPaise: 5000000, totalAmountPaise: 5000000, durationYears: 1,
+          feeVersion: 1, feeUpdatedAt: '2026-01-01T00:00:00.000Z', capturedAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
     });
 
     expect(dbPayments.has('order_101')).toBe(true);
@@ -645,6 +664,31 @@ describe('Payment Chaos, Concurrency & Financial Integrity Verification Suite', 
     });
 
     // First payment pay_A completes for 2026-2027
+    for (const orderId of ['order_A', 'order_B']) {
+      await paymentsSupabaseService.upsertPayment({
+        paymentId: orderId,
+        studentUid: 'student_102',
+        studentId: 'ADTU/2026/102',
+        studentName: 'Priya Das',
+        amount: 50000,
+        method: 'Online',
+        status: 'Pending',
+        sessionStartYear: 2026,
+        sessionEndYear: 2027,
+        durationYears: 1,
+        razorpayOrderId: orderId,
+        metadata: {
+          academic_policy_revision_id: 'policy-2026',
+          academic_policy_revision: 1,
+          academic_policy_snapshot: cyclePolicySnapshot,
+          fee_snapshot: {
+            currency: 'INR', academicCycleStartYear: 2026, purpose: 'renewal', feeRevisionId: 'fee-2026-1',
+            amountPerYearPaise: 5000000, totalAmountPaise: 5000000, durationYears: 1,
+            feeVersion: 1, feeUpdatedAt: '2026-01-01T00:00:00.000Z', capturedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      });
+    }
     const resA = await processCapturedPayment({
       paymentId: 'pay_A',
       orderId: 'order_A',
@@ -737,7 +781,35 @@ describe('Payment Chaos, Concurrency & Financial Integrity Verification Suite', 
       state: 'submitted',
       bus_id: 'bus_full',
       shift: 'Morning',
-      form_data: { durationYears: 1, totalFee: 50000, paymentMode: 'online', paymentId: 'pay_103' },
+      session_start_year: 2026,
+      session_end_year: 2027,
+      academic_policy_revision_id: 'policy-2026',
+      academic_policy_snapshot: cyclePolicySnapshot,
+      form_data: {
+        fullName: 'Anupam Barman',
+        enrollmentId: 'ADTU/2026/103',
+        durationYears: 1,
+        sessionStartYear: 2026,
+        sessionEndYear: 2027,
+        totalFee: 50000,
+        paymentMode: 'offline',
+        paymentInfo: {
+          paymentMode: 'offline',
+          amountPaid: 50000,
+          feeSnapshot: {
+            currency: 'INR',
+            academicCycleStartYear: 2026,
+            purpose: 'renewal',
+            feeRevisionId: 'fee-2026-1',
+            amountPerYearPaise: 5000000,
+            totalAmountPaise: 5000000,
+            durationYears: 1,
+            feeVersion: 1,
+            feeUpdatedAt: '2026-01-01T00:00:00.000Z',
+            capturedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      },
     });
 
     // 1. Attempt approval on full bus without override -> returns 409 Conflict

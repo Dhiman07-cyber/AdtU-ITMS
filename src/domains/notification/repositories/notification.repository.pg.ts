@@ -208,7 +208,13 @@ function notificationToPgRow(input: CreateNotificationInput): Record<string, any
     auto_injected_recipient_ids: input.autoInjectedRecipientIds || [],
     read_by_user_ids: input.readByUserIds || [],
     hidden_for_user_ids: input.hiddenForUserIds || [],
-    expires_at: input.expiresAt || null,
+    // Default ordinary notifications to 90-day expiry so rows cannot accumulate forever.
+    // Callers may opt out explicitly via metadata.permanent === true or pass a custom expiresAt.
+    expires_at:
+      input.expiresAt ||
+      (input.metadata?.permanent === true
+        ? null
+        : new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString()),
     metadata: input.metadata || {},
   };
 }

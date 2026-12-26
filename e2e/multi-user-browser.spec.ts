@@ -66,13 +66,13 @@ test.describe('multi-user browser', () => {
     const [cTokA, cTokB] = await Promise.all([mintCustomToken(studentA.uid), mintCustomToken(studentB.uid)]);
     await Promise.all([
       (async () => {
-        await pageA.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(cTokA)}`);
+        await pageA.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(cTokA)}`);
         await pageA.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
         await pageA.waitForFunction(() => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'), { timeout: 30000 });
         console.log('browser-A: student signed in');
       })(),
       (async () => {
-        await pageB.goto(`${APP_URL}/e2e-signin?token=${encodeURIComponent(cTokB)}`);
+        await pageB.goto(`${APP_URL}/e2e-signin#token=${encodeURIComponent(cTokB)}`);
         await pageB.waitForSelector('[data-testid="e2e-signin-status"]', { state: 'attached' });
         await pageB.waitForFunction(() => document.querySelector('[data-testid="e2e-signin-status"]')?.textContent?.startsWith('signed-in:'), { timeout: 30000 });
         console.log('browser-B: student signed in');

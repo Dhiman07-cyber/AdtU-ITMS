@@ -1,10 +1,14 @@
-const PER_IP_LIMIT = parseInt(
-  process.env.RATE_LIMIT_PER_IP || (process.env.STAGING_MODE === 'true' ? '100000' : '100'),
-  10
-);
-const PER_USER_LIMIT = parseInt(process.env.RATE_LIMIT_PER_USER || '200', 10);
-const PER_SOCKET_LIMIT = parseInt(process.env.RATE_LIMIT_PER_SOCKET || '60', 10);
-const WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS || '10000', 10);
+function limit(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+const PER_IP_LIMIT = limit('RATE_LIMIT_PER_IP', 100);
+const PER_IP_CONTROL_LIMIT = limit('RATE_LIMIT_PER_IP_CONTROL', 3000);
+const PER_IP_HANDSHAKE_LIMIT = limit('RATE_LIMIT_PER_IP_HANDSHAKE', 600);
+const PER_USER_LIMIT = limit('RATE_LIMIT_PER_USER', 200);
+const PER_SOCKET_LIMIT = limit('RATE_LIMIT_PER_SOCKET', 60);
+const WINDOW_MS = limit('RATE_LIMIT_WINDOW_MS', 10_000);
 
 interface Bucket {
   count: number;
@@ -12,6 +16,8 @@ interface Bucket {
 }
 
 const ipBuckets = new Map<string, Bucket>();
+const controlIpBuckets = new Map<string, Bucket>();
+const handshakeIpBuckets = new Map<string, Bucket>();
 const userBuckets = new Map<string, Bucket>();
 const socketBuckets = new Map<string, Bucket>();
 
@@ -31,15 +37,21 @@ function checkBucket(map: Map<string, Bucket>, key: string, limit: number): bool
   return true;
 }
 
-export function checkRateLimit(ip: string, uid: string, socketId: string): boolean {
-  const isStagingLocal = process.env.STAGING_MODE === 'true' && (
-    ip === '127.0.0.1' || ip === '::1' || ip === 'localhost' ||
-    ip.startsWith('172.') || ip.startsWith('10.') || ip.startsWith('192.168.')
-  );
-  const ipOk = isStagingLocal || checkBucket(ipBuckets, ip, PER_IP_LIMIT);
-  const userOk = checkBucket(userBuckets, uid, PER_USER_LIMIT);
-  const socketOk = checkBucket(socketBuckets, socketId, PER_SOCKET_LIMIT);
-  return ipOk && userOk && socketOk;
+export function allowSocketHandshake(ip: string): boolean {
+  return checkBucket(handshakeIpBuckets, ip, PER_IP_HANDSHAKE_LIMIT);
+}
+
+export function checkRateLimit(ip: string, uid: string, socketId: string, type?: string): string[] {
+  const rejected: string[] = [];
+  // One campus address can carry 500 students (four join frames each),
+  // 50 drivers (two each), and a burst of up to 550 heartbeat responses.
+  const control = type === 'presence' || type === 'subscribe' || type === 'unsubscribe' || type === 'pong';
+  if (!checkBucket(control ? controlIpBuckets : ipBuckets, ip, control ? PER_IP_CONTROL_LIMIT : PER_IP_LIMIT)) {
+    rejected.push(control ? 'ip_control' : 'ip');
+  }
+  if (!checkBucket(userBuckets, uid, PER_USER_LIMIT)) rejected.push('user');
+  if (!checkBucket(socketBuckets, socketId, PER_SOCKET_LIMIT)) rejected.push('socket');
+  return rejected;
 }
 
 export function clearRateLimitsFor(socketId: string): void {
@@ -48,9 +60,11 @@ export function clearRateLimitsFor(socketId: string): void {
 
 const bucketCleanupTimer = setInterval(() => {
   const now = Date.now();
-  for (const [k, v] of ipBuckets) { if (now > v.resetAt) ipBuckets.delete(k); }
-  for (const [k, v] of userBuckets) { if (now > v.resetAt) userBuckets.delete(k); }
-  for (const [k, v] of socketBuckets) { if (now > v.resetAt) socketBuckets.delete(k); }
+  for (const buckets of [ipBuckets, controlIpBuckets, handshakeIpBuckets, userBuckets, socketBuckets]) {
+    for (const [key, bucket] of buckets) {
+      if (now > bucket.resetAt) buckets.delete(key);
+    }
+  }
 }, 60000);
 if (bucketCleanupTimer && typeof bucketCleanupTimer.unref === 'function') {
   bucketCleanupTimer.unref();
@@ -63,6 +77,8 @@ export function stopRateLimiter(): void {
 /** Clear all rate limiter state — used in tests between burst scenarios. */
 export function clearAllRateLimits(): void {
   ipBuckets.clear();
+  controlIpBuckets.clear();
+  handshakeIpBuckets.clear();
   userBuckets.clear();
   socketBuckets.clear();
 }

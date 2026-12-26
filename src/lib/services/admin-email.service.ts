@@ -10,8 +10,95 @@
  */
 
 import { getUsersByRole } from '@/domains/identity';
+import { getSystemConfig } from '@/domains/admin';
 import { Resend, type Attachment } from 'resend';
 import nodemailer, { type Transporter } from 'nodemailer';
+
+const DEFAULT_PRODUCTION_APP_URL = 'https://adtu-itms.vercel.app';
+const DEFAULT_APP_NAME = 'AdtU Bus Services';
+
+/**
+ * Escape HTML special characters for safe interpolation inside email templates.
+ */
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isLocalhostUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '0.0.0.0' ||
+      parsed.hostname.endsWith('.local')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function normalizeHttpUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve a public, phone-reachable base URL for links inside emails.
+ * Never returns localhost so recipients on mobile devices always reach a live app.
+ */
+export function resolveEmailAppBaseUrl(requestOrigin?: string | null): string {
+  const candidates: Array<string | null | undefined> = [
+    requestOrigin,
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : null,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
+  ];
+
+  for (const candidate of candidates) {
+    const normalized = normalizeHttpUrl(candidate);
+    if (normalized && !isLocalhostUrl(normalized)) {
+      return normalized;
+    }
+  }
+
+  return DEFAULT_PRODUCTION_APP_URL;
+}
+
+/**
+ * Fetch the admin-configured application display name from Supabase system_settings.
+ */
+async function resolveAppDisplayName(providedName?: string): Promise<string> {
+  const trimmedProvided = providedName?.trim();
+  if (trimmedProvided) return trimmedProvided;
+
+  try {
+    const systemConfig = await getSystemConfig();
+    const configuredName = systemConfig?.data?.appName;
+    if (typeof configuredName === 'string' && configuredName.trim().length > 0) {
+      return configuredName.trim();
+    }
+  } catch (err) {
+    console.warn('⚠️ Failed to fetch appName from system config, using fallback:', err);
+  }
+
+  return DEFAULT_APP_NAME;
+}
 
 // Environment variables
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
@@ -180,6 +267,8 @@ export interface ApplicationRejectedEmailData {
   studentEmail: string;
   reason: string;
   rejectedBy: string;
+  appBaseUrl?: string;
+  appName?: string;
 }
 
 export interface ApplicationApprovedEmailData {
@@ -189,6 +278,8 @@ export interface ApplicationApprovedEmailData {
   routeName: string;
   shift: string;
   validUntil: string;
+  appBaseUrl?: string;
+  appName?: string;
 }
 
 /**
@@ -526,9 +617,16 @@ export async function sendApplicationRejectedNotification(
     return { success: false, error: 'No student email' };
   }
 
+  const appName = await resolveAppDisplayName(data.appName);
+  const appBaseUrl = resolveEmailAppBaseUrl(data.appBaseUrl);
+
   // Generate the email HTML
-  const emailHtml = generateApplicationRejectedEmailHtml(data);
-  const subject = `⚠️ Application Status Update: Bus Service Request`;
+  const emailHtml = generateApplicationRejectedEmailHtml({
+    ...data,
+    appName,
+    appBaseUrl,
+  });
+  const subject = `Application Status Update: ${appName}`;
 
   try {
     const result = await sendEmail({
@@ -561,9 +659,16 @@ export async function sendApplicationApprovedNotification(
     return { success: false, error: 'No student email' };
   }
 
+  const appName = await resolveAppDisplayName(data.appName);
+  const appBaseUrl = resolveEmailAppBaseUrl(data.appBaseUrl);
+
   // Generate the email HTML
-  const emailHtml = generateApplicationApprovedEmailHtml(data);
-  const subject = `🎉 Application Approved: AdtU Bus Service`;
+  const emailHtml = generateApplicationApprovedEmailHtml({
+    ...data,
+    appName,
+    appBaseUrl,
+  });
+  const subject = `🎉 Application Approved: ${appName}`;
 
   try {
     const result = await sendEmail({
@@ -586,68 +691,109 @@ export async function sendApplicationApprovedNotification(
 
 /**
  * Generate the HTML email content for application rejection
- * Professional and clear design notifying the student of the rejection and reason
+ * Clean, modern, mobile-friendly design with non-italic reason and dynamic Supabase app name.
  */
 function generateApplicationRejectedEmailHtml(data: ApplicationRejectedEmailData): string {
+  const appName = escapeHtml(data.appName || DEFAULT_APP_NAME);
+  const studentName = escapeHtml(data.studentName || 'Student');
+  const reason = escapeHtml(data.reason || 'Please review your submitted details and try again.');
+  const baseUrl = resolveEmailAppBaseUrl(data.appBaseUrl);
+  const reapplyUrl = `${baseUrl}/apply/form?reapply=true`;
+  const productionReapplyUrl = `${DEFAULT_PRODUCTION_APP_URL}/apply/form?reapply=true`;
+  const hasSeparateDevOrigin = baseUrl !== DEFAULT_PRODUCTION_APP_URL;
+
   return `
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Application status update - ${appName}</title>
 </head>
-<body style="margin:0;padding:0;background:#f8fafc;font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif;color:#1e293b;">
-  <div style="background:#f1f5f9;padding:40px 20px;">
-    <table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.05);border:1px solid #e2e8f0;">
-      
-      <!-- Header -->
-      <tr>
-        <td style="background:linear-gradient(135deg,#ef4444 0%,#dc2626 100%);padding:30px 20px;text-align:center;">
-          <div style="font-size:24px;font-weight:bold;color:#ffffff;letter-spacing:1px;text-transform:uppercase;">Application Status Update</div>
-          <div style="color:rgba(255,255,255,0.9);font-size:12px;margin-top:4px;letter-spacing:2px;">ADTU BUS SERVICES</div>
-        </td>
-      </tr>
+<body style="margin:0;padding:0;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#111827;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#ffffff;">
+    <tr>
+      <td align="center" style="padding:24px 20px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background-color:#ffffff;">
 
-      <!-- Content -->
-      <tr>
-        <td style="padding:40px 30px;">
-          <div style="font-size:18px;font-weight:600;margin-bottom:20px;">Dear ${data.studentName},</div>
-          
-          <p style="font-size:15px;line-height:1.6;color:#475569;margin-bottom:25px;">
-            Thank you for your application for the AdtU Bus Service. We have reviewed your request, and unfortunately, we are unable to approve it at this time.
-          </p>
+          <!-- Header -->
+          <tr>
+            <td style="padding:0 0 20px;border-bottom:1px solid #e5e7eb;">
+              <div style="font-size:13px;font-weight:700;color:#475569;margin-bottom:12px;">
+                ${appName}
+              </div>
+              <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#0f172a;line-height:1.3;">
+                Application not approved
+              </h1>
+              <p style="margin:0;font-size:14px;color:#64748b;line-height:1.5;">
+                Update regarding your recent ${appName} application
+              </p>
+            </td>
+          </tr>
 
-          <div style="background:#fff1f2;border-left:4px solid #ef4444;padding:20px;margin-bottom:25px;border-radius:4px;">
-            <div style="font-size:12px;color:#991b1b;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Reason for Rejection</div>
-            <div style="font-size:16px;color:#7f1d1d;font-style:italic;line-height:1.5;">"${data.reason}"</div>
-          </div>
+          <!-- Body -->
+          <tr>
+            <td style="padding:24px 0 0;">
+              <p style="margin:0 0 14px;font-size:15px;font-weight:600;color:#0f172a;">
+                Dear ${studentName},
+              </p>
 
-          <p style="font-size:15px;line-height:1.6;color:#475569;margin-bottom:30px;">
-            If you believe this is an error or if you have rectified the issue mentioned above, you are welcome to submit a new application through the portal.
-          </p>
+              <p style="margin:0 0 20px;font-size:14px;line-height:1.65;color:#475569;">
+                Thank you for submitting your application for ${appName}. After reviewing your request, our team was unable to approve it at this time due to the reason below.
+              </p>
 
-          <div style="text-align:center;">
-            <a href="${(process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/+$/, '')}/apply" style="background:#dc2626;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;display:inline-block;box-shadow:0 4px 6px rgba(220,38,38,0.2);">RE-APPLY NOW</a>
-          </div>
-          
-          <div style="margin-top:40px;padding-top:25px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
-            Best regards,<br>
-            <strong>Transport Management Team</strong><br>
-            Assam down town University
-          </div>
-        </td>
-      </tr>
+              <!-- Reason (non-italic, sentence case) -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;background-color:#fef2f2;border-left:3px solid #dc2626;border-radius:6px;">
+                <tr>
+                  <td style="padding:14px 16px;">
+                    <div style="font-size:12px;font-weight:700;color:#991b1b;margin-bottom:6px;">
+                      Reason for rejection
+                    </div>
+                    <div style="font-size:14px;font-weight:500;color:#7f1d1d;font-style:normal;line-height:1.6;white-space:pre-line;">${reason}</div>
+                  </td>
+                </tr>
+              </table>
 
-      <!-- Footer -->
-      <tr>
-        <td style="background:#f8fafc;padding:20px 30px;text-align:center;font-size:11px;color:#94a3b8;border-top:1px solid #e2e8f0;">
-          This is an automated notification. Please do not reply directly to this email.<br>
-          © ${new Date().getFullYear()} AdtU Integrated Transport Management System
-        </td>
-      </tr>
+              <!-- Primary CTA -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td align="center" style="padding-bottom:${hasSeparateDevOrigin ? '12px' : '8px'};">
+                    <a href="${reapplyUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#dc2626;color:#ffffff;padding:13px 28px;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">
+                      ${hasSeparateDevOrigin ? 'Re-apply in dev' : 'Re-apply now'}
+                    </a>
+                  </td>
+                </tr>
+                ${hasSeparateDevOrigin ? `
+                <tr>
+                  <td align="center" style="padding-bottom:8px;">
+                    <a href="${productionReapplyUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#ffffff;color:#0f172a;padding:10px 22px;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;border:1px solid #cbd5e1;">
+                      Open in production app
+                    </a>
+                  </td>
+                </tr>
+                ` : ''}
+              </table>
 
-    </table>
-  </div>
+              <!-- Fallback Plain Link -->
+              <p style="margin:16px 0 0;font-size:12px;color:#64748b;text-align:center;line-height:1.5;">
+                If the button does not work, copy and open this link:<br>
+                <a href="${reapplyUrl}" style="color:#dc2626;word-break:break-all;text-decoration:underline;">${reapplyUrl}</a>
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:20px 0 0;text-align:center;font-size:11px;color:#94a3b8;line-height:1.5;">
+              This is an automated notification. Please do not reply directly to this email.<br>
+              © ${new Date().getFullYear()} ${appName} · Assam down town University
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>
   `;
@@ -657,9 +803,17 @@ function generateApplicationRejectedEmailHtml(data: ApplicationRejectedEmailData
  * Generate the HTML email content for application approval
  */
 function generateApplicationApprovedEmailHtml(data: ApplicationApprovedEmailData): string {
+  const appName = escapeHtml(data.appName || DEFAULT_APP_NAME);
+  const studentName = escapeHtml(data.studentName || 'Student');
+  const busNumber = escapeHtml(data.busNumber);
+  const routeName = escapeHtml(data.routeName);
+  const shift = escapeHtml(data.shift);
+  const validUntil = escapeHtml(data.validUntil);
+  const baseUrl = resolveEmailAppBaseUrl(data.appBaseUrl);
+
   return `
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -672,17 +826,17 @@ function generateApplicationApprovedEmailHtml(data: ApplicationApprovedEmailData
       <tr>
         <td style="background:linear-gradient(135deg,#10b981 0%,#059669 100%);padding:40px 20px;text-align:center;">
           <div style="font-size:28px;font-weight:bold;color:#ffffff;letter-spacing:1px;text-transform:uppercase;">Application Approved!</div>
-          <div style="color:rgba(255,255,255,0.9);font-size:12px;margin-top:6px;letter-spacing:2px;font-weight:600;">ADTU BUS SERVICES</div>
+          <div style="color:rgba(255,255,255,0.9);font-size:12px;margin-top:6px;letter-spacing:2px;font-weight:600;text-transform:uppercase;">${appName}</div>
         </td>
       </tr>
 
       <!-- Content -->
       <tr>
         <td style="padding:40px 30px;">
-          <div style="font-size:20px;font-weight:700;margin-bottom:20px;">Welcome aboard, ${data.studentName}!</div>
+          <div style="font-size:20px;font-weight:700;margin-bottom:20px;">Welcome aboard, ${studentName}!</div>
           
           <p style="font-size:16px;line-height:1.6;color:#475569;margin-bottom:30px;">
-            We are pleased to inform you that your application for the campus bus service has been <strong>approved</strong>. Your digital bus pass is now active and ready to use.
+            We are pleased to inform you that your application for ${appName} has been <strong>approved</strong>. Your digital bus pass is now active and ready to use.
           </p>
 
           <div style="background:#f8fafc;border-radius:16px;padding:25px;border:1px solid #e2e8f0;margin-bottom:30px;">
@@ -690,30 +844,30 @@ function generateApplicationApprovedEmailHtml(data: ApplicationApprovedEmailData
             <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
               <tr>
                 <td style="padding:10px 0;color:#64748b;">Assigned Bus</td>
-                <td style="padding:10px 0;text-align:right;font-weight:700;color:#1e293b;">${data.busNumber}</td>
+                <td style="padding:10px 0;text-align:right;font-weight:700;color:#1e293b;">${busNumber}</td>
               </tr>
               <tr>
                 <td style="padding:10px 0;color:#64748b;border-top:1px solid #f1f5f9;">Route Name</td>
-                <td style="padding:10px 0;text-align:right;font-weight:700;color:#1e293b;border-top:1px solid #f1f5f9;">${data.routeName}</td>
+                <td style="padding:10px 0;text-align:right;font-weight:700;color:#1e293b;border-top:1px solid #f1f5f9;">${routeName}</td>
               </tr>
               <tr>
                 <td style="padding:10px 0;color:#64748b;border-top:1px solid #f1f5f9;">Operating Shift</td>
-                <td style="padding:10px 0;text-align:right;font-weight:700;color:#10b981;border-top:1px solid #f1f5f9;text-transform:capitalize;">${data.shift}</td>
+                <td style="padding:10px 0;text-align:right;font-weight:700;color:#10b981;border-top:1px solid #f1f5f9;text-transform:capitalize;">${shift}</td>
               </tr>
               <tr>
                 <td style="padding:10px 0;color:#64748b;border-top:1px solid #f1f5f9;">Valid Until</td>
-                <td style="padding:10px 0;text-align:right;font-weight:700;color:#1e293b;border-top:1px solid #f1f5f9;">${data.validUntil}</td>
+                <td style="padding:10px 0;text-align:right;font-weight:700;color:#1e293b;border-top:1px solid #f1f5f9;">${validUntil}</td>
               </tr>
             </table>
           </div>
 
           <div style="text-align:center;">
-            <a href="${(process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/+$/, '')}/student" style="background:#10b981;color:#ffffff;padding:16px 32px;text-decoration:none;border-radius:12px;font-weight:700;font-size:15px;display:inline-block;box-shadow:0 4px 10px rgba(16,185,129,0.3);">VIEW DIGITAL BUS PASS</a>
+            <a href="${baseUrl}/student" style="background:#10b981;color:#ffffff;padding:16px 32px;text-decoration:none;border-radius:12px;font-weight:700;font-size:15px;display:inline-block;box-shadow:0 4px 10px rgba(16,185,129,0.3);">VIEW DIGITAL BUS PASS</a>
           </div>
           
           <div style="margin-top:40px;padding-top:25px;border-top:1px solid #f1f5f9;font-size:13px;color:#64748b;">
             Best regards,<br>
-            <strong>Transport Management Team</strong><br>
+            <strong>${appName} Team</strong><br>
             Assam down town University
           </div>
         </td>
@@ -723,7 +877,7 @@ function generateApplicationApprovedEmailHtml(data: ApplicationApprovedEmailData
       <tr>
         <td style="background:#f8fafc;padding:25px 30px;text-align:center;font-size:11px;color:#94a3b8;border-top:1px solid #f1f5f9;">
           This is an automated notification. Please do not reply directly to this email.<br>
-          © ${new Date().getFullYear()} AdtU Integrated Transport Management System
+          © ${new Date().getFullYear()} ${appName} · Assam down town University
         </td>
       </tr>
 

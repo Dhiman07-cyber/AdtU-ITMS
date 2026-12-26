@@ -465,7 +465,7 @@ export function ReassignmentHistoryModal({
                             )}
 
                             {/* Rollback Section */}
-                            {isAdmin && latestLog.type !== "rollback" && (
+                            {isAdmin && latestLog.type === "student_reassignment" && (
                                 <div className="space-y-3">
                                     <div className="flex items-center gap-3">
                                         <div className="h-px flex-1 bg-gradient-to-r from-transparent via-zinc-800 to-transparent" />

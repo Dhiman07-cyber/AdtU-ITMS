@@ -15,6 +15,7 @@ export function verifyCronAuth(request: Request): boolean {
   }
 
   const providedToken = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : '';
-  if (providedToken.length !== cronSecret.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(providedToken), Buffer.from(cronSecret));
+  const presented = Buffer.from(providedToken);
+  const configured = Buffer.from(cronSecret);
+  return presented.length === configured.length && crypto.timingSafeEqual(presented, configured);
 }

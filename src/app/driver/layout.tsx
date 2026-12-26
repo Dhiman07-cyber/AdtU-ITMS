@@ -13,24 +13,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (loading) return;
 
-    const timeout = setTimeout(() => {
-      if (!currentUser) {
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem('returnUrl', window.location.pathname);
-        }
-        router.push('/login');
-        return;
+    if (!currentUser) {
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('returnUrl', window.location.pathname);
       }
+      router.replace('/login');
+      return;
+    }
 
-      if (userData && userData.role !== 'driver') {
-        router.push(`/${userData.role}`);
-      }
-    }, 200);
-
-    return () => clearTimeout(timeout);
+    if (userData && userData.role !== 'driver') {
+      router.replace(`/${userData.role}`);
+    }
   }, [currentUser, userData, loading, router]);
 
-  if (loading || (currentUser && !userData)) {
+  if (loading) {
     return (
       <div className="flex-1 w-full bg-[#F8FAFC] dark:bg-[#0A0D16] pt-16 pb-20 px-4 sm:px-6 lg:px-8">
         <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6 animate-pulse">
@@ -42,6 +38,15 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <div className="h-32 rounded-2xl bg-white/80 dark:bg-gray-900/80 border border-slate-200/80 dark:border-white/10" />
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (currentUser && !userData) {
+    return (
+      <div role="alert" className="flex-1 px-6 py-20 text-center">
+        <p>The driver profile could not be loaded.</p>
+        <button className="mt-4 underline" onClick={() => window.location.reload()}>Reload page</button>
       </div>
     );
   }

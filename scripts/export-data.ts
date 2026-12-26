@@ -257,11 +257,9 @@ async function exportData() {
   // 16. Empty domain tables
   const emptyTables = [
     'applications',
-    'temporary_assignments',
     'active_trips',
     'processed_payments',
     'processed_operations',
-    'driver_location_updates',
     'device_sessions'
   ];
 

@@ -1,15 +1,13 @@
 /**
  * tests/live-integration/06-payment-idempotency.spec.ts
  *
- * STAGE 7: PAYMENT WEBHOOK IDEMPOTENCY BATTERY
+ * STAGE 7: PAYMENT CAPTURE IDEMPOTENCY BATTERY
  *
- * Verifies against live Supabase PostgreSQL:
- * 1. 5 concurrent identical payment.captured webhooks
- * 2. Exactly 1 worker completes primary ledger allocation
- * 3. 4 concurrent workers safely return already_processed (idempotent 200)
- * 4. Exactly 1 row created in payments table (0 duplicate rows, 0 double allocations)
- * 5. Late sequential retry returns already_processed
- * 6. Clean fixture teardown with 0 residual records
+ * Verifies the capture handler against disposable Supabase PostgreSQL:
+ * 1. Five concurrent calls in one process share the successful result.
+ * 2. Exactly one completed ledger row exists.
+ * 3. A late sequential retry returns already_processed.
+ * 4. The immutable payment stays in the disposable database.
  */
 
 import * as dotenv from 'dotenv';
@@ -25,13 +23,17 @@ import { createClient } from '@supabase/supabase-js';
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
+if (!supabaseUrl || !['localhost', '127.0.0.1', '[::1]'].includes(new URL(supabaseUrl).hostname)) {
+  throw new Error('The payment replay test requires disposable loopback Supabase because ledger rows are permanent');
+}
+
 const supabase = createClient(supabaseUrl, serviceKey, {
   auth: { persistSession: false },
 });
 
 async function main() {
   console.log('\n===============================================================');
-  console.log('  STAGE 7: PAYMENT WEBHOOK IDEMPOTENCY BATTERY');
+  console.log('  STAGE 7: PAYMENT CAPTURE IDEMPOTENCY BATTERY');
   console.log('===============================================================\n');
 
   let passCount = 0;
@@ -54,7 +56,7 @@ async function main() {
 
   // 1. Create temporary test student user & profile so foreign keys and lookups succeed
   console.log('--- 1. Setting up test student in Supabase ---');
-  await supabase.from('users').upsert({
+  const { error: userError } = await supabase.from('users').upsert({
     uid: studentUid,
     email: `${studentUid.toLowerCase()}@itms-staging.local`,
     name: 'Payment Test Student',
@@ -62,8 +64,9 @@ async function main() {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
+  if (userError) throw new Error(`Could not seed the payment user: ${userError.message}`);
 
-  await supabase.from('student_profiles').upsert({
+  const { error: profileError } = await supabase.from('student_profiles').upsert({
     uid: studentUid,
     email: `${studentUid.toLowerCase()}@itms-staging.local`,
     full_name: 'Payment Test Student',
@@ -74,9 +77,10 @@ async function main() {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
+  if (profileError) throw new Error(`Could not seed the payment profile: ${profileError.message}`);
 
-  // 2. Concurrently dispatch 5 identical payment.captured events
-  console.log(`--- 2. Firing 5 concurrent payment.captured webhooks for ${paymentId} ---`);
+  // 2. Exercise the same capture handler used by the webhook route.
+  console.log(`--- 2. Replaying 5 concurrent capture callbacks for ${paymentId} ---`);
   const paymentDetails = {
     paymentId,
     orderId,
@@ -88,6 +92,8 @@ async function main() {
       enrollmentId: 'ENR_STAGE7_001',
       studentName: 'Payment Test Student',
       durationYears: '1',
+      sessionStartYear: '2025',
+      sessionEndYear: '2026',
     },
   };
 
@@ -106,12 +112,7 @@ async function main() {
   });
 
   const successCount = results.filter((r) => r.status === 'success').length;
-  const alreadyProcessedCount = results.filter((r) => r.status === 'already_processed').length;
-  const errorCount = results.filter((r) => r.status === 'error').length;
-
-  assert('Exactly 1 worker completed primary processing', successCount === 1, `got ${successCount}`);
-  assert('Remaining 4 workers safely returned already_processed', alreadyProcessedCount === 4, `got ${alreadyProcessedCount}`);
-  assert('Zero workers failed with unhandled errors', errorCount === 0, `got ${errorCount}`);
+  assert('All five callers received the shared successful result', successCount === 5, `got ${successCount}`);
 
   // 3. Inspect PostgreSQL payments table for duplicate records
   console.log('\n--- 3. Verifying Ledger Immutability in Supabase PostgreSQL ---');
@@ -136,14 +137,13 @@ async function main() {
     ...paymentDetails,
     source: 'webhook_late_retry',
   });
-  assert('Late replay cleanly returns already_processed (HTTP 200 idempotent)', replayResult.status === 'already_processed', JSON.stringify(replayResult));
+  assert('Late replay cleanly returns already_processed', replayResult.status === 'already_processed', JSON.stringify(replayResult));
 
-  // 5. Cleanup test fixtures
-  console.log('\n--- 5. Cleanup Test Fixtures ---');
-  await supabase.from('payments').delete().or(`payment_id.eq.${paymentId},razorpay_payment_id.eq.${paymentId}`);
-  await supabase.from('student_profiles').delete().eq('uid', studentUid);
-  await supabase.from('users').delete().eq('uid', studentUid);
-  assert('Test artifacts cleaned up', true);
+  const { error: removeProfileError } = await supabase.from('student_profiles').delete().eq('uid', studentUid);
+  const { error: removeUserError } = await supabase.from('users').delete().eq('uid', studentUid);
+  assert('Disposable identity cleanup succeeded', !removeProfileError && !removeUserError,
+    removeProfileError?.message || removeUserError?.message);
+  console.log('The immutable ledger row is retained for the lifetime of this disposable database.');
 
   console.log('\n=== STAGE 7 SUMMARY ===');
   console.log(`Passed: ${passCount}`);

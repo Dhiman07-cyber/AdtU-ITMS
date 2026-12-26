@@ -25,7 +25,10 @@ export const GET = withSecurity(
             if (dateStr) {
                 const month = new Date(dateStr).getMonth();
                 if (month >= 0 && month < 12) {
-                    monthlyTotals[month] += (p.amount || 0);
+                    if (typeof p.amount !== 'number' || !Number.isFinite(p.amount) || p.amount <= 0) {
+                        throw new Error(`Completed payment ${p.payment_id} has a missing or invalid amount.`);
+                    }
+                    monthlyTotals[month] += p.amount;
                 }
             }
         }

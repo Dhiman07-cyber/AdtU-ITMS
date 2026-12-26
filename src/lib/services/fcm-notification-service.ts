@@ -1,17 +1,14 @@
 /**
  * Production push notifications for trip events.
  *
- * Route trip notifications use FCM topics so starting/ending a bus journey does
- * not require fetching and batching every student token during the trip request.
- *
- * D9: FCM notification lock moved from Firestore buses.activeTripLock to
- * PostgreSQL active_trips via acquire_fcm_lock RPC. Driver/bus verification
- * moved to Supabase. Student queries moved to Supabase.
+ * Lifecycle jobs target currently assigned students and enter a durable
+ * handoff before sending. The topic sender also serves route announcements.
  */
 
 import { messaging } from '@/lib/firebase-admin';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { getValidTokensForBusAndShift, getValidTokensForRoute } from '@/lib/services/fcm-token-service';
+import { deleteToken, hashToken } from '@/domains/identity/repositories/fcm-token.repository.pg';
+import type { TokenWithMeta } from '@/lib/services/fcm-token-service';
 
 export type TripEventType = 'TRIP_STARTED' | 'TRIP_ENDED';
 export type RouteTopicEventType = TripEventType | 'BUS_CHANGED';
@@ -23,10 +20,12 @@ export interface NotifyRouteResult {
   totalTokens: number;
   batchCount: number;
   invalidTokensRemoved: number;
+  skipped?: 'duplicate' | 'no_recipients';
+  unconfirmedCount?: number;
   error?: string;
 }
 
-async function acquireNotificationLock(busId: string, tripId: string, eventType: TripEventType): Promise<void> {
+async function acquireNotificationLock(busId: string, tripId: string, eventType: TripEventType): Promise<boolean> {
   // D9: Use PostgreSQL RPC instead of Firestore transaction
   const supabase = getSupabaseServer();
   const lockType = eventType === 'TRIP_ENDED' ? 'end' : 'start';
@@ -38,15 +37,11 @@ async function acquireNotificationLock(busId: string, tripId: string, eventType:
       p_lock_type: lockType,
     });
 
-  if (error) {
-    console.error('FCM lock RPC error:', error);
+  if (error || result?.success !== true || typeof result.acquired !== 'boolean') {
+    console.error('FCM dispatch claim could not be confirmed:', error?.code || result?.error);
     throw new Error('FCM_LOCK_ERROR');
   }
-
-  // acquired=false means already sent (idempotent)
-  if (result && !result.acquired) {
-    throw new Error('NOTIFICATION_ALREADY_SENT');
-  }
+  return result.acquired;
 }
 
 export async function verifyDriverRouteBinding(
@@ -94,48 +89,60 @@ export async function notifyRoute(params: {
   shift?: string;
   eventType?: TripEventType;
   skipIdempotencyCheck?: boolean;
+  assignedDelivery?: {
+    getTokens: () => Promise<TokenWithMeta[]>;
+    beginHandoff: () => Promise<boolean>;
+  };
 }): Promise<NotifyRouteResult> {
-  const { routeId, tripId, routeName, busId, shift, skipIdempotencyCheck } = params;
+  const { routeId, tripId, routeName, busId, shift, skipIdempotencyCheck, assignedDelivery } = params;
   const eventType: TripEventType = params.eventType || 'TRIP_STARTED';
   const logCtx = { routeId, tripId, busId, shift, eventType };
+  const zeroDispatch = { successCount: 0, failureCount: 0, totalTokens: 0, batchCount: 0, invalidTokensRemoved: 0 };
 
-  if (!skipIdempotencyCheck) {
+  if (!skipIdempotencyCheck && !assignedDelivery) {
     try {
-      await acquireNotificationLock(busId, tripId, eventType);
-    } catch (error) {
-      return {
-        success: true,
-        successCount: 0,
-        failureCount: 0,
-        totalTokens: 0,
-        batchCount: 0,
-        invalidTokensRemoved: 0,
-        error: error instanceof Error ? error.message : 'already_sent',
-      };
+      if (!await acquireNotificationLock(busId, tripId, eventType)) {
+        return { ...zeroDispatch, success: false, skipped: 'duplicate' };
+      }
+    } catch {
+      return { ...zeroDispatch, success: false, error: 'FCM_LOCK_ERROR' };
     }
   }
 
   // Dispatch strategy: Direct token multicast targets registered student tokens in fcm_tokens.
-  // If direct tokens exist, we notify them directly to prevent duplicate sends.
-  // If 0 direct tokens exist, we fall back to topic push (route/bus topics).
+  // A topic fallback is safe when no direct notification was accepted.
   let directTokensCount = 0;
+  let directSuccess = 0;
+  let directFailures = 0;
+  let unconfirmedCount = 0;
+  let batchCount = 0;
   let deadTokensPruned = 0;
   let topicResult: { success: boolean; messageId?: string; error?: string } = { success: false };
 
+  if (assignedDelivery && !messaging) throw new Error('FCM provider unavailable');
   if (messaging) {
     try {
-      let tokensWithMeta = busId
-        ? await getValidTokensForBusAndShift(busId, shift)
-        : await getValidTokensForRoute(routeId);
+      let tokensWithMeta: TokenWithMeta[];
+      if (assignedDelivery) {
+        tokensWithMeta = await assignedDelivery.getTokens();
+      } else {
+        const { getValidTokensForBusAndShift, getValidTokensForRoute } = await import('@/lib/services/fcm-token-service');
+        tokensWithMeta = busId
+          ? await getValidTokensForBusAndShift(busId, shift)
+          : await getValidTokensForRoute(routeId);
 
-      // Fallback: If busId lookup yielded 0 tokens, search by routeId
-      if (tokensWithMeta.length === 0 && routeId && busId) {
-        console.log(`[notifyRoute] 0 tokens found for bus ${busId}, falling back to route ${routeId} tokens`);
-        tokensWithMeta = await getValidTokensForRoute(routeId);
+        if (tokensWithMeta.length === 0 && routeId && busId) {
+          console.log(`[notifyRoute] 0 tokens found for bus ${busId}, falling back to route ${routeId} tokens`);
+          tokensWithMeta = await getValidTokensForRoute(routeId);
+        }
       }
 
+      if (tokensWithMeta.length === 0 && assignedDelivery) {
+        return { ...zeroDispatch, success: false, skipped: 'no_recipients' };
+      }
       if (tokensWithMeta.length > 0) {
         const tokens = Array.from(new Set(tokensWithMeta.map(t => t.token)));
+        directTokensCount = tokens.length;
         console.log(`[notifyRoute] Direct multicast: sending to ${tokens.length} token(s)`, logCtx);
 
         const displayRouteName = routeName || routeId;
@@ -153,15 +160,18 @@ export async function notifyRoute(params: {
           }
         }
 
-        let totalInvalid = 0;
-        const deadTokensToPrune: { studentId?: string; token: string }[] = [];
+        const deadTokensToPrune: { studentId: string; token: string }[] = [];
 
+        if (assignedDelivery && !await assignedDelivery.beginHandoff()) {
+          return { ...zeroDispatch, success: false, skipped: 'duplicate' };
+        }
         for (let i = 0; i < tokens.length; i += 500) {
           const batch = tokens.slice(i, i + 500);
+          batchCount++;
           const batchResponse = await messaging.sendEachForMulticast({
             tokens: batch,
             notification: { title, body },
-            data: { type: eventType, routeId, busId, tripId, timestamp: new Date().toISOString() },
+            data: { type: eventType, eventId: `${tripId}:${eventType}`, routeId, busId, tripId, timestamp: new Date().toISOString() },
             android: { priority: 'high', notification: { channelId: 'bus_alerts', sound: 'default' } },
             webpush: {
               headers: { Urgency: 'high' },
@@ -173,11 +183,17 @@ export async function notifyRoute(params: {
               },
               fcmOptions: { link },
             },
-          });
+          }).catch(() => null);
+          if (!batchResponse) {
+            if (assignedDelivery) unconfirmedCount += batch.length;
+            else directFailures += batch.length;
+            continue;
+          }
+          directSuccess += batchResponse.successCount;
+          directFailures += batchResponse.failureCount;
 
           batchResponse.responses.forEach((resp, idx) => {
             if (!resp.success) {
-              totalInvalid++;
               const errCode = resp.error?.code;
               if (
                 errCode === 'messaging/registration-token-not-registered' ||
@@ -185,7 +201,7 @@ export async function notifyRoute(params: {
               ) {
                 const deadToken = batch[idx];
                 const studentId = tokenMetaMap.get(deadToken);
-                deadTokensToPrune.push({ studentId, token: deadToken });
+                if (studentId) deadTokensToPrune.push({ studentId, token: deadToken });
               }
             }
           });
@@ -193,65 +209,44 @@ export async function notifyRoute(params: {
           console.log(`[notifyRoute] Batch ${Math.floor(i / 500) + 1}: ${batchResponse.successCount} sent, ${batchInvalid} failed`);
         }
 
-        if (deadTokensToPrune.length > 0) {
-          deadTokensPruned = deadTokensToPrune.length;
-          void (async () => {
-            try {
-              const { hashToken } = await import('@/lib/services/fcm-token-service');
-              const deadHashes = Array.from(new Set(deadTokensToPrune.map(d => hashToken(d.token))));
-              const supabase = getSupabaseServer();
-              if (supabase && typeof (supabase as any).from === 'function') {
-                for (let i = 0; i < deadHashes.length; i += 100) {
-                  const chunk = deadHashes.slice(i, i + 100);
-                  try {
-                    const q = supabase.from('fcm_tokens');
-                    if (typeof (q as any)?.delete === 'function') {
-                      await (q as any).delete().in('token_hash', chunk);
-                    }
-                  } catch (_) {}
-                }
-              }
-              try {
-                const { deleteFcmToken } = await import('@/domains/identity');
-                for (const dead of deadTokensToPrune) {
-                  if (dead.studentId) {
-                    await deleteFcmToken(dead.studentId, hashToken(dead.token));
-                  }
-                }
-              } catch (_) {}
-              console.log(`[notifyRoute] Pruned ${deadTokensToPrune.length} unregistered FCM token(s) in batch`);
-            } catch (pruneErr) {
-              console.warn('[notifyRoute] Dead token pruning error:', pruneErr);
-            }
-          })();
+        for (let i = 0; i < deadTokensToPrune.length; i += 25) {
+          const removals = await Promise.allSettled(deadTokensToPrune.slice(i, i + 25).map(async ({ studentId, token }) =>
+            deleteToken(studentId, hashToken(token))));
+          deadTokensPruned += removals.filter(result => result.status === 'fulfilled' && result.value).length;
+        }
+        if (deadTokensPruned < deadTokensToPrune.length) {
+          console.warn('[notifyRoute] Token removals could not all be confirmed', {
+            ...logCtx, requested: deadTokensToPrune.length, removed: deadTokensPruned,
+          });
         }
 
-        directTokensCount = tokens.length;
-        console.log(`[notifyRoute] Direct multicast complete: ${tokens.length} tokens, ${totalInvalid} invalid, ${deadTokensPruned} pruned`, logCtx);
+        console.log(`[notifyRoute] Direct multicast complete: ${directSuccess} accepted, ${directFailures} failed`, logCtx);
       }
     } catch (directErr) {
+      if (assignedDelivery) throw directErr;
       console.error('[notifyRoute] Direct token multicast threw an error:', directErr, logCtx);
     }
   }
 
-  // Fallback to topic push ONLY if direct token multicast was not sent / yielded 0 tokens
-  if (directTokensCount === 0) {
+  const useTopic = directSuccess === 0 && !assignedDelivery;
+  if (useTopic) {
     console.log('[notifyRoute] 0 direct tokens notified — executing topic push fallback', logCtx);
     topicResult = await notifyRouteTopic({ routeId, tripId, routeName, busId, shift, eventType });
+    if (messaging) batchCount++;
   }
 
-  const totalSuccess = (topicResult.success ? 1 : 0) + directTokensCount;
-  const batchCount = (topicResult.success ? 1 : 0) + (directTokensCount > 0 ? 1 : 0);
+  const totalSuccess = (topicResult.success ? 1 : 0) + directSuccess;
 
   console.log(`[notifyRoute] Dispatch complete for trip ${tripId} (${eventType}): topic=${topicResult.success}, directTokens=${directTokensCount}`, logCtx);
 
   return {
     success: totalSuccess > 0,
     successCount: totalSuccess,
-    failureCount: topicResult.success || directTokensCount > 0 ? 0 : 1,
+    failureCount: directFailures + (useTopic && !topicResult.success ? 1 : 0),
     totalTokens: directTokensCount,
     batchCount,
     invalidTokensRemoved: deadTokensPruned,
+    ...(assignedDelivery ? { unconfirmedCount } : {}),
     error: topicResult.error,
   };
 }
@@ -294,7 +289,10 @@ export async function notifyRouteTopic(params: {
     timestamp: new Date().toISOString(),
   };
 
-  if (tripId) data.tripId = tripId;
+  if (tripId) {
+    data.tripId = tripId;
+    if (eventType !== 'BUS_CHANGED') data.eventId = `${tripId}:${eventType}`;
+  }
   if (busId) data.busId = busId;
   if (routeName) data.routeName = routeName;
   if (shift) data.shift = shift;

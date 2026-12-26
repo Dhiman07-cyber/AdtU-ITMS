@@ -7,14 +7,18 @@ import {
   processWaitingFlagsOnGpsTick,
 } from '../services/stop-dwell.service';
 import { enrichRouteStops } from '@/domains/route/data/canonical-route-geometries';
-import { projectPointToRouteCorridor } from '@/domains/route/services/route-alignment-engine';
-import {
-  setRedisActiveFlag,
-  getRedisActiveFlags,
-  clearRedisActiveFlags,
-  isRedisFlagsHydrated,
-  clearRedisFlagsHydrated,
-} from '../services/gps-redis-guard';
+import { getPickupPointsForBus } from '../services/pickup-runtime';
+import { transitionPickup } from '../services/pickup-transition';
+
+vi.mock('../services/pickup-runtime', () => ({ getPickupPointsForBus: vi.fn() }));
+vi.mock('../services/pickup-transition', () => ({ transitionPickup: vi.fn() }));
+vi.mock('@/domains/route/services/route-alignment-engine', () => ({
+  projectPointToRouteCorridor: ({ lat }: { lat: number }) => ({
+    routeProgressMeters: Math.round((lat - 26) * 1000),
+    totalRouteLengthMeters: 2000,
+    isInCorridor: lat > 26 && lat < 28,
+  }),
+}));
 
 // Mock Supabase
 const mockInsert = vi.fn().mockResolvedValue({ error: null });
@@ -71,8 +75,8 @@ describe('Stop Dwell Audit Service & Hands-Free Waiting Flag Engine', () => {
     vi.clearAllMocks();
     mockSelectIn.mockResolvedValue({ data: [], error: null });
     clearStopDwellState(busId);
-    clearRedisActiveFlags(busId);
-    clearRedisFlagsHydrated(busId);
+    vi.mocked(getPickupPointsForBus).mockResolvedValue(new Map());
+    vi.mocked(transitionPickup).mockResolvedValue({ error: 'Fixture transition already applied', status: 409 });
   });
 
   it('executes zero-overhead no-op on canonical stop entry (Zero-DB Hot Path)', async () => {
@@ -165,96 +169,6 @@ describe('Stop Dwell Audit Service & Hands-Free Waiting Flag Engine', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  it('hands-free waiting flags: auto-acknowledges when bus is <= 600m upstream', async () => {
-    const busLat = 26.1124;
-    const busLng = 91.7010;
-    const busCorridor = projectPointToRouteCorridor({ lat: busLat, lng: busLng }, 'route_1');
-
-    // Add active waiting flag to Redis 300m upstream of bus
-    await setRedisActiveFlag(busId, {
-      flagId: 'flag_hf_1',
-      studentUid: 'student_hf_1',
-      studentName: 'Test Commuter',
-      stopName: 'Roadside Halt',
-      lat: 26.1123,
-      lng: 91.7050,
-      routeProgressMeters: busCorridor.routeProgressMeters + 300,
-      ackSent: false,
-      busId,
-      routeId: 'route_1',
-      tripId,
-      createdAt: Date.now(),
-    });
-
-    // Bus is at busLat, busLng (300m upstream, within 600m auto-ack window)
-    await processWaitingFlagsOnGpsTick({
-      busId,
-      routeId: 'route_1',
-      lat: busLat,
-      lng: busLng,
-    });
-
-    // Check that waiting_flag_acknowledged was broadcasted without any DB write
-    expect(mockEmitEvent).toHaveBeenCalledWith(
-      `waiting_flags_${busId}`,
-      'waiting_flag_acknowledged',
-      expect.objectContaining({
-        flagId: 'flag_hf_1',
-        autoAck: true,
-      })
-    );
-
-    const flags = await getRedisActiveFlags(busId);
-    expect(flags['flag_hf_1']?.ackSent).toBe(true);
-  });
-
-  it('hands-free waiting flags: auto-cleans flag when bus advances > 200m past flag', async () => {
-    // Flag at progress 1000m
-    await setRedisActiveFlag(busId, {
-      flagId: 'flag_hf_pass',
-      studentUid: 'student_hf_pass',
-      studentName: 'Test Commuter',
-      stopName: 'Roadside Halt',
-      lat: 26.1125,
-      lng: 91.6970,
-      routeProgressMeters: 1000,
-      ackSent: true,
-      busId,
-      routeId: 'route_1',
-      tripId,
-      createdAt: Date.now(),
-    });
-
-    // Bus advances to Garchuk (progress ~2.2 km, which is > 1000m + 200m)
-    await processWaitingFlagsOnGpsTick({
-      busId,
-      routeId: 'route_1',
-      lat: 26.1122,
-      lng: 91.7098, // Garchuk
-    });
-
-    // Flag removed from Redis
-    const flags = await getRedisActiveFlags(busId);
-    expect(flags['flag_hf_pass']).toBeUndefined();
-
-    // Broadcasts removal to driver & student
-    expect(mockEmitEvent).toHaveBeenCalledWith(
-      `waiting_flags_${busId}`,
-      'waiting_flag_removed',
-      expect.objectContaining({
-        flagId: 'flag_hf_pass',
-        reason: 'bus_passed',
-      })
-    );
-
-    // Single async DB cleanup fired
-    expect(mockUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 'expired',
-      })
-    );
-  });
-
   it('enriches non-empty DB stops missing lat/lng from canonical geometry dictionary', () => {
     const rawDbStops = [
       { name: 'Boragaon', stopId: 'stop_bora', sequence: 1 },
@@ -273,124 +187,52 @@ describe('Stop Dwell Audit Service & Hands-Free Waiting Flag Engine', () => {
     expect(enriched[2].lng).toBe(91.7994);
   });
 
-  it('directional progress: auto-acknowledges and cleans up waiting flags in Evening (return) direction', async () => {
-    // In Evening shift, travel is from AdtU Campus back toward City along Route 1.
-    // Progress meters on the canonical polyline decrease from Campus (high progress) to City (low progress).
-    // Bus is at Garchuk (~2200m) traveling toward Boragaon (~0m).
-    const busLat = 26.1122; // Garchuk
-    const busLng = 91.7098;
-    const busCorridor = projectPointToRouteCorridor({ lat: busLat, lng: busLng }, 'route_1');
+  function fix(lat: number, shift = 'Morning') {
+    return { busId, tripId, driverId, routeId, lat, lng: boragaonLng, shift, accuracy: 10, capturedAtMs: Date.now() };
+  }
 
-    await setRedisActiveFlag(busId, {
-      flagId: 'flag_eve_1',
-      studentUid: 'student_eve_1',
-      studentName: 'Evening Commuter',
-      stopName: 'Roadside Halt',
-      lat: 26.1124,
-      lng: 91.7010,
-      routeProgressMeters: busCorridor.routeProgressMeters - 300, // 300m downstream in canonical polyline = ahead in Evening travel
-      ackSent: false,
-      busId,
-      routeId: 'route_1',
-      tripId,
-      shift: 'Evening',
-      createdAt: Date.now(),
-    });
+  function pickup(lat: number, pointTrip = tripId) {
+    return { flagId: 'flag-1', busId, tripId: pointTrip, studentUid: 'student-1', lat, lng: boragaonLng };
+  }
 
-    // 1. Bus at Garchuk in Evening shift processes flags:
-    await processWaitingFlagsOnGpsTick({
-      busId,
-      routeId: 'route_1',
-      lat: busLat,
-      lng: busLng,
-      shift: 'Evening',
-    });
-
-    // Student is 300m ahead of the reverse-heading bus -> within 600m auto-ack window:
-    expect(mockEmitEvent).toHaveBeenCalledWith(
-      `waiting_flags_${busId}`,
-      'waiting_flag_acknowledged',
-      expect.objectContaining({
-        flagId: 'flag_eve_1',
-        autoAck: true,
-      })
-    );
-
-    // 2. Bus advances further toward City (past student by > 200m, e.g. to Boragaon ~0m progress):
-    await processWaitingFlagsOnGpsTick({
-      busId,
-      routeId: 'route_1',
-      lat: boragaonLat,
-      lng: boragaonLng,
-      shift: 'Evening',
-    });
-
-    // Bus has passed student in Evening direction -> auto-cleanup
-    const flags = await getRedisActiveFlags(busId);
-    expect(flags['flag_eve_1']).toBeUndefined();
-
-    expect(mockEmitEvent).toHaveBeenCalledWith(
-      `waiting_flags_${busId}`,
-      'waiting_flag_removed',
-      expect.objectContaining({
-        flagId: 'flag_eve_1',
-        reason: 'bus_passed',
-      })
-    );
+  it.each([
+    ['Morning', 26.5, 26.85, 'auto_acknowledge', 350],
+    ['Morning', 27.3, 26.85, 'pass_by', -450],
+    ['Evening', 26.85, 26.5, 'auto_acknowledge', 350],
+    ['Evening', 26.5, 26.85, 'pass_by', -350],
+  ] as const)('uses private coordinates for %s progress (%s, %s)', async (shift, busLat, pointLat, action, distance) => {
+    const point = pickup(pointLat);
+    vi.mocked(getPickupPointsForBus).mockResolvedValue(new Map([[point.flagId, point]]));
+    await processWaitingFlagsOnGpsTick(fix(busLat, shift));
+    expect(getPickupPointsForBus).toHaveBeenCalledExactlyOnceWith(busId);
+    expect(transitionPickup).toHaveBeenCalledExactlyOnceWith(point.flagId, driverId, action, { distanceMeters: distance });
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 
-  it('lazy self-healing Redis hydration: repopulates Redis from Supabase on cold restart and preserves 0 DB reads afterwards', async () => {
-    // 1. Ensure Redis is cold for this bus
-    clearRedisFlagsHydrated(busId);
-    clearRedisActiveFlags(busId);
-    expect(await isRedisFlagsHydrated(busId)).toBe(false);
+  it('does not hydrate private coordinates from SQL after Redis is empty', async () => {
+    await processWaitingFlagsOnGpsTick(fix(26.5));
+    expect(transitionPickup).not.toHaveBeenCalled();
+    expect(mockFrom).not.toHaveBeenCalled();
+    const nextPoint = pickup(26.85);
+    vi.mocked(getPickupPointsForBus).mockResolvedValue(new Map([[nextPoint.flagId, nextPoint]]));
+    await processWaitingFlagsOnGpsTick(fix(26.5));
+    expect(transitionPickup).toHaveBeenCalledOnce();
+  });
 
-    // 2. Mock Supabase returning 1 active waiting flag from DB
-    mockSelectIn.mockResolvedValueOnce({
-      data: [
-        {
-          id: 'flag_db_hydrated',
-          student_uid: 'student_db_1',
-          student_id: 'student_db_1',
-          bus_id: busId,
-          route_id: 'route_1',
-          trip_id: tripId,
-          status: 'waiting',
-          route_progress_meters: 500,
-          created_at: new Date().toISOString(),
-          shift: 'Morning',
-        },
-      ],
-      error: null,
-    });
+  it('ignores previous-trip points and unavailable geometry', async () => {
+    const previous = pickup(26.9, 'previous-trip');
+    const invalid = { ...pickup(0), flagId: 'bad-point', lng: 0 };
+    vi.mocked(getPickupPointsForBus).mockResolvedValue(new Map([[previous.flagId, previous], [invalid.flagId, invalid]]));
+    await processWaitingFlagsOnGpsTick(fix(26.5));
+    expect(transitionPickup).not.toHaveBeenCalled();
+  });
 
-    // 3. First GPS tick: cold hydration should query Supabase once and populate Redis
-    await processWaitingFlagsOnGpsTick({
-      busId,
-      routeId: 'route_1',
-      lat: boragaonLat,
-      lng: boragaonLng,
-      shift: 'Morning',
-    });
-
-    expect(mockSelectIn).toHaveBeenCalledTimes(1);
-    expect(await isRedisFlagsHydrated(busId)).toBe(true);
-
-    const hydratedFlags = await getRedisActiveFlags(busId);
-    expect(hydratedFlags['flag_db_hydrated']).toBeDefined();
-    expect(hydratedFlags['flag_db_hydrated'].studentUid).toBe('student_db_1');
-
-    // 4. Second GPS tick: warm hydration sentinel prevents any DB query (0 hot-path DB reads)
-    mockSelectIn.mockClear();
-    await processWaitingFlagsOnGpsTick({
-      busId,
-      routeId: 'route_1',
-      lat: boragaonLat,
-      lng: boragaonLng,
-      shift: 'Morning',
-    });
-
-    expect(mockSelectIn).not.toHaveBeenCalled();
+  it('skips automation without a fresh, accurate GPS fix and known direction', async () => {
+    await processWaitingFlagsOnGpsTick({ ...fix(26.5), accuracy: null });
+    await processWaitingFlagsOnGpsTick({ ...fix(26.5), capturedAtMs: Date.now() - 60_000 });
+    await processWaitingFlagsOnGpsTick(fix(26.5, 'Both'));
+    expect(getPickupPointsForBus).not.toHaveBeenCalled();
+    expect(transitionPickup).not.toHaveBeenCalled();
   });
 
   it('stationary dwell resilience: executes zero-overhead no-op without DB writes', async () => {

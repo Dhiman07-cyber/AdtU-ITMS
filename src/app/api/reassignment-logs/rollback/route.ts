@@ -169,6 +169,10 @@ export const GET = withSecurity(
 
         const typedLog = log as unknown as ReassignmentLog;
 
+        if (typedLog.type !== 'student_reassignment' || !typedLog.changes?.some(change => change.collection === 'students' && change.before)) {
+            return NextResponse.json({ canRollback: false, reason: 'This operation has no supported student rollback.' });
+        }
+
         // Check if rollback is possible
         if (typedLog.status !== 'committed') {
             return NextResponse.json({
@@ -256,6 +260,11 @@ export const POST = withSecurity(
 
         const typedOriginalLog = originalLog as unknown as ReassignmentLog;
 
+        if (typedOriginalLog.type !== 'student_reassignment' ||
+            !typedOriginalLog.changes?.some(change => change.collection === 'students' && change.before)) {
+            return NextResponse.json({ success: false, error: 'This operation has no supported student rollback.' }, { status: 409 });
+        }
+
         if (typedOriginalLog.status !== 'committed') {
             return NextResponse.json({
                 success: false,
@@ -311,7 +320,7 @@ export const POST = withSecurity(
             }
             invalidateBusCache();
             try {
-                const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+                const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
                 invalidateCapacityRouteCache();
             } catch (capErr) {
                 console.warn('[reassignment-logs/rollback] Capacity cache invalidation warning:', capErr);
@@ -371,7 +380,8 @@ export const POST = withSecurity(
             .update({
                 status: 'committed',
                 changes: rollbackChanges,
-                meta: { rollbackOf: operationId, revertedDocs, completedAt: new Date().toISOString() },
+                rollback_of: operationId,
+                meta: { revertedDocs, completedAt: new Date().toISOString() },
             })
             .eq('operation_id', rollbackOpId);
 
@@ -384,7 +394,8 @@ export const POST = withSecurity(
             .from('reassignment_logs')
             .update({
                 status: 'rolled_back',
-                meta: { ...typedOriginalLog.meta, rolledBackBy: rollbackOpId, rolledBackAt: new Date().toISOString() },
+                rolled_back_by: rollbackOpId,
+                rolled_back_at: new Date().toISOString(),
             })
             .eq('operation_id', operationId);
 

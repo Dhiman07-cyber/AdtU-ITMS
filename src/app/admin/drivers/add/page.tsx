@@ -913,29 +913,6 @@ export default function AddDriver() {
                 </div>
 
                 <div>
-                  <Label htmlFor="shift" className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Shift <span className="text-red-500">*</span>
-                  </Label>
-                  <Select
-                    value={formData.shift}
-                    onValueChange={(value) => setFormData(prev => ({ ...prev, shift: value }))}
-                    disabled={!formData.busId && formData.routeId !== 'reserved'}
-                  >
-                    <SelectTrigger className="w-full h-9">
-                      <SelectValue placeholder="Select Shift" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableShifts.includes('Morning') && <SelectItem value="Morning">Morning</SelectItem>}
-                      {availableShifts.includes('Evening') && <SelectItem value="Evening">Evening</SelectItem>}
-                      {availableShifts.includes('Both') && <SelectItem value="Both">Both</SelectItem>}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    {!formData.busId && formData.routeId !== 'reserved' ? "Select a bus first" : "Driver's working shift"}
-                  </p>
-                </div>
-
-                <div>
                   <Label htmlFor="approvedBy" className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
                     Approved By
                   </Label>

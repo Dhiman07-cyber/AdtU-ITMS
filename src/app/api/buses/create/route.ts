@@ -39,14 +39,11 @@ export async function POST(request: Request) {
 
     // Parse request body
     const busData = await request.json();
-    console.log('🚌 Creating bus with data:', busData);
 
     const {
       busId,
       busNumber,
-      color,
       capacity,
-      driverUID,
       routeId,
       status = 'active',
       shift,
@@ -54,7 +51,7 @@ export async function POST(request: Request) {
     } = busData;
 
     // Validate required fields
-    if (!busId || !busNumber || !color || !capacity || !routeId || !shift) {
+    if (!busId || !busNumber || !capacity || !routeId || !shift) {
       return NextResponse.json({
         success: false,
         error: 'Missing required fields'
@@ -95,19 +92,20 @@ export async function POST(request: Request) {
       id: busId,
       busId: busId,
       busNumber: busNumber,
-      color: color,
       capacity: parseInt(capacity),
       currentMembers: currentMembers,
       routeId: routeId,
+      routeName: routeData.routeName,
       shift: shift,
       status: status,
-      load: initialLoad
+      morningLoad: initialLoad.morningCount,
+      eveningLoad: initialLoad.eveningCount,
     });
 
     const { invalidateBusCache } = await import('@/domains/fleet');
     invalidateBusCache();
     invalidateBusCache(busId);
-    const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
     return NextResponse.json({

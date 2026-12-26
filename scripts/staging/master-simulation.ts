@@ -473,7 +473,12 @@ async function scrapePrometheus() {
   } else {
     // Try scraping Next.js /api/metrics directly for CPU
     try {
-      const cpuRes = await fetch('http://127.0.0.1:3000/api/metrics', { signal: AbortSignal.timeout(3000) });
+      const metricsSecret = process.env.STAGING_METRICS_SECRET;
+      const cpuRes = await fetch('http://127.0.0.1:3000/api/metrics', {
+        signal: AbortSignal.timeout(3000),
+        redirect: 'error',
+        headers: metricsSecret ? { Authorization: `Bearer ${metricsSecret}` } : undefined,
+      });
       if (cpuRes.ok) {
         const text = await cpuRes.text();
         const userMatch = text.match(/^itms_nodejs_process_cpu_user_seconds(?:\s+\{[^}]*\})?\s+([\d.]+)/m);

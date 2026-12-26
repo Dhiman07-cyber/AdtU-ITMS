@@ -57,13 +57,24 @@ export const POST = withSecurity(
                 return NextResponse.json({
                     isCurrentDevice,
                     hasActiveSession: true,
-                    otherDeviceId: isCurrentDevice ? undefined : data.device_id,
+                    otherDeviceId: !isCurrentDevice && feature !== 'driver_location_share' ? data.device_id : undefined,
                     sessionAge
                 });
             }
 
             case 'register': {
                 const now = new Date();
+                if (feature === 'driver_location_share') {
+                    const { data, error } = await supabase.rpc('register_driver_location_session', {
+                        p_driver_uid: userId, p_device_id: deviceId,
+                    });
+                    if (error || typeof data?.success !== 'boolean') {
+                        return NextResponse.json({ success: false, error: 'Device registration is temporarily unavailable' }, { status: 503 });
+                    }
+                    if (!data.success) return NextResponse.json({ success: false, error: data.error }, { status: 409 });
+                    setCachedDeviceSession(userId, deviceId, now.getTime());
+                    return NextResponse.json({ success: true });
+                }
                 const nowIso = now.toISOString();
                 const expiresAtIso = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
                 const { error } = await supabase
@@ -86,10 +97,6 @@ export const POST = withSecurity(
                     return NextResponse.json({ success: false, error: safeErrorMessage(error, 'Failed to register device session') }, { status: 500 });
                 }
 
-                if (feature === 'driver_location_share') {
-                    setCachedDeviceSession(userId, deviceId, now.getTime());
-                }
-
                 return NextResponse.json({ success: true });
             }
 
@@ -97,7 +104,7 @@ export const POST = withSecurity(
                 const now = new Date();
                 const nowIso = now.toISOString();
                 const expiresAtIso = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
-                const { error } = await supabase
+                const { data, error } = await supabase
                     .from('device_sessions')
                     .update({
                         last_active_at: nowIso,
@@ -106,11 +113,17 @@ export const POST = withSecurity(
                     })
                     .eq('user_id', userId)
                     .eq('feature', feature)
-                    .eq('device_id', deviceId);
+                    .eq('device_id', deviceId)
+                    .select('device_id')
+                    .maybeSingle();
 
                 if (error) {
                     console.error('Error heartbeating session:', error);
                     return NextResponse.json({ success: false, error: safeErrorMessage(error, 'Failed to update session') }, { status: 500 });
+                }
+
+                if (!data) {
+                    return NextResponse.json({ success: false, error: 'No matching device session' }, { status: 409 });
                 }
 
                 if (feature === 'driver_location_share') {

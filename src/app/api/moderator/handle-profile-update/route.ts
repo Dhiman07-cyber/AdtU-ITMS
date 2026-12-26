@@ -1,4 +1,4 @@
-import { processProfileUpdate } from '@/app/api/driver/handle-profile-update/route';
+import { processProfileUpdate } from '@/domains/driver/services/profile-update-review.service';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { HandleProfileUpdateSchema } from '@/lib/security/validation-schemas';

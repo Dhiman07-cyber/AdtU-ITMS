@@ -48,13 +48,14 @@ import * as routeService from '@/domains/route';
 import { findAlternatives } from '@/domains/seat/repositories/seat.repository';
 import { invalidateStudentAssignment } from '@/domains/student';
 import { sendBusFullAlert } from '@/lib/busCapacityService';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { resolveCurrentAcademicPolicyRevision, validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
 import { CapacityFullError } from '@/lib/errors/sentinel-errors';
 import type { Bus } from '@/lib/types';
 import { Application } from '@/lib/types/application';
 import { DeadlineConfig } from '@/lib/types/deadline-config';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
 import { normalizeShift } from '@/lib/utils/shift-utils';
+import { readAuthoritativeFeeSnapshot, rupeesToPaise } from '@/lib/payment/fee-snapshot';
 
 class StateChangedError extends Error {}
 
@@ -84,9 +85,11 @@ export async function activateUpcomingSessionApplications(opts: {
   trigger: 'cron' | 'admin';
 }): Promise<SessionActivationSummary> {
   const startedAt = new Date().toISOString();
-  const config = await getDeadlineConfig();
   const now = new Date();
-  const currentSessionStartYear = getCurrentSessionStartYear(config, now);
+  const activePolicy = await resolveCurrentAcademicPolicyRevision(now);
+  if (!activePolicy) throw new Error('No uniquely active academic policy is published for the current session.');
+  const config = activePolicy.policy;
+  const currentSessionStartYear = activePolicy.academic_cycle_start_year;
 
   const summary: SessionActivationSummary = {
     startedAt,
@@ -189,7 +192,7 @@ export async function activateUpcomingSessionApplications(opts: {
 
     summary.scanned++;
 
-    const res = await activateOne(app, config, opts.trigger, preFetchedBuses, preFetchedRoutes);
+    const res = await activateOne(app, opts.trigger, preFetchedBuses, preFetchedRoutes);
 
     if (res === 'activated') {
       summary.activated++;
@@ -232,7 +235,6 @@ export async function activateUpcomingSessionApplications(opts: {
 
 async function activateOne(
   app: Application,
-  config: DeadlineConfig,
   trigger: 'cron' | 'admin',
   preFetchedBuses?: Bus[],
   preFetchedRoutes?: any[]
@@ -261,13 +263,70 @@ async function activateOne(
   }
 
   const durationYears = endYear - startYear;
+  if (!Number.isInteger(durationYears) || durationYears < 1 || durationYears > 10) {
+    return { failed: 'Application has an invalid academic session duration' };
+  }
 
-  const anchorMonth = config.academicYear.anchorMonth;
-  const anchorDay = config.academicYear.anchorDay;
+  const policyConfig = app.academicPolicySnapshot;
+  if (!app.academicPolicyRevisionId || !validateAcademicPolicy(policyConfig)) {
+    return { failed: 'Application has no valid immutable academic policy revision' };
+  }
+
+  const paymentMode = String(
+    appAny.payment_mode || appAny.paymentMode || formData.paymentInfo?.paymentMode || formData.paymentMode || 'offline'
+  ).toLowerCase();
+  if (paymentMode !== 'online' && paymentMode !== 'offline') {
+    return { failed: 'Application has an invalid payment method' };
+  }
+
+  let authoritativeAmount: number;
+  let verifiedOnlinePayment: Awaited<ReturnType<typeof import('@/domains/payment').getVerifiedOnlinePayment>> = null;
+  const studentIdVal = formData.enrollmentId || appAny.enrollment_id || appAny.enrollmentId || '';
+  const studentNameVal = formData.fullName || appAny.full_name || '';
+  const feeSnapshot = readAuthoritativeFeeSnapshot(formData.paymentInfo?.feeSnapshot);
+  if (paymentMode === 'online') {
+    const paymentId = String(
+      appAny.paymentId || appAny.payment_id || formData.paymentId || formData.paymentInfo?.razorpayPaymentId || ''
+    ).trim();
+    const orderId = String(formData.paymentInfo?.razorpayOrderId || formData.razorpayOrderId || '').trim();
+    try {
+      const Payment = await import('@/domains/payment');
+      verifiedOnlinePayment = await Payment.getVerifiedOnlinePayment({
+        paymentId: paymentId || undefined,
+        orderId: orderId || undefined,
+        studentUid: app.applicantUid,
+        sessionStartYear: startYear,
+        sessionEndYear: endYear,
+        durationYears,
+      });
+    } catch (error) {
+      console.error('[session-activation] Provider payment lookup failed:', error);
+      return { failed: 'Provider-confirmed payment is temporarily unavailable; activation was not attempted' };
+    }
+    if (!verifiedOnlinePayment?.amount || rupeesToPaise(verifiedOnlinePayment.amount) === null) {
+      return { failed: 'A matching provider-confirmed payment is required before session activation' };
+    }
+    authoritativeAmount = verifiedOnlinePayment.amount;
+  } else {
+    const submittedAmount = formData.paymentInfo?.amountPaid ?? formData.totalFee ?? formData.amount;
+    if (
+      !feeSnapshot || feeSnapshot.durationYears !== durationYears ||
+      (submittedAmount !== undefined && rupeesToPaise(Number(submittedAmount)) !== feeSnapshot.totalAmountPaise)
+    ) {
+      return { failed: 'The saved authoritative fee snapshot is missing or inconsistent; activation was not attempted' };
+    }
+    if (!studentIdVal || !studentNameVal) {
+      return { failed: 'Student identity and enrollment details are required to record the verified offline payment' };
+    }
+    authoritativeAmount = feeSnapshot.totalAmountPaise / 100;
+  }
+
+  const anchorMonth = policyConfig.academicYear.anchorMonth;
+  const anchorDay = policyConfig.academicYear.anchorDay;
   // Validity ends at the next anchor (session-end anchor).
   const validUntilDate = new Date(Date.UTC(endYear, anchorMonth, anchorDay, 23, 59, 59, 999));
   const validUntil = validUntilDate.toISOString();
-  const blockDates = computeBlockDatesFromValidUntil(validUntil, config);
+  const blockDates = computeBlockDatesFromValidUntil(validUntil, policyConfig);
 
   const nowIso = new Date().toISOString();
 
@@ -281,6 +340,46 @@ async function activateOne(
   if (!claimedApp) {
     // Another process has already claimed or activated this application
     return 'skipped';
+  }
+
+  const freshAppBeforePayment = await applicationRepo.findByApplicationId(appId);
+  if (!freshAppBeforePayment || (freshAppBeforePayment.state !== 'verified_upcoming' && freshAppBeforePayment.state !== 'pending_seat_allocation')) {
+    await applicationRepo.releaseActivationClaim(appId, lockId).catch(() => {});
+    return 'skipped';
+  }
+
+  if (paymentMode === 'offline') {
+    try {
+      const Payment = await import('@/domains/payment');
+      await Payment.createOfflinePaymentAtApproval({
+        paymentId: `offline_application_${appId}`,
+        studentId: studentIdVal,
+        studentUid: app.applicantUid,
+        studentName: studentNameVal,
+        amount: authoritativeAmount,
+        durationYears,
+        sessionStartYear: startYear,
+        sessionEndYear: endYear,
+        validUntil,
+        transactionId: formData.paymentInfo?.paymentReference || formData.transactionId || '',
+        paidAt: formData.paymentInfo?.paidAt || formData.paidAt
+          ? new Date(formData.paymentInfo?.paidAt || formData.paidAt)
+          : new Date(),
+        receipt: formData.paymentInfo?.paymentEvidenceUrl || formData.receiptImageUrl || '',
+        approverUserId: trigger === 'cron' ? 'system' : 'admin',
+        approverName: trigger === 'cron' ? 'System (Session Activation)' : 'Admin (Manual Session Activation)',
+        approverEmpId: '',
+        approverRole: trigger === 'cron' ? 'system' : 'admin',
+        purpose: appAny.applicationType === 'renewal' || appAny.application_type === 'renewal_after_soft_block'
+          ? 'renewal'
+          : 'new_registration',
+        metadata: { fee_snapshot: feeSnapshot, application_id: appId },
+      });
+    } catch (error) {
+      console.error('[session-activation] Offline payment ledger write failed before entitlement activation:', error);
+      await applicationRepo.releaseActivationClaim(appId, lockId).catch(() => {});
+      return { failed: 'Verified payment could not be recorded safely; student and transport activation were not committed' };
+    }
   }
 
   // Reusable activation helper for a target bus.
@@ -314,6 +413,9 @@ async function activateOne(
       semester: formData.semester,
       sessionEndYear: endYear,
       sessionStartYear: startYear,
+      academicPolicyRevisionId: app.academicPolicyRevisionId,
+      academicPolicySnapshot: policyConfig,
+      academicPolicyBoundAt: app.academicPolicyBoundAt,
       shift,
       status: 'active',
       stop_name: final_stop_name,
@@ -322,7 +424,7 @@ async function activateOne(
       validUntil,
       softBlock: blockDates.softBlock,
       hardBlock: blockDates.hardBlock,
-      paymentAmount: formData.paymentInfo?.amountPaid || 0,
+      paymentAmount: authoritativeAmount,
       paid_on: nowIso,
     };
 
@@ -362,175 +464,41 @@ async function activateOne(
     await applicationRepo.remove(appId);
 
     // Invalidate student assignment and bus capacity caches
-    invalidateStudentAssignment(app.applicantUid);
+    const assignmentInvalidated = invalidateStudentAssignment(app.applicantUid).catch(() => {});
     fleetService.invalidateBusCache(targetBusId);
     try {
-      const { invalidateCapacityCache } = await import('@/app/api/buses/capacity/route');
+      const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
       invalidateCapacityCache();
     } catch {
       // cache invalidation is best-effort
     }
 
-    // 4. Ledger recording: create or update payment entry for the activated student
-    const paymentMode =
-      appAny.payment_mode ||
-      appAny.paymentMode ||
-      formData.paymentInfo?.paymentMode ||
-      formData.paymentMode ||
-      'offline';
-
-    const amount = Number(
-      appAny.amount_paid ||
-      appAny.amountPaid ||
-      formData.paymentInfo?.amountPaid ||
-      formData.totalFee ||
-      formData.amount ||
-      0
-    );
-
-    const studentIdVal = formData.enrollmentId || appAny.enrollment_id || appAny.enrollmentId || '';
-    const studentNameVal = formData.fullName || appAny.full_name || '';
     const approverName = trigger === 'cron' ? 'System (Session Activation)' : 'Admin (Manual Session Activation)';
-    const approverUid = trigger === 'cron' ? 'system' : 'admin';
-    const approverRole = trigger === 'cron' ? 'system' : 'admin';
 
     if (paymentMode === 'online') {
-      const resolvedPaymentId =
-        appAny.paymentId ||
-        appAny.payment_id ||
-        formData.paymentId ||
-        formData.paymentInfo?.razorpayPaymentId ||
-        (typeof appId === 'string' && appId.startsWith('online_')
-          ? appId.replace(/^online_/, '')
-          : null);
-
       try {
-        const { paymentsSupabaseService } = await import('@/lib/services/payments-supabase');
-        if (resolvedPaymentId) {
-          const existingPayment = await paymentsSupabaseService.getPaymentById(resolvedPaymentId);
-          if (existingPayment && existingPayment.status === 'Completed') {
-            await paymentsSupabaseService.updatePaymentMetadata(resolvedPaymentId, {
-              entitlement_status: 'active',
-              activated_at: nowIso,
-              approved_by: approverName,
-              application_id: appId,
-              bus_id: targetBusId,
-              route_id: targetRouteId,
-              allocated_bus_id: targetBusId,
-              allocated_route_id: targetRouteId,
-              is_alternative_allocation: isAlternative,
-            }).catch(() => null);
-          } else {
-            const { upsertApprovalPayment } = await import('@/domains/payment');
-            await upsertApprovalPayment({
-              paymentId: resolvedPaymentId,
-              studentId: studentIdVal,
-              studentUid: app.applicantUid,
-              studentName: studentNameVal,
-              amount: amount > 0 ? amount : 50000,
-              method: 'Online',
-              status: 'Completed',
-              sessionStartYear: startYear,
-              sessionEndYear: endYear,
-              durationYears,
-              validUntil: new Date(validUntil),
-              razorpayPaymentId: resolvedPaymentId,
-              razorpayOrderId: formData.paymentInfo?.razorpayOrderId,
-              approvedAt: new Date(),
-              busId: targetBusId,
-              routeId: targetRouteId,
-              metadata: {
-                bus_id: targetBusId,
-                route_id: targetRouteId,
-                allocated_bus_id: targetBusId,
-                allocated_route_id: targetRouteId,
-                is_alternative_allocation: isAlternative,
-              },
-            });
-          }
-        } else {
-          const { upsertApprovalPayment } = await import('@/domains/payment');
-          await upsertApprovalPayment({
-            paymentId: `pay_${Date.now()}`,
-            studentId: studentIdVal,
-            studentUid: app.applicantUid,
-            studentName: studentNameVal,
-            amount: amount > 0 ? amount : 50000,
-            method: 'Online',
-            status: 'Completed',
-            sessionStartYear: startYear,
-            sessionEndYear: endYear,
-            durationYears,
-            validUntil: new Date(validUntil),
-            razorpayPaymentId: formData.paymentInfo?.razorpayPaymentId || appAny.payment_id,
-            razorpayOrderId: formData.paymentInfo?.razorpayOrderId,
-            approvedAt: new Date(),
-            busId: targetBusId,
-            routeId: targetRouteId,
-            metadata: {
-              bus_id: targetBusId,
-              route_id: targetRouteId,
-              allocated_bus_id: targetBusId,
-              allocated_route_id: targetRouteId,
-              is_alternative_allocation: isAlternative,
-            },
-          });
+        const Payment = await import('@/domains/payment');
+        if (!verifiedOnlinePayment || verifiedOnlinePayment.student_uid !== app.applicantUid ||
+          verifiedOnlinePayment.session_start_year !== startYear || verifiedOnlinePayment.session_end_year !== endYear ||
+          verifiedOnlinePayment.duration_years !== durationYears) {
+          throw new Error('Provider-confirmed payment no longer matches the application session.');
         }
+        await Payment.markVerifiedOnlineEntitlementActive({
+          paymentId: verifiedOnlinePayment.payment_id,
+          studentUid: app.applicantUid,
+          metadata: {
+            activated_at: nowIso,
+            approved_by: approverName,
+            application_id: appId,
+            bus_id: targetBusId,
+            route_id: targetRouteId,
+            allocated_bus_id: targetBusId,
+            allocated_route_id: targetRouteId,
+            is_alternative_allocation: isAlternative,
+          },
+        });
       } catch (payErr) {
-        console.error('[session-activation] Online payment ledger recording failed:', payErr);
-      }
-    } else {
-      let finalAmount = amount;
-      if (finalAmount <= 0) {
-        try {
-          const { getCurrentBusFee } = await import('@/lib/bus-fee-service');
-          const feeConfig = await getCurrentBusFee();
-          finalAmount = (feeConfig?.amount || 0) * (durationYears || 1);
-        } catch {
-          finalAmount = 0;
-        }
-      }
-
-      const { createOfflinePaymentAtApproval } = await import('@/domains/payment');
-      const paymentPayload = {
-        studentId: studentIdVal,
-        studentUid: app.applicantUid,
-        studentName: studentNameVal,
-        amount: finalAmount,
-        durationYears,
-        sessionStartYear: startYear,
-        sessionEndYear: endYear,
-        validUntil,
-        busId: targetBusId,
-        routeId: targetRouteId,
-        transactionId: formData.paymentInfo?.paymentReference || formData.transactionId || '',
-        paidAt: formData.paymentInfo?.paidAt || formData.paidAt
-          ? new Date(formData.paymentInfo?.paidAt || formData.paidAt)
-          : new Date(),
-        receipt: formData.paymentInfo?.paymentEvidenceUrl || formData.receiptImageUrl || '',
-        approverUserId: approverUid,
-        approverName,
-        approverEmpId: '',
-        approverRole,
-        purpose: 'new_registration' as const,
-        metadata: {
-          bus_id: targetBusId,
-          route_id: targetRouteId,
-          allocated_bus_id: targetBusId,
-          allocated_route_id: targetRouteId,
-          is_alternative_allocation: isAlternative,
-        },
-      };
-
-      try {
-        await createOfflinePaymentAtApproval(paymentPayload);
-      } catch (errFirst) {
-        console.warn('[session-activation] Initial createOfflinePaymentAtApproval failed, retrying once...', errFirst);
-        try {
-          await createOfflinePaymentAtApproval(paymentPayload);
-        } catch (errRetry) {
-          console.error('[session-activation] Offline payment creation failed after retry:', errRetry);
-        }
+        console.error('[session-activation] Verified online payment entitlement metadata update failed:', payErr);
       }
     }
 
@@ -576,6 +544,7 @@ async function activateOne(
       },
     });
 
+    await assignmentInvalidated;
     return { postCommitFullAlert };
   };
 
@@ -589,7 +558,6 @@ async function activateOne(
     await notifyStudentActivated(app, formData, validUntil, startYear, endYear).catch((e) =>
       console.error('[session-activation] activated notify failed:', e?.message || e)
     );
-    await invalidateStudentAssignment(app.applicantUid).catch(() => {});
     return 'activated';
   } catch (err: any) {
     if (err instanceof StateChangedError) {
@@ -611,7 +579,6 @@ async function activateOne(
             await notifyStudentActivated(app, formData, validUntil, startYear, endYear).catch((e) =>
               console.error('[session-activation] activated notify failed:', e?.message || e)
             );
-            await invalidateStudentAssignment(app.applicantUid).catch(() => {});
             return 'activated';
           } catch (altErr: any) {
             if (altErr instanceof StateChangedError) {
@@ -773,8 +740,9 @@ export async function activateSingleApplication(
   trigger: 'admin' = 'admin'
 ): Promise<SessionActivationSummary> {
   const startedAt = new Date().toISOString();
-  const config = await getDeadlineConfig();
-  const currentSessionStartYear = getCurrentSessionStartYear(config, new Date());
+  const activePolicy = await resolveCurrentAcademicPolicyRevision(new Date());
+  if (!activePolicy) throw new Error('No uniquely active academic policy is published for the current session.');
+  const currentSessionStartYear = activePolicy.academic_cycle_start_year;
   const summary: SessionActivationSummary = {
     startedAt,
     completedAt: '',
@@ -807,7 +775,7 @@ export async function activateSingleApplication(
   summary.scanned = 1;
   summary.activationReached = true;
   try {
-    const outcome = await activateOne(app, config, trigger);
+    const outcome = await activateOne(app, trigger);
     if (outcome === 'activated') summary.activated++;
     else if (outcome === 'pending') summary.pendingSeatAllocation++;
     else if (outcome === 'skipped') summary.skipped++;

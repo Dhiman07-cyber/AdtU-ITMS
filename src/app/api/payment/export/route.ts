@@ -1,6 +1,6 @@
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
 import { withSecurity } from '@/lib/security/api-security';
 import { decryptData } from '@/lib/security/encryption.service';
+import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { NextResponse } from 'next/server';
@@ -8,6 +8,8 @@ import { NextResponse } from 'next/server';
 export const GET = withSecurity(
   async (request, { auth }) => {
     try {
+      const permissionDenied = await requireModeratorPermission(auth, 'payments', 'canApproveOfflinePayment');
+      if (permissionDenied) return permissionDenied;
       const { searchParams } = new URL(request.url);
       const startYearStr = searchParams.get('startYear');
       const endYearStr = searchParams.get('endYear');
@@ -23,17 +25,10 @@ export const GET = withSecurity(
         return NextResponse.json({ error: 'Invalid startYear or endYear parameters' }, { status: 400 });
       }
 
-      // Fetch dynamic deadline config
-      const config = await getDeadlineConfig();
-      const anchorMonth = config.academicYear.anchorMonth;
-      const anchorDay = config.academicYear.anchorDay;
-
-      // The academic cycle ending in endYear starts the day after the anchor in (endYear - 1)
-      const startDate = new Date(Date.UTC(endYear - 1, anchorMonth, anchorDay, 0, 0, 0));
-      startDate.setUTCDate(startDate.getUTCDate() + 1);
-
-      // The academic cycle ends on the anchor date of endYear
-      const endDate = new Date(Date.UTC(endYear, anchorMonth, anchorDay, 23, 59, 59, 999));
+      // This export is bounded by the explicitly requested calendar years. Academic
+      // session values are read from each immutable payment record below.
+      const startDate = new Date(Date.UTC(startYear, 0, 1, 0, 0, 0, 0));
+      const endDate = new Date(Date.UTC(endYear, 11, 31, 23, 59, 59, 999));
 
       const payments = await paymentsSupabaseService.getPaymentsForExport(startDate, endDate);
 
@@ -83,7 +78,9 @@ export const GET = withSecurity(
           transactionDate: payment.transaction_date,
           method: payment.method,
           status: payment.status,
-          session: `${payment.session_start_year || startYear}-${payment.session_end_year || endYear}`,
+          session: Number.isInteger(payment.session_start_year) && Number.isInteger(payment.session_end_year)
+            ? `${payment.session_start_year}-${payment.session_end_year}`
+            : null,
           validUntil: payment.valid_until,
           offlineTransactionId,
           razorpayPaymentId: payment.razorpay_payment_id || '',

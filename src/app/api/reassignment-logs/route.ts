@@ -109,14 +109,6 @@ export const POST = withSecurity<z.infer<typeof ReassignmentLogCreateSchema>>(
         const { operationId, type, status } = body as z.infer<typeof ReassignmentLogCreateSchema>;
         const actorLabel = auth.name ? `${auth.name} (${auth.role})` : auth.role;
 
-        // Delete old logs of the same type first (keep only ONE per type)
-        if (type !== 'rollback') {
-            await supabase
-                .from('reassignment_logs')
-                .delete()
-                .eq('type', type);
-        }
-
         const { data, error } = await supabase
             .from('reassignment_logs')
             .insert([{

@@ -11,8 +11,7 @@ import { nodeRuntimeCollector } from '@/lib/observability/infrastructure/node';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  // /api/metrics (Prometheus text) stays public for scraping; the JSON
-  // snapshot is staff-only.
+  // The JSON snapshot is staff-only. Scrapers use the Prometheus text route.
   const auth = await verifyApiAuth(req, ['admin', 'moderator']);
   if (!auth.authenticated) return auth.response;
 

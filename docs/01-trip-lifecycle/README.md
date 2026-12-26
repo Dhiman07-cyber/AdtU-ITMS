@@ -1,5 +1,7 @@
 # Domain 01: Trip Lifecycle, Realtime Telematics & Fleet Tracking
 
+For current working-tree evidence, release blockers and executed checks, see the [trip domain alpha release audit](./11-alpha-release-audit.md).
+
 ================================================================================
 EXECUTIVE SUMMARY & SYSTEM TOPOLOGY
 ================================================================================

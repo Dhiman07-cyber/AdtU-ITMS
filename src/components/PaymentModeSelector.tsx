@@ -345,9 +345,14 @@ export default function PaymentModeSelector({
   const awaitingResolution = onlinePaymentStatus === 'verification_pending' ||
     onlinePaymentStatus === 'processing' || onlinePaymentStatus === 'duplicate_pending_refund' ||
     onlinePaymentStatus === 'captured_pending_review' || onlinePaymentStatus === 'refund_denied';
+  const isAmountValid = Number.isFinite(amount) && amount > 0;
 
   const handleOnlinePayment = async () => {
     if (isProcessingPayment || awaitingResolution || isReadOnly) return;
+    if (!isAmountValid) {
+      toast.error('Unable to process payment right now. Please try again later.');
+      return;
+    }
     if (paymentCompleted) {
       toast.warning('Payment already completed');
       return;
@@ -551,6 +556,10 @@ export default function PaymentModeSelector({
 
   const handleOfflinePayment = async () => {
     if (isProcessingPayment || awaitingResolution || isReadOnly) return;
+    if (!isAmountValid) {
+      toast.error('Unable to process payment right now. Please try again later.');
+      return;
+    }
     if (paymentCompleted) {
       toast.warning('Payment already completed');
       return;
@@ -626,11 +635,14 @@ export default function PaymentModeSelector({
 
       // AUTOMATIC SUBMISSION: Ensure parent receives data immediately to create the doc
       if (onOfflineSelected) {
-        onOfflineSelected({
+        const result = await onOfflineSelected({
           paymentId: offlinePaymentId,
           receiptUrl: cloudinaryReceiptUrl,
           paidAt: offlinePaidAt ? new Date(offlinePaidAt).toISOString() : new Date().toISOString()
         });
+        if ((result as unknown) === false) {
+          return;
+        }
       }
 
       // Show the premium success card
@@ -658,24 +670,27 @@ export default function PaymentModeSelector({
     }
   };
 
+  const Wrapper: any = showHeader ? Card : 'div';
+  const Inner: any = showHeader ? CardContent : 'div';
+
   return (
-    <Card className="w-full border border-gray-200 dark:border-white/10 shadow-xl sm:shadow-2xl bg-white/98 dark:bg-gray-900/98 backdrop-blur-2xl overflow-hidden flex flex-col h-full">
+    <Wrapper className={showHeader
+      ? "w-full border border-slate-200 dark:border-slate-800 shadow-sm bg-white dark:bg-[#0c0e1a] overflow-hidden flex flex-col h-full"
+      : "w-full flex flex-col"
+    }>
       {showHeader && (
-        <CardHeader className="relative pb-4 sm:pb-6 pt-5 sm:pt-8 px-4 sm:px-6 bg-white/[0.02] bg-[radial-gradient(ellipse_at_top_right,rgba(139,92,246,0.08),transparent_70%)] border-b border-white/5">
+        <CardHeader className="relative py-3.5 sm:py-4 px-4 sm:px-6 bg-blue-50/70 dark:bg-slate-900/40 border-b border-slate-200 dark:border-slate-800">
           <div className="relative">
-            <div className="flex items-center justify-between gap-2 sm:gap-3 mb-2">
+            <div className="flex items-center justify-between gap-2 sm:gap-3">
               <div className="flex items-center gap-2 sm:gap-3">
-                <div className="relative">
-                  <div className="absolute inset-0 bg-gradient-to-br from-violet-500 to-fuchsia-500 rounded-xl sm:rounded-2xl blur-md opacity-50 animate-pulse"></div>
-                  <div className="relative p-2 sm:p-2.5 rounded-xl sm:rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 shadow-lg">
-                    <Wallet className="h-4 w-4 sm:h-6 sm:w-6 text-white" />
-                  </div>
+                <div className="p-2 sm:p-2.5 rounded-xl bg-blue-600 shadow-sm">
+                  <Wallet className="h-4 w-4 sm:h-6 sm:w-6 text-white" />
                 </div>
                 <div className="min-w-0">
-                  <CardTitle className="bg-gradient-to-r from-violet-400 via-purple-400 to-fuchsia-400 bg-clip-text text-transparent font-black text-sm sm:text-2xl truncate">
+                  <CardTitle className="text-slate-900 dark:text-white font-bold text-sm sm:text-2xl truncate">
                     Payment Information
                   </CardTitle>
-                  <CardDescription className="text-[8px] sm:text-sm text-gray-500 mt-0.5 truncate">
+                  <CardDescription className="text-[10px] sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                     Complete your transaction securely
                   </CardDescription>
                 </div>
@@ -686,7 +701,7 @@ export default function PaymentModeSelector({
                   variant="ghost"
                   size="sm"
                   onClick={onBack}
-                  className="h-8 sm:h-10 px-2 sm:px-4 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white border border-white/10 rounded-xl transition-all flex-shrink-0"
+                  className="h-8 sm:h-10 px-2 sm:px-4 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 rounded-xl transition-colors flex-shrink-0"
                 >
                   <ArrowLeft className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
                   <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider hidden sm:inline">Change Duration</span>
@@ -698,146 +713,140 @@ export default function PaymentModeSelector({
         </CardHeader>
       )}
 
-      <CardContent className="space-y-4 sm:space-y-6 p-4 sm:p-6">
-        {/* Payment Summary Card - Compact */}
-        <div className="relative overflow-hidden rounded-lg shadow-md">
-          <div className="absolute inset-0 bg-gradient-to-br from-blue-700 via-blue-800 to-indigo-900"></div>
+      <Inner className={showHeader ? "space-y-4 sm:space-y-5 p-4 sm:p-5" : "space-y-5"}>
+        {/* Payment Summary - Flat inside Service & Payment container */}
+        <div className={showHeader ? "space-y-3" : "space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800"}>
+          {/* Header */}
+          <div className="flex items-center gap-2">
+            <div className="p-1.5 bg-sky-50 dark:bg-teal-500/10 border border-slate-200 dark:border-slate-800 rounded-lg">
+              <Receipt className="h-3.5 w-3.5 text-sky-600 dark:text-teal-400" />
+            </div>
+            <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">Payment Summary</h3>
+          </div>
 
-          <div className="relative p-2.5 md:p-3 space-y-2">
-            {/* Header */}
-            <div className="flex items-center gap-1.5">
-              <div className="p-1 bg-white/20 rounded-md">
-                <Receipt className="h-3 w-3 text-white" />
+          {/* Summary Grid */}
+          <div className="grid grid-cols-3 gap-2">
+            <div className="p-2 sm:p-2.5 bg-sky-50/50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 mb-0.5">
+                <Clock className="h-3 w-3 text-sky-600 dark:text-teal-400" />
+                <span className="text-[8px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider">Duration</span>
               </div>
-              <h3 className="font-bold text-xs text-white">Payment Summary</h3>
+              <p className="font-bold text-[10px] sm:text-xs text-slate-900 dark:text-white uppercase">{duration} Year{duration > 1 ? 's' : ''}</p>
             </div>
 
-            {/* Summary Grid */}
-            <div className="grid grid-cols-3 gap-1 sm:gap-2">
-              <div className="p-1 sm:p-2 bg-white/[0.12] rounded-lg lg:rounded-xl">
-                <div className="flex items-center gap-0.5 mb-0.5">
-                  <Clock className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-blue-200" />
-                  <span className="text-[7px] sm:text-[9px] text-blue-100 font-semibold uppercase tracking-wider">Duration</span>
-                </div>
-                <p className="font-black text-[9px] sm:text-xs text-white uppercase">{duration} Year{duration > 1 ? 's' : ''}</p>
+            <div className="p-2 sm:p-2.5 bg-sky-50/50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 mb-0.5">
+                <Calendar className="h-3 w-3 text-sky-600 dark:text-teal-400" />
+                <span className="text-[8px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider">Session</span>
               </div>
-
-              <div className="p-1 sm:p-2 bg-white/[0.12] rounded-lg lg:rounded-xl">
-                <div className="flex items-center gap-0.5 mb-0.5">
-                  <Calendar className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-purple-200" />
-                  <span className="text-[7px] sm:text-[9px] text-purple-100 font-semibold uppercase tracking-wider">Session</span>
-                </div>
-                <p className="font-black text-[9px] sm:text-xs text-white">{sessionStartYear}-{sessionEndYear}</p>
-              </div>
-
-              <div className="p-1 sm:p-2 bg-white/[0.12] rounded-lg lg:rounded-xl">
-                <div className="flex items-center gap-0.5 mb-0.5">
-                  <CheckCircle className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-green-300" />
-                  <span className="text-[7px] sm:text-[9px] text-green-100 font-semibold uppercase tracking-wider text-nowrap">Valid Until</span>
-                </div>
-                <p className="font-black text-[9px] sm:text-xs text-white">
-                  {new Date(validUntil).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
-                </p>
-              </div>
+              <p className="font-bold text-[10px] sm:text-xs text-slate-900 dark:text-white">{sessionStartYear && sessionEndYear ? `${sessionStartYear}-${sessionEndYear}` : '—'}</p>
             </div>
 
-            {/* Total Amount */}
-            <div className="relative overflow-hidden p-2 sm:p-3 bg-white/[0.10] rounded-lg sm:rounded-xl">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 sm:gap-2">
-                  <div className="p-1 sm:p-1.5 rounded-md lg:rounded-lg bg-gradient-to-br from-green-400 to-emerald-500 shadow-lg">
-                    <IndianRupee className="h-2.5 w-2.5 sm:h-3.5 sm:w-3.5 text-white" />
-                  </div>
-                  <span className="text-[9px] sm:text-xs font-black text-white/80 uppercase tracking-widest">Total Amount</span>
-                </div>
-                <div className="flex items-baseline gap-0.5 sm:gap-1">
-                  <span className="text-[10px] sm:text-sm font-black text-white/50 tracking-tighter">₹</span>
-                  <span className="text-lg sm:text-2xl font-black text-white tracking-tight">{amount.toLocaleString()}</span>
-                </div>
+            <div className="p-2 sm:p-2.5 bg-sky-50/50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 mb-0.5">
+                <CheckCircle className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-[8px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider text-nowrap">Valid Until</span>
               </div>
+              <p className="font-bold text-[10px] sm:text-xs text-slate-900 dark:text-white">
+                {validUntil && !Number.isNaN(new Date(validUntil).getTime())
+                  ? new Date(validUntil).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                  : '—'}
+              </p>
+            </div>
+          </div>
+
+          {/* Total Amount */}
+          <div className="p-2.5 sm:p-3 bg-sky-50/50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-lg bg-sky-600 dark:bg-teal-600">
+                <IndianRupee className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-white" />
+              </div>
+              <span className="text-[10px] sm:text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Total Amount</span>
+            </div>
+            <div className="flex items-baseline gap-0.5">
+              {isAmountValid ? (
+                <>
+                  <span className="text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">₹</span>
+                  <span className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">{amount.toLocaleString()}</span>
+                </>
+              ) : (
+                <span className="text-sm sm:text-base font-bold text-slate-500 dark:text-slate-400">—</span>
+              )}
             </div>
           </div>
         </div>
 
         {/* Payment Completed Status */}
         {paymentCompleted && (
-          <div className="relative overflow-hidden rounded-2xl">
-            <div className="absolute inset-0 bg-gradient-to-br from-green-500 to-emerald-600"></div>
-            <div className="relative p-5 sm:p-6">
-              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-3 sm:gap-4 mb-4 text-center sm:text-left">
-                <div className="p-2 sm:p-2.5 bg-white/[0.08] rounded-xl">
-                  <CheckCircle className="h-6 w-6 sm:h-7 sm:w-7 text-white" />
-                </div>
-                <div className="flex-1">
-                  <h3 className="text-lg sm:text-xl font-bold text-white mb-1">Payment Successful!</h3>
-                  <p className="text-xs sm:text-sm text-green-50">Your transaction has been completed successfully</p>
-                </div>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row items-center sm:items-start gap-3 sm:gap-4 text-center sm:text-left">
+              <div className="p-2.5 bg-emerald-100 dark:bg-emerald-500/15 rounded-xl border border-emerald-200 dark:border-emerald-500/20">
+                <CheckCircle className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
               </div>
-
-              {paymentDetails && (
-                <div className="space-y-3 bg-white/[0.12] rounded-xl p-3 sm:p-4">
-                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
-                    <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-green-200/70">Payment ID</span>
-                    <span className="font-mono font-medium text-white break-all text-left sm:text-right text-xs sm:text-sm">{paymentDetails.paymentId}</span>
-                  </div>
-                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
-                    <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-green-200/70">Order ID</span>
-                    <span className="font-mono font-medium text-white break-all text-left sm:text-right text-xs sm:text-sm">{paymentDetails.orderId}</span>
-                  </div>
-                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
-                    <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-green-200/70">Amount</span>
-                    <span className="font-bold text-white text-xs sm:text-sm text-left sm:text-right">₹{(paymentDetails.amount || amount).toLocaleString()}</span>
-                  </div>
-                  {paymentDetails.method && (
-                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
-                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-green-200/70">Method</span>
-                      <span className="capitalize font-semibold text-white text-xs sm:text-sm text-left sm:text-right">{paymentDetails.method}</span>
-                    </div>
-                  )}
-                  {paymentDetails.time && (
-                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
-                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-green-200/70">Time</span>
-                      <span className="font-semibold text-white text-xs sm:text-sm text-left sm:text-right">
-                        {new Date(paymentDetails.time).toLocaleString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit'
-                        })}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="flex-1">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mb-0.5">Payment Successful!</h3>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your transaction has been completed successfully</p>
+              </div>
             </div>
+
+            {paymentDetails && (
+              <div className="space-y-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/20 rounded-xl p-3 sm:p-4">
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
+                  <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300/80">Payment ID</span>
+                  <span className="font-mono font-medium text-emerald-950 dark:text-emerald-100 break-all text-left sm:text-right text-xs sm:text-sm">{paymentDetails.paymentId}</span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
+                  <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300/80">Order ID</span>
+                  <span className="font-mono font-medium text-emerald-950 dark:text-emerald-100 break-all text-left sm:text-right text-xs sm:text-sm">{paymentDetails.orderId}</span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
+                  <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300/80">Amount</span>
+                  <span className="font-bold text-emerald-950 dark:text-emerald-100 text-xs sm:text-sm text-left sm:text-right">₹{(paymentDetails.amount || amount).toLocaleString()}</span>
+                </div>
+                {paymentDetails.method && (
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
+                    <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300/80">Method</span>
+                    <span className="capitalize font-semibold text-emerald-950 dark:text-emerald-100 text-xs sm:text-sm text-left sm:text-right">{paymentDetails.method}</span>
+                  </div>
+                )}
+                {paymentDetails.time && (
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
+                    <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300/80">Time</span>
+                    <span className="font-semibold text-emerald-950 dark:text-emerald-100 text-xs sm:text-sm text-left sm:text-right">
+                      {new Date(paymentDetails.time).toLocaleString('en-US', {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {!paymentCompleted && (
           <>
-            {/* Payment Mode Selection - Completely Redesigned */}
-            <div className="space-y-3 sm:space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="p-1 sm:p-2 rounded-lg bg-gradient-to-br from-violet-500 to-purple-500 shadow-lg">
-                    <ShieldCheck className="h-3 w-3 sm:h-4 sm:w-4 text-white" />
-                  </div>
-                  <h3 className="text-xs md:text-lg font-bold text-gray-900 dark:text-gray-100">
-                    Choose Payment Method
-                  </h3>
+            {/* Payment Mode Selection */}
+            <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-sky-50 dark:bg-teal-500/10 border border-slate-200 dark:border-slate-800">
+                  <ShieldCheck className="h-4 w-4 text-sky-600 dark:text-teal-400" />
                 </div>
-                <Badge className="text-[9px] sm:text-xs bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300 border-violet-300 dark:border-violet-700">
-                  Secure
-                </Badge>
+                <h3 className="text-xs md:text-base font-bold text-slate-900 dark:text-gray-100">
+                  Choose Payment Method
+                </h3>
               </div>
 
-              {/* Enhanced Payment Method Tabs */}
-              <div className="relative p-1.5 bg-slate-100 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 rounded-xl sm:rounded-2xl shadow-inner">
+              {/* Payment Method Tabs */}
+              <div className="relative p-1 bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl">
                 {/* Sliding background indicator */}
                 <div
-                  className={`absolute top-1.5 h-[calc(100%-0.75rem)] w-[calc(50%-0.375rem)] rounded-xl shadow-md transition-all duration-300 ease-out pointer-events-none ${paymentMode === 'online'
-                    ? 'left-1.5 bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-600'
-                    : 'left-[calc(50%+0.1875rem)] bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-600'
+                  className={`absolute top-1 h-[calc(100%-0.5rem)] w-[calc(50%-0.25rem)] rounded-lg bg-sky-600 dark:bg-teal-600 transition-transform duration-150 ease-out pointer-events-none ${paymentMode === 'online'
+                    ? 'left-1 translate-x-0'
+                    : 'left-1 translate-x-full'
                     }`}
                 ></div>
 
@@ -929,8 +938,8 @@ export default function PaymentModeSelector({
               <div className="space-y-3 sm:space-y-4 p-3 sm:p-4 bg-slate-50/70 dark:bg-white/[0.02] rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-white/10">
                 {/* Payment Amount Display */}
                 <div className="space-y-1.5 sm:space-y-2">
-                  <Label className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-purple-700 dark:text-purple-300">
-                    <div className="p-1 rounded-md bg-purple-500 shadow-md">
+                  <Label className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                    <div className="p-1 rounded-md bg-sky-600 dark:bg-teal-600">
                       <IndianRupee className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-white" />
                     </div>
                     Payment Amount
@@ -941,15 +950,15 @@ export default function PaymentModeSelector({
                       value={`₹${amount.toLocaleString()}`}
                       readOnly
                       disabled
-                      className="h-10 sm:h-11 bg-white dark:bg-white/5 border-2 border-slate-200 dark:border-white/10 font-bold text-sm sm:text-base cursor-not-allowed text-slate-900 dark:text-white"
+                      className="h-10 sm:h-11 bg-white dark:bg-white/5 border border-slate-200 dark:border-slate-800 font-bold text-sm sm:text-base cursor-not-allowed text-slate-900 dark:text-white"
                     />
                   </div>
                 </div>
 
                 {/* Transaction ID Input */}
                 <div className="space-y-1.5 sm:space-y-2">
-                  <Label htmlFor="offlinePaymentId" className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-violet-700 dark:text-violet-300">
-                    <div className="p-1 rounded-md bg-violet-500 shadow-md">
+                  <Label htmlFor="offlinePaymentId" className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                    <div className="p-1 rounded-md bg-sky-600 dark:bg-teal-600">
                       <FileText className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-white" />
                     </div>
                     UPI Transaction ID <span className="text-red-500 ml-1">*</span>
@@ -973,7 +982,7 @@ export default function PaymentModeSelector({
                     }}
                     placeholder="e.g., 234567890123"
                     required
-                    className={`h-10 sm:h-11 font-mono text-xs sm:text-sm bg-white dark:bg-white/5 border-2 border-violet-500/30 text-slate-900 dark:text-white focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 ${isReadOnly ? 'opacity-60 cursor-not-allowed border-gray-700' : ''}`}
+                    className={`h-10 sm:h-11 font-mono text-xs sm:text-sm bg-white dark:bg-white/5 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-sky-500 dark:focus:border-teal-500 focus:ring-1 focus:ring-sky-500 dark:focus:ring-teal-500 ${isReadOnly ? 'opacity-60 cursor-not-allowed' : ''}`}
                   />
                 </div>
 
@@ -981,8 +990,8 @@ export default function PaymentModeSelector({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                   {/* Date Input */}
                   <div className="space-y-1.5 sm:space-y-2">
-                    <Label htmlFor="offlinePaidDate" className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
-                      <div className="p-1 rounded-md bg-blue-500 shadow-md">
+                    <Label htmlFor="offlinePaidDate" className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                      <div className="p-1 rounded-md bg-sky-600 dark:bg-teal-600">
                         <Calendar className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-white" />
                       </div>
                       Payment Date <span className="text-red-500 ml-1">*</span>
@@ -1017,14 +1026,14 @@ export default function PaymentModeSelector({
                       }}
                       required
                       disabled={isReadOnly}
-                      className={`h-10 sm:h-11 w-full min-w-0 rounded-md border-2 px-3 py-2 shadow-sm transition-[color,box-shadow,border-color] outline-none hover:border-gray-400 dark:hover:border-gray-500 focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/20 text-xs sm:text-sm bg-white dark:bg-white/5 border-blue-500/30 text-slate-900 dark:text-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 ${isReadOnly ? 'opacity-60 cursor-not-allowed border-gray-700' : ''} cursor-pointer`}
+                      className={`h-10 sm:h-11 w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-800 px-3 py-2 outline-none focus:border-sky-500 dark:focus:border-teal-500 focus:ring-1 focus:ring-sky-500 dark:focus:ring-teal-500 text-xs sm:text-sm bg-white dark:bg-white/5 text-slate-900 dark:text-white ${isReadOnly ? 'opacity-60 cursor-not-allowed' : ''} cursor-pointer`}
                     />
                   </div>
 
                   {/* Time Input */}
                   <div className="space-y-1.5 sm:space-y-2">
-                    <Label htmlFor="offlinePaidTime" className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
-                      <div className="p-1 rounded-md bg-blue-500 shadow-md">
+                    <Label htmlFor="offlinePaidTime" className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                      <div className="p-1 rounded-md bg-sky-600 dark:bg-teal-600">
                         <Clock className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-white" />
                       </div>
                       Payment Time <span className="text-red-500 ml-1">*</span>
@@ -1061,22 +1070,22 @@ export default function PaymentModeSelector({
                       }}
                       required
                       disabled={isReadOnly}
-                      className={`h-10 sm:h-11 w-full min-w-0 rounded-md border-2 px-3 py-2 shadow-sm transition-[color,box-shadow,border-color] outline-none hover:border-gray-400 dark:hover:border-gray-500 focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/20 text-xs sm:text-sm bg-white/5 border-blue-500/30 text-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 ${isReadOnly ? 'opacity-60 cursor-not-allowed border-gray-700' : ''} cursor-pointer`}
+                      className={`h-10 sm:h-11 w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-800 px-3 py-2 outline-none focus:border-sky-500 dark:focus:border-teal-500 focus:ring-1 focus:ring-sky-500 dark:focus:ring-teal-500 text-xs sm:text-sm bg-white dark:bg-white/5 text-slate-900 dark:text-white ${isReadOnly ? 'opacity-60 cursor-not-allowed' : ''} cursor-pointer`}
                     />
                   </div>
                 </div>
 
                 {/* Receipt Upload */}
                 <div className="space-y-1.5 sm:space-y-2">
-                  <Label className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-fuchsia-300">
-                    <div className="p-1 rounded-md bg-fuchsia-500 shadow-md">
+                  <Label className="text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                    <div className="p-1 rounded-md bg-sky-600 dark:bg-teal-600">
                       <Upload className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-white" />
                     </div>
                     Upload Payment Receipt <span className="text-red-500 ml-1">*</span>
                   </Label>
-                  <div className={`relative border-2 border-dashed rounded-xl sm:rounded-2xl p-4 sm:p-6 text-center transition-all ${receiptPreview
-                    ? 'border-green-400/50 bg-gradient-to-br from-green-950/20 to-emerald-950/20'
-                    : 'border-fuchsia-500/30 bg-white/[0.02]'
+                  <div className={`relative border-2 border-dashed rounded-xl p-4 sm:p-6 text-center transition-colors ${receiptPreview
+                    ? 'border-emerald-400/60 bg-emerald-50/40 dark:bg-emerald-950/20'
+                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-white/[0.02]'
                     }`}>
                     {receiptPreview ? (
                       <div className="space-y-3 sm:space-y-4">
@@ -1118,20 +1127,17 @@ export default function PaymentModeSelector({
                       </div>
                     ) : (
                       <div>
-                        <div className="relative inline-block mb-3">
-                          <div className="absolute inset-0 bg-gradient-to-br from-purple-500 to-fuchsia-500 rounded-full blur-lg opacity-20"></div>
-                          <div className="relative p-3 bg-gradient-to-br from-purple-900/30 to-fuchsia-900/30 rounded-full">
-                            <Upload className="h-10 w-10 sm:h-12 sm:w-12 text-purple-400" />
-                          </div>
+                        <div className="inline-flex p-3 mb-3 bg-sky-50 dark:bg-teal-500/10 rounded-full">
+                          <Upload className="h-8 w-8 sm:h-10 sm:w-10 text-sky-600 dark:text-teal-400" />
                         </div>
                         <div className="flex flex-col items-center space-y-2 sm:space-y-3">
                           {!isReadOnly ? (
                             <>
                               <label
                                 htmlFor="receiptUploadOffline"
-                                className="cursor-pointer px-4 sm:px-6 py-2 sm:py-2.5 rounded-lg sm:rounded-xl bg-gradient-to-r from-purple-600 via-violet-600 to-fuchsia-600 hover:from-purple-700 hover:via-violet-700 hover:to-fuchsia-700 text-white font-bold text-xs sm:text-sm transition-all duration-200 shadow-lg hover:shadow-xl"
+                                className="cursor-pointer px-4 sm:px-6 py-2 sm:py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 dark:bg-teal-600 dark:hover:bg-teal-500 text-white font-bold text-xs sm:text-sm transition-colors"
                               >
-                                📸 Choose Receipt File
+                                Choose Receipt File
                               </label>
                               <input
                                 id="receiptUploadOffline"
@@ -1142,12 +1148,12 @@ export default function PaymentModeSelector({
                               />
                             </>
                           ) : (
-                            <div className="px-4 py-2 rounded-lg bg-gray-800 text-gray-400 text-xs font-semibold flex items-center gap-2">
+                            <div className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-400 text-xs font-semibold flex items-center gap-2">
                               <Lock className="h-3 w-3" />
                               Verification Fixed
                             </div>
                           )}
-                          <p className="text-[10px] sm:text-xs text-purple-400 font-medium">
+                          <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium">
                             PNG, JPG, JPEG • Max 5MB
                           </p>
                         </div>
@@ -1160,8 +1166,8 @@ export default function PaymentModeSelector({
                 {purpose !== 'new_registration' && (
                   <Button
                     onClick={handleOfflinePayment}
-                    disabled={isProcessingOffline || !offlinePaymentId.trim() || !receiptFile}
-                    className="w-full h-11 sm:h-14 font-black bg-gradient-to-r from-violet-600 via-purple-600 to-fuchsia-600 hover:from-violet-700 hover:via-purple-700 hover:to-fuchsia-700 text-white shadow-xl hover:shadow-2xl transition-all duration-200 mt-2"
+                    disabled={isProcessingOffline || !isAmountValid || !offlinePaymentId.trim() || !receiptFile}
+                    className="w-full h-11 sm:h-12 font-bold bg-sky-600 hover:bg-sky-700 dark:bg-teal-600 dark:hover:bg-teal-500 text-white rounded-xl transition-colors mt-2"
                   >
                     {isProcessingOffline ? (
                       <>
@@ -1184,25 +1190,25 @@ export default function PaymentModeSelector({
               <div className="space-y-3 sm:space-y-4">
                 {/* Payment Flow info — only show before first attempt */}
                 {!onlinePaymentStatus && (
-                  <div className="p-3 sm:p-4 bg-white/[0.03] border border-white/10 rounded-xl">
+                  <div className="p-3 sm:p-4 bg-sky-50/50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl">
                     <div className="flex items-center gap-2 mb-3">
-                      <div className="p-1.5 bg-blue-600 rounded-lg">
+                      <div className="p-1.5 bg-sky-600 dark:bg-teal-600 rounded-lg">
                         <Info className="h-3.5 w-3.5 text-white" />
                       </div>
-                      <h4 className="text-xs sm:text-sm font-bold text-blue-100">How Online Payment Works</h4>
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">How Online Payment Works</h4>
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <div className="flex items-start gap-2.5">
-                        <div className="flex-shrink-0 w-4 h-4 rounded-full bg-blue-600 flex items-center justify-center text-white text-[9px] font-bold">1</div>
-                        <p className="text-[9px] text-gray-400 font-medium">Click the &quot;Pay Securely&quot; button below</p>
+                        <div className="flex-shrink-0 w-5 h-5 rounded-full bg-sky-600 dark:bg-teal-600 flex items-center justify-center text-white text-[10px] font-bold">1</div>
+                        <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 font-medium pt-0.5">Click the &quot;Pay Securely&quot; button below</p>
                       </div>
                       <div className="flex items-start gap-2.5">
-                        <div className="flex-shrink-0 w-4 h-4 rounded-full bg-indigo-600 flex items-center justify-center text-white text-[9px] font-bold">2</div>
-                        <p className="text-[9px] text-gray-400 font-medium">Complete payment via Razorpay</p>
+                        <div className="flex-shrink-0 w-5 h-5 rounded-full bg-sky-600 dark:bg-teal-600 flex items-center justify-center text-white text-[10px] font-bold">2</div>
+                        <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 font-medium pt-0.5">Complete payment via Razorpay</p>
                       </div>
                       <div className="flex items-start gap-2.5">
-                        <div className="flex-shrink-0 w-4 h-4 rounded-full bg-purple-600 flex items-center justify-center text-white text-[9px] font-bold">3</div>
-                        <p className="text-[9px] text-gray-400 font-medium">View payment confirmation and application status</p>
+                        <div className="flex-shrink-0 w-5 h-5 rounded-full bg-sky-600 dark:bg-teal-600 flex items-center justify-center text-white text-[10px] font-bold">3</div>
+                        <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 font-medium pt-0.5">View payment confirmation and application status</p>
                       </div>
                     </div>
                   </div>
@@ -1227,7 +1233,17 @@ export default function PaymentModeSelector({
                 )}
 
                 {/* Security Info — only show when no status yet and form is complete */}
-                {!onlinePaymentStatus && !isFormComplete && (
+                {!onlinePaymentStatus && !isAmountValid && (
+                  <Alert className="border py-2 sm:py-3 border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/5">
+                    <div className="flex items-start gap-2 sm:gap-3">
+                      <AlertCircle className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                      <AlertDescription className="text-[11px] sm:text-xs text-amber-800 dark:text-amber-300 font-medium">
+                        Unable to process payment right now. Please try again later.
+                      </AlertDescription>
+                    </div>
+                  </Alert>
+                )}
+                {!onlinePaymentStatus && isAmountValid && !isFormComplete && (
                   <Alert className="border py-2 sm:py-3 border-amber-500/30 bg-amber-500/5">
                     <div className="flex items-start gap-2 sm:gap-3">
                       <AlertCircle className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0 text-amber-500" />
@@ -1237,11 +1253,11 @@ export default function PaymentModeSelector({
                     </div>
                   </Alert>
                 )}
-                {!onlinePaymentStatus && isFormComplete && (
-                  <Alert className="border py-2 sm:py-3 border-blue-500/30 bg-blue-500/5">
+                {!onlinePaymentStatus && isAmountValid && isFormComplete && (
+                  <Alert className="border py-2 sm:py-3 border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-teal-500/5">
                     <div className="flex items-start gap-2 sm:gap-3">
-                      <Lock className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0 text-blue-400" />
-                      <AlertDescription className="text-[9px] sm:text-sm text-blue-200">
+                      <Lock className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0 text-sky-600 dark:text-teal-400" />
+                      <AlertDescription className="text-[11px] sm:text-xs text-slate-700 dark:text-slate-300">
                         You will be redirected to Razorpay secure payment gateway. Your payment is protected with industry-standard 256-bit encryption and instant confirmation.
                       </AlertDescription>
                     </div>
@@ -1260,7 +1276,7 @@ export default function PaymentModeSelector({
                   const isRetryable =
                     onlinePaymentStatus === 'failed' ||
                     onlinePaymentStatus === 'banking_issue';
-                  const disabled = isReadOnly || awaitingResolution || isTerminalSuccess || isProcessingPayment || (isActivelyProcessing && !isRetryable);
+                  const disabled = isReadOnly || awaitingResolution || isTerminalSuccess || isProcessingPayment || !isAmountValid || (isActivelyProcessing && !isRetryable);
 
                   if (isTerminalSuccess || onlinePaymentStatus === 'duplicate_pending_refund' ||
                       onlinePaymentStatus === 'captured_pending_review' || onlinePaymentStatus === 'refund_denied') return null; // Success panel already shown above
@@ -1268,6 +1284,10 @@ export default function PaymentModeSelector({
                   return (
                     <Button
                       onClick={() => {
+                        if (!isAmountValid) {
+                          toast.error('Unable to process payment right now. Please try again later.');
+                          return;
+                        }
                         if (!isFormComplete) {
                           toast.error('Please fill out all required fields in steps 1, 2, and 3 before making payment.');
                           return;
@@ -1275,7 +1295,7 @@ export default function PaymentModeSelector({
                         handleOnlinePayment();
                       }}
                       disabled={disabled}
-                      className={`w-full h-11 sm:h-14 text-xs sm:text-base font-bold bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-700 hover:via-teal-700 hover:to-cyan-700 text-white shadow-xl hover:shadow-2xl transition-all duration-200 cursor-pointer active:scale-[0.98] ${!isFormComplete ? 'opacity-50' : ''} ${disabled && !isRetryable ? 'opacity-60 cursor-not-allowed' : ''}`}
+                      className={`w-full h-11 sm:h-12 text-xs sm:text-sm font-bold bg-sky-600 hover:bg-sky-700 dark:bg-teal-600 dark:hover:bg-teal-500 text-white rounded-xl transition-colors cursor-pointer active:scale-[0.98] ${!isFormComplete || !isAmountValid ? 'opacity-50' : ''} ${disabled && !isRetryable ? 'opacity-60 cursor-not-allowed' : ''}`}
                     >
                       {isActivelyProcessing && !isRetryable ? (
                         <>
@@ -1285,8 +1305,11 @@ export default function PaymentModeSelector({
                       ) : (
                         <>
                           <Lock className="mr-2 h-4 w-4 sm:h-6 sm:w-6" />
-                          {isRetryable ? `Try Again — ₹${amount.toLocaleString()}` : `Pay ₹${amount.toLocaleString()} Securely`}
-                          <Zap className="ml-2 h-4 w-4 sm:h-6 sm:w-6" />
+                          {!isAmountValid
+                            ? 'Payment Unavailable'
+                            : isRetryable
+                              ? `Try Again — ₹${amount.toLocaleString()}`
+                              : `Pay ₹${amount.toLocaleString()} Securely`}
                         </>
                       )}
                     </Button>
@@ -1294,21 +1317,9 @@ export default function PaymentModeSelector({
                 })()}
               </div>
             )}
-
-            {/* Offline Info Alert */}
-            {paymentMode === 'offline' && (
-              <Alert className="border py-2 sm:py-3 border-white/10 bg-white/[0.02]">
-                <div className="flex items-start gap-2 sm:gap-3">
-                  <Lock className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0 text-gray-400" />
-                  <AlertDescription className="text-[10px] sm:text-sm text-gray-300">
-                    Verified Offline Payment • Authorized by Administration
-                  </AlertDescription>
-                </div>
-              </Alert>
-            )}
           </>
         )}
-      </CardContent>
+      </Inner>
 
       {/* --- PREMIUM OFFLINE SUCCESS OVERLAY --- */}
       <AnimatePresence>
@@ -1317,7 +1328,7 @@ export default function PaymentModeSelector({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[100] flex items-start justify-center p-4 pt-24 md:items-center md:pt-4 bg-[#0a0c10]/95 backdrop-blur-2xl"
+            className="fixed inset-0 z-[100] flex items-start justify-center p-4 pt-24 md:items-center md:pt-4 bg-black/80"
           >
             <motion.div
               initial={{ scale: 0.9, y: 20, opacity: 0 }}
@@ -1435,6 +1446,6 @@ export default function PaymentModeSelector({
           </motion.div>
         )}
       </AnimatePresence>
-    </Card>
+    </Wrapper>
   );
 }

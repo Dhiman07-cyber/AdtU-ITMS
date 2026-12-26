@@ -472,7 +472,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
           <div className="bg-slate-50/50 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/[0.05] rounded-2xl p-4 shadow-sm space-y-4">
             <div className={`grid grid-cols-1 ${userRole === 'driver' ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4`}>
               <div className="space-y-1.5">
-                <Label className="text-[10px] font-bold uppercase text-slate-400 tracking-[0.1em] ml-1">Message Template</Label>
+                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-0.5">Message template</Label>
                 <Select value={selectedTemplate} onValueChange={applyTemplate}>
                   <SelectTrigger className="h-9 border-slate-200/60 dark:border-slate-800/50 bg-white dark:bg-slate-900/50 rounded-lg font-medium focus:ring-blue-500/20 transition-colors text-xs shadow-sm">
                     <SelectValue placeholder="Select Template" />
@@ -481,15 +481,15 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
                     <SelectItem value="custom" className="font-semibold italic py-1.5 text-xs">✏️ Custom Blank</SelectItem>
 
                     {/* Notice Templates */}
-                    <div className="px-3 py-1 text-[9px] font-bold text-slate-400 uppercase tracking-widest bg-slate-50/50 dark:bg-slate-800/30">Notices</div>
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50">Notices</div>
                     {templateItems.notice}
 
                     {/* Transit (Pickup) */}
-                    <div className="px-3 py-1 text-[9px] font-bold text-slate-400 uppercase tracking-widest bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-100 dark:border-slate-800">Transit (Pickup)</div>
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800">Transit (pickup)</div>
                     {templateItems.pickup}
 
                     {/* Dropoff (Matrix) */}
-                    <div className="px-3 py-1 text-[9px] font-bold text-slate-400 uppercase tracking-widest bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-100 dark:border-slate-800">Dropoff (Matrix)</div>
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800">Dropoff (matrix)</div>
                     {templateItems.dropoff}
                   </SelectContent>
                 </Select>
@@ -497,7 +497,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
               {userRole !== 'driver' && (
                 <div className="space-y-1.5">
-                  <Label className="text-[10px] font-bold uppercase text-slate-400 tracking-[0.1em] ml-1">Target Audience</Label>
+                  <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-0.5">Target audience</Label>
                   <Select
                     value={targetType}
                     onValueChange={(v) => setTargetType(v as TargetType)}
@@ -520,13 +520,13 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
               {userRole === 'driver' && (
                 <>
                   <div className="space-y-1.5">
-                    <Label className="text-[10px] font-bold uppercase text-slate-400 tracking-[0.1em] ml-1">Target Audience</Label>
+                    <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-0.5">Target audience</Label>
                     <div className="h-9 px-3 flex items-center border border-slate-200/60 dark:border-slate-800/50 bg-slate-50 dark:bg-slate-900/30 rounded-lg font-medium text-xs shadow-sm text-slate-500 cursor-not-allowed">
                       {notificationType === 'dropoff' ? 'All Students' : 'Your Assigned Route'}
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-[10px] font-bold uppercase text-slate-400 tracking-[0.1em] ml-1">Shift</Label>
+                    <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-0.5">Shift</Label>
                     <Select value={targetShift || 'morning'} onValueChange={(v) => setTargetShift(v as any)}>
                       <SelectTrigger className="h-9 border-slate-200/60 dark:border-slate-800/50 bg-white dark:bg-slate-900/50 rounded-lg font-medium text-xs shadow-sm focus:ring-blue-500/20 transition-colors">
                         <SelectValue />
@@ -549,7 +549,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
               <div className="space-y-3">
                 {targetType === 'all_role' && (
                   <div className="space-y-2">
-                    <Label className="text-[9px] font-bold uppercase text-slate-400 tracking-widest">Select Target Roles</Label>
+                    <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Select target roles</Label>
                     <div className="grid grid-cols-3 gap-2">
                       {['moderator', 'driver', 'student'].map(r => (
                         <Button
@@ -567,7 +567,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
                 {targetType === 'shift_based' && (
                   <div className="space-y-2">
-                    <Label className="text-[9px] font-bold uppercase text-slate-400 tracking-widest">Select Target Shift</Label>
+                    <Label className="text-xs font-semibold text-slate-600 dark:text-slate-400">Select target shift</Label>
                     <div className="grid grid-cols-3 gap-2">
                       {[
                         { id: 'morning', label: 'Morning' },
@@ -589,7 +589,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
                 {targetType === 'bus_based' && (
                   <div className="space-y-2">
-                    <Label className="text-[9px] font-bold uppercase text-slate-400 tracking-widest">Select Bus(es)</Label>
+                    <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Select bus(es)</Label>
                     <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
                       {buses.map(b => (
                         <div key={b.id} className="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-100 dark:border-slate-800 shadow-sm transition-colors hover:border-blue-200 dark:hover:border-blue-900/50">
@@ -604,7 +604,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
                 {targetType === 'route_based' && (
                   <div className="space-y-2">
-                    <Label className="text-[9px] font-bold uppercase text-slate-400 tracking-widest">Select Route(s)</Label>
+                    <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Select route(s)</Label>
                     <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
                       {routes.map(r => (
                         <div key={r.id} className="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-100 dark:border-slate-800 shadow-sm transition-colors hover:border-blue-200 dark:hover:border-blue-900/50">
@@ -636,7 +636,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
                           <div className="flex-1">
                             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">{u.name}</p>
                             <div className="flex items-center gap-2 mt-0.5">
-                              <span className="text-[9px] text-slate-400 font-medium tracking-tight uppercase">{u.role} • {u.enrollmentId || 'N/A'}</span>
+                              <span className="text-[11px] text-slate-500 font-medium capitalize">{u.role} • {u.enrollmentId || 'N/A'}</span>
                             </div>
                           </div>
                         </div>
@@ -651,7 +651,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
           {/* Section 2: Title & Message */}
           <div className="bg-slate-50/50 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/[0.05] rounded-2xl p-4 shadow-sm space-y-4">
             <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase text-slate-400 tracking-[0.1em] ml-1">Broadcast Title</Label>
+              <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-0.5">Broadcast title</Label>
               <Input
                 value={title}
                 onChange={e => setTitle(e.target.value)}
@@ -663,7 +663,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
             <div className="space-y-1.5">
               <div className="flex justify-between items-center ml-1">
-                <Label className="text-[10px] font-bold uppercase text-slate-400 tracking-[0.1em]">Message Content</Label>
+                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Message content</Label>
                 <span className="text-[9px] font-bold text-slate-400">{message.length} chars</span>
               </div>
               <Textarea
@@ -682,9 +682,9 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
                 {userRole !== 'driver' && (
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
-                      <Label className="text-[8px] sm:text-[9px] font-black uppercase text-slate-400 tracking-widest ml-0.5">Send To</Label>
+                      <Label className="text-xs font-semibold text-slate-600 dark:text-slate-400 ml-0.5">Send to</Label>
                       <Select value={dropoffTargetRole} onValueChange={(v) => setDropoffTargetRole(v as any)}>
-                        <SelectTrigger className="h-9 border-slate-200/60 dark:border-slate-800/50 bg-white dark:bg-slate-900/50 rounded-lg font-semibold text-xs">
+                        <SelectTrigger className="h-9 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 rounded-lg font-medium text-sm">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent className="rounded-lg z-[100]">
@@ -695,9 +695,9 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
                       </Select>
                     </div>
                     <div className="space-y-1.5">
-                      <Label className="text-[8px] sm:text-[9px] font-black uppercase text-slate-400 tracking-widest ml-0.5">Shift</Label>
+                      <Label className="text-xs font-semibold text-slate-600 dark:text-slate-400 ml-0.5">Shift</Label>
                       <Select value={dropoffShift} onValueChange={(v) => setDropoffShift(v as any)}>
-                        <SelectTrigger className="h-9 border-slate-200/60 dark:border-slate-800/50 bg-white dark:bg-slate-900/50 rounded-lg font-semibold text-xs">
+                        <SelectTrigger className="h-9 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 rounded-lg font-medium text-sm">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent className="rounded-lg z-[100]">
@@ -712,7 +712,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
                 {/* Matrix Header with Clear All */}
                 <div className="flex items-center justify-between">
-                  <Label className="text-[10px] font-bold uppercase text-blue-500 tracking-[0.1em] ml-1">Dropoff Matrix Assignment</Label>
+                  <Label className="text-xs font-semibold text-blue-600 dark:text-blue-400 ml-0.5">Dropoff matrix assignment</Label>
                   <Button
                     type="button"
                     variant="ghost"
@@ -740,7 +740,7 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
             {/* Cleanup Selector */}
             <div className="flex items-center gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/50 rounded-lg border border-slate-200/60 dark:border-slate-800/50">
               <Clock className="h-3.5 w-3.5 text-orange-500" />
-              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mr-2">Cleanup:</span>
+              <span className="text-xs font-medium text-slate-500 mr-2">Cleanup:</span>
               <Select value={expiryDays} onValueChange={setExpiryDays}>
                 <SelectTrigger className="ml-5 h-6 w-auto border-none bg-transparent p-0 text-xs font-bold text-slate-700 dark:text-slate-200 focus:ring-0">
                   <SelectValue />

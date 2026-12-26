@@ -11,12 +11,13 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { APP_NAME } from '@/config/runtime';
+import { useAppName } from "@/hooks/useAppName";
 import { useAuth } from "@/contexts/auth-context";
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useTransportEntitlement } from "@/hooks/useTransportEntitlement";
 import { safeImageSrc } from "@/lib/security/url-sanitizer";
 import { cn } from "@/lib/utils";
+import { AnimatePresence, motion } from "motion/react";
 import {
 	ArrowLeftRight,
 	Bell,
@@ -64,7 +65,7 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
     : (userData?.fullName || userData?.name || "User");
   const router = useRouter();
   const pathname = usePathname();
-  const appName = APP_NAME;
+  const appName = useAppName();
   const { unreadCount } = useNotifications();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSignOutDialogOpen, setIsSignOutDialogOpen] = useState(false);
@@ -209,11 +210,6 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
             <div className="hidden md:block">
               <ThemeToggle />
             </div>
-            <div className="hidden md:flex items-center">
-              <div className="hidden md:block">
-              <ThemeToggle />
-            </div>
-            </div>
 
             {userData?.role && (
               <Link href={`/${userData.role}/notifications`}>
@@ -221,19 +217,17 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
                   variant="ghost"
                   size="icon"
                   className={cn(
-                    "relative rounded-full hover:bg-slate-100 dark:hover:bg-white/10 h-10 w-10 sm:h-9 sm:w-9 transition-colors focus-visible:ring-2 focus-visible:ring-rose-500 dark:focus-visible:ring-blue-500",
-                    pathname === `/${userData.role}/notifications`
-                      ? "bg-rose-500 dark:bg-blue-600 text-white"
-                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                    "relative rounded-full hover:bg-slate-100 dark:hover:bg-white/10 h-10 w-10 sm:h-9 sm:w-9 transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
                   )}
                   title={`Your Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
                   aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
                 >
                   <Bell className="h-3.5 w-3.5" />
                   {unreadCount > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 inline-flex items-center justify-center px-1 py-0.5 text-[9px] font-bold leading-none text-white transform bg-rose-500 dark:bg-red-500 rounded-full min-w-[0.875rem] h-3.5">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
+                    <span
+                      className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500"
+                      aria-hidden="true"
+                    />
                   )}
                 </Button>
               </Link>
@@ -317,9 +311,16 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
         </div>
       </div>
 
-      {/* Full Width Mobile Menu Overlay */}
+      {/* Full Width Mobile Menu Overlay - Smooth top-right to bottom-left reveal */}
+      <AnimatePresence>
       {isMobileMenuOpen && (
-        <div
+        <motion.div
+          key="mobile-nav-overlay"
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.96 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          style={{ transformOrigin: 'top right' }}
           className="md:hidden fixed inset-0 w-full h-[100dvh] z-[100000] overflow-hidden overscroll-contain bg-white dark:bg-[#09090b] text-slate-900 dark:text-white flex flex-col shadow-2xl"
         >
             {/* Profile Section - Prominent, larger header for all roles */}
@@ -449,8 +450,9 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
                 <span className="text-[10px] font-bold text-slate-500 dark:text-gray-600 font-mono">v2.4.0</span>
               </div>
             </div>
-          </div>
+          </motion.div>
         )}
+      </AnimatePresence>
 
       {/* Root-level controlled SignOut dialog to survive mobile menu closing */}
       <SignOutButton

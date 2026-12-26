@@ -14,30 +14,19 @@ export default function AdminLayout({
   const router = useRouter();
 
   useEffect(() => {
-    // Wait for auth to fully load
     if (loading) return;
 
-    // Only redirect if auth is finished and we're sure there's no user
-    // Added a small delay to handle hydration settle-down
-    const timeout = setTimeout(() => {
-      if (!currentUser) {
-        console.log('AdminLayout: No user, redirecting to login');
-        // Save current path to return to after login
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem('returnUrl', window.location.pathname);
-        }
-        router.push('/login');
-        return;
+    if (!currentUser) {
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('returnUrl', window.location.pathname);
       }
+      router.replace('/login');
+      return;
+    }
 
-      // Role check logic
-      if (userData && userData.role !== 'admin') {
-        console.log(`AdminLayout: User is ${userData.role}, redirecting to their dashboard`);
-        router.push(`/${userData.role}`);
-      }
-    }, 200);
-
-    return () => clearTimeout(timeout);
+    if (userData && userData.role !== 'admin') {
+      router.replace(`/${userData.role}`);
+    }
   }, [currentUser, userData, loading, router]);
 
   // Show lightweight layout skeleton immediately while auth settles

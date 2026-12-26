@@ -20,6 +20,7 @@ export default function Step1Personal({
   profilePhotoUrl,
   finalImageUrl,
   setShowProfileUpdateModal,
+  openPhotoEditor,
   handleImageRemove,
   onClear
 }: PersonalStepProps) {
@@ -31,17 +32,17 @@ export default function Step1Personal({
 
   return (
     <div className="space-y-4 flex-1 flex flex-col">
-      <div className="flex items-start justify-between gap-4 border-b border-slate-800/40 pb-4">
+      <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800/40 pb-4">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-white mb-0.5">Your Profile</h2>
-          <p className="text-xs text-slate-500">All fields are required. This information is saved to your account.</p>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white mb-0.5">Your Profile</h2>
+          <p className="text-xs text-slate-600 dark:text-slate-500">All fields are required. This information is saved to your account.</p>
         </div>
         {onClear && (
           <Button
             type="button"
             variant="outline"
             onClick={onClear}
-            className="border-red-950/30 bg-red-950/10 text-red-400 hover:text-white hover:bg-red-900/40 h-9 px-4 text-xs font-semibold rounded-xl transition-colors shrink-0"
+            className="border-red-200 dark:border-red-950/30 bg-red-50 dark:bg-red-950/10 text-red-600 dark:text-red-400 hover:text-white hover:bg-red-600 dark:hover:bg-red-900/40 h-9 px-4 text-xs font-semibold rounded-xl transition-colors shrink-0"
           >
             Clear
           </Button>
@@ -49,14 +50,17 @@ export default function Step1Personal({
       </div>
 
       <div className="flex flex-col items-center justify-center mb-6 pt-2">
-        <div className="relative group cursor-pointer" onClick={() => setShowProfileUpdateModal(true)}>
+        <div
+          className="relative group cursor-pointer"
+          onClick={() => (finalImageUrl && openPhotoEditor ? openPhotoEditor() : setShowProfileUpdateModal(true))}
+        >
           {finalImageUrl ? (
-            <div className="relative h-24 w-24 sm:h-28 sm:w-28 rounded-full overflow-hidden border-4 border-[#0c0e1a] shadow-xl ring-2 ring-indigo-900/50">
+            <div className="relative h-24 w-24 sm:h-28 sm:w-28 rounded-full overflow-hidden border-4 border-white dark:border-[#0c0e1a] shadow-xl ring-2 ring-rose-300 dark:ring-indigo-900/50">
               <Image src={finalImageUrl} alt="Profile" fill unoptimized className="object-cover" />
             </div>
           ) : (
-            <div className="h-24 w-24 sm:h-28 sm:w-28 rounded-full bg-slate-900 flex items-center justify-center border-4 border-[#0c0e1a] ring-2 ring-slate-800 shadow-xl group-hover:bg-slate-800 transition-colors">
-              <Camera className="h-8 w-8 text-slate-500 group-hover:text-slate-400" />
+            <div className="h-24 w-24 sm:h-28 sm:w-28 rounded-full bg-rose-50 dark:bg-slate-900 flex items-center justify-center border-4 border-white dark:border-[#0c0e1a] ring-2 ring-rose-200 dark:ring-slate-800 shadow-xl group-hover:bg-rose-100/70 dark:group-hover:bg-slate-800 transition-colors">
+              <Camera className="h-8 w-8 text-rose-500 dark:text-slate-500 group-hover:text-rose-600 dark:group-hover:text-slate-400" />
             </div>
           )}
 
@@ -67,7 +71,7 @@ export default function Step1Personal({
           {finalImageUrl && (
             <button
               onClick={(e) => { e.stopPropagation(); handleImageRemove(); }}
-              className="absolute 0 top-0 right-0 p-2 bg-red-500/90 hover:bg-red-500 text-white rounded-full shadow-lg z-10 transition-transform hover:scale-105"
+              className="absolute top-0 right-0 p-2 bg-red-500/90 hover:bg-red-500 text-white rounded-full shadow-lg z-10 transition-transform hover:scale-105"
               title="Remove photo"
             >
               <X className="h-4 w-4" strokeWidth={3} />
@@ -81,14 +85,14 @@ export default function Step1Personal({
             variant="outline"
             size="sm"
             onClick={() => setShowProfileUpdateModal(true)}
-            className="text-[10px] h-8 font-semibold bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="text-[10px] h-8 font-semibold bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white"
           >
             {finalImageUrl ? 'Change Photo' : 'Upload Profile Photo'}
           </Button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+      <form autoComplete="on" onSubmit={(e) => { e.preventDefault(); onNext(); }} className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
         <OptimizedInput
           id="fullName"
           label="Full Name"
@@ -142,7 +146,7 @@ export default function Step1Personal({
         </div>
 
         <div>
-          <Label htmlFor="age" className="block text-[11px] font-bold tracking-wider text-slate-500 uppercase mb-2">
+          <Label htmlFor="age" className="block text-[11px] font-bold tracking-wider text-slate-600 dark:text-slate-500 uppercase mb-2">
             Age
           </Label>
           <Input
@@ -151,19 +155,19 @@ export default function Step1Personal({
             value={formData.age || ''}
             readOnly
             placeholder="Choose DOB first"
-            className="bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed h-10 text-xs"
+            className="bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 placeholder:text-slate-400 cursor-not-allowed h-10 text-xs"
           />
         </div>
 
         <div>
-          <Label htmlFor="bloodGroup" className="block text-[11px] font-bold tracking-wider text-slate-500 uppercase mb-2">
+          <Label htmlFor="bloodGroup" className="block text-[11px] font-bold tracking-wider text-slate-600 dark:text-slate-500 uppercase mb-2">
             Blood Group
           </Label>
           <Select value={formData.bloodGroup} onValueChange={(v) => handleInputChange('bloodGroup', v)}>
-            <SelectTrigger className="h-10 bg-transparent border-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors text-xs">
+            <SelectTrigger className="h-10 bg-white dark:bg-transparent border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-colors text-xs">
               <SelectValue placeholder="Select Blood Group" />
             </SelectTrigger>
-            <SelectContent className="bg-slate-900 border-slate-800">
+            <SelectContent className="bg-white dark:bg-[#0c0e1a] border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white">
               {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map(bg => (
                 <SelectItem key={bg} value={bg}>{bg}</SelectItem>
               ))}
@@ -172,7 +176,7 @@ export default function Step1Personal({
         </div>
 
         <div>
-          <Label htmlFor="email" className="block text-[11px] font-bold tracking-wider text-slate-500 uppercase mb-2">
+          <Label htmlFor="email" className="block text-[11px] font-bold tracking-wider text-slate-600 dark:text-slate-500 uppercase mb-2">
             Email Address
           </Label>
           <Input
@@ -180,7 +184,7 @@ export default function Step1Personal({
             id="email"
             value={currentUser?.email || formData.email}
             disabled
-            className="bg-slate-900/50 border-slate-800 text-slate-500 cursor-not-allowed h-10 text-xs"
+            className="bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 cursor-not-allowed h-10 text-xs"
           />
         </div>
 
@@ -237,9 +241,10 @@ export default function Step1Personal({
           <Label className="block text-[11px] font-bold tracking-wider text-slate-500 uppercase mb-2">
             Address <span className="text-red-500">*</span>
           </Label>
-          <p className="text-[10px] text-slate-500 mb-1.5 italic">Please provide your complete billing and residential address.</p>
           <Textarea
             id="address"
+            name="street-address"
+            autoComplete="street-address"
             value={localAddress}
             onChange={(e) => setLocalAddress(e.target.value)}
             onBlur={() => {
@@ -249,16 +254,16 @@ export default function Step1Personal({
             }}
             rows={3}
             required
-            className="resize-none bg-transparent border-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors py-2 h-24 text-xs"
+            className="resize-none bg-white dark:bg-transparent border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-rose-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-rose-500 dark:focus:ring-blue-500 transition-colors py-2 h-24 text-xs"
             placeholder="Enter your complete address"
           />
         </div>
-      </div>
+      </form>
 
-      <div className="mt-auto pt-6 border-t border-slate-800 flex justify-end">
+      <div className="mt-auto pt-6 border-t border-slate-200 dark:border-slate-800 flex justify-end">
         <Button
           onClick={onNext}
-          className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold h-11 px-6 rounded-xl transition-colors flex items-center gap-2"
+          className="bg-rose-600 hover:bg-rose-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold h-11 px-6 rounded-xl transition-colors flex items-center gap-2"
         >
           Continue
           <ArrowRight className="w-4 h-4" />

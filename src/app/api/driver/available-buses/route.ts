@@ -1,6 +1,7 @@
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
+import { normalizeBusId } from '@/lib/utils';
 import { NextResponse } from 'next/server';
 
 export const GET = withSecurity(
@@ -8,7 +9,7 @@ export const GET = withSecurity(
     const supabase = getSupabaseServer();
     const now = new Date().toISOString();
 
-    const [busesRes, activeTripsRes] = await Promise.all([
+    const [busesRes, activeTripsRes, driverRes] = await Promise.all([
       supabase
         .from('buses')
         .select('id, bus_number, status, route_id, route_name, capacity')
@@ -19,11 +20,21 @@ export const GET = withSecurity(
         .select('trip_id, bus_id, driver_id, status, expires_at, start_time')
         .eq('status', 'active')
         .gt('expires_at', now),
+      supabase.from('driver_profiles')
+        .select('status, assigned_bus_id, bus_id, is_reserved')
+        .eq('uid', auth.uid)
+        .maybeSingle(),
     ]);
 
-    if (busesRes.error) {
-      console.error('Error fetching available buses:', busesRes.error);
-      return NextResponse.json({ buses: [] });
+    const error = busesRes.error ?? activeTripsRes.error ?? driverRes.error;
+    if (error) {
+      console.error('Available buses lookup failed', error.code);
+      return NextResponse.json({ error: 'Available buses temporarily unavailable' }, { status: 503 });
+    }
+
+    const driver = driverRes.data;
+    if (!driver || !['active', 'reserved'].includes(driver.status?.trim().toLowerCase())) {
+      return NextResponse.json({ error: 'Driver access is unavailable' }, { status: 403 });
     }
 
     const activeTripsMap = new Map<string, any>();
@@ -31,7 +42,11 @@ export const GET = withSecurity(
       activeTripsMap.set(trip.bus_id, trip);
     });
 
-    const enrichedBuses = (busesRes.data || []).map((bus) => {
+    const assignedBus = normalizeBusId(driver.assigned_bus_id || driver.bus_id);
+    const enrichedBuses = (busesRes.data || []).filter(bus =>
+      !assignedBus || driver.is_reserved || normalizeBusId(bus.id) === assignedBus ||
+      activeTripsMap.get(bus.id)?.driver_id === auth.uid
+    ).map((bus) => {
       const activeTrip = activeTripsMap.get(bus.id);
       const isInTrip = !!activeTrip;
       const canHandover = isInTrip && activeTrip.driver_id !== auth.uid;

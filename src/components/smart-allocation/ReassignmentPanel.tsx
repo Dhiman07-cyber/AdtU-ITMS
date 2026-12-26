@@ -86,6 +86,13 @@ interface ReassignmentPanelProps {
   currentBus: BusData;
   onClose: () => void;
   onSuccess: (result: ReassignmentResult) => void;
+  onApplicantReassign?: (assignment: {
+    busId: string;
+    routeId?: string;
+    stopName?: string;
+    shift?: string;
+    busNumber: string;
+  }) => Promise<void>;
 }
 
 export interface ReassignmentAssignment {
@@ -200,6 +207,7 @@ export default function ReassignmentPanel({
   currentBus,
   onClose,
   onSuccess,
+  onApplicantReassign,
 }: ReassignmentPanelProps) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -424,6 +432,23 @@ export default function ReassignmentPanel({
         }
       }
 
+      if (onApplicantReassign) {
+        const first = apiAssignments[0];
+        if (!first) {
+          throw new Error("Please select a target bus before confirming.");
+        }
+        const targetBusObj = allBuses.find(b => b.id === first.toBusId);
+        await onApplicantReassign({
+          busId: first.toBusId,
+          routeId: targetBusObj?.routeId,
+          stopName: first.stop_name || undefined,
+          shift: first.shift || undefined,
+          busNumber: first.toBusNumber,
+        });
+        onClose();
+        return;
+      }
+
       // Call the server-side API endpoint
       const response = await fetch("/api/admin/reassign-students", {
         method: "POST",
@@ -515,7 +540,7 @@ export default function ReassignmentPanel({
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   {activeStudent
                     ? `Choosing a new bus for ${activeStudent.fullName}`
-                    : `AI-Optimized Distribution for ${selectedStudents.length} Students`}
+                    : "Assign to an alternate bus with available seats"}
                 </p>
               </div>
             </div>
@@ -798,7 +823,7 @@ export default function ReassignmentPanel({
                       .filter(bus => {
                         if (assignmentTab === "current") {
                           const stop_name = activeStudent?.stop_name || "";
-                          return normalizeShift(activeStudent?.shift) === normalizeShift(bus.shift) || bus.shift === "both"
+                          return isShiftCompatible(normalizeShift(activeStudent?.shift), bus.shift)
                             ? busCoversStop(bus, stop_name)
                             : false;
                         } else {

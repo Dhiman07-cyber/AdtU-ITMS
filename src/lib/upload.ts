@@ -19,8 +19,8 @@ const ALLOWED_TYPES = new Set([
   'image/webp',
 ]);
 
-/** Max file size in bytes (5 MB, must match server) */
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
+/** Max file size in bytes (2 MB, must match server) */
+const MAX_FILE_SIZE = 2 * 1024 * 1024;
 
 /**
  * Get the current user's Firebase ID token.
@@ -62,7 +62,7 @@ export const uploadImage = async (
     }
 
     if (processedFile.size > MAX_FILE_SIZE) {
-      throw new Error('File size too large. Maximum file size is 5 MB.');
+      throw new Error('File size too large. Maximum file size is 2 MB.');
     }
 
     // ── Get auth token ────────────────────────────────────────────────────
@@ -115,7 +115,7 @@ export const uploadImage = async (
         const data = await response.json();
         return data.url;
       } catch (uploadError: any) {
-        console.error(`❌ Upload attempt ${attempt} failed:`, uploadError);
+        console.warn(`Upload attempt ${attempt} failed:`, uploadError?.message || uploadError);
         lastError = uploadError;
 
         if (uploadError.message === 'Upload timeout') {
@@ -144,16 +144,11 @@ export const uploadImage = async (
     }
 
     if (lastError) {
-      console.error(
-        '❌ [uploadImage] All upload attempts failed:',
-        lastError.message
-      );
       throw lastError;
     }
 
     return null;
   } catch (error: any) {
-    console.error('❌ [uploadImage] Error:', error);
     throw error;
   }
 };

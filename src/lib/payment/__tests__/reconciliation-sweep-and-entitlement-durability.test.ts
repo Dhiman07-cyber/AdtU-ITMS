@@ -30,6 +30,20 @@ vi.mock('@/lib/services/payments-supabase', () => ({
   paymentsSupabaseService: {
     getPaymentById: vi.fn(),
     getPaymentByRazorpayId: vi.fn(),
+    getPaymentByRazorpayOrderId: vi.fn().mockResolvedValue({
+      status: 'Pending',
+      metadata: {
+        academic_policy_revision_id: 'policy-2026',
+        academic_policy_snapshot: {
+          academicSessionStart: { month: 6, day: 1 },
+          academicYear: { anchorMonth: 5, anchorDay: 30 },
+          renewalDeadline: { month: 5, day: 15 },
+          softBlock: { month: 6, day: 15 },
+          hardDelete: { month: 7, day: 1 },
+          urgentWarningThreshold: { days: 14 },
+        },
+      },
+    }),
     createPayment: vi.fn(),
     upsertPayment: vi.fn(),
     createDuplicatePaymentRecord: vi.fn(),
@@ -70,7 +84,7 @@ vi.mock('@/lib/security/api-security', () => ({
 vi.mock('@/domains/admin', () => ({
   getSystemConfig: vi.fn().mockResolvedValue({
     data: {
-      busFee: { amount: 15000 },
+      busFee: { amount: 15000, version: 1, updatedAt: '2026-01-01T00:00:00.000Z' },
     },
   }),
 }));
@@ -98,6 +112,28 @@ vi.mock('@/domains/student', () => ({
   getByEnrollmentId: vi.fn().mockResolvedValue(null),
   applyPaymentValidity: (...args: any[]) => mockApplyPaymentValidity(...args),
   SeatReclaimRequiredError: class extends Error {},
+}));
+
+vi.mock('@/domains/calendar/services/academic-policy.service', () => ({
+  validateAcademicPolicy: (policy: any) => Boolean(policy),
+  resolveAcademicPolicyRevision: vi.fn().mockResolvedValue({
+    id: 'policy-2026', academic_cycle_start_year: 2026, revision: 1,
+    policy: {
+      academicSessionStart: { month: 6, day: 1 },
+      academicYear: { anchorMonth: 5, anchorDay: 30 },
+      renewalDeadline: { month: 5, day: 15 },
+      softBlock: { month: 6, day: 15 },
+      hardDelete: { month: 7, day: 1 },
+      urgentWarningThreshold: { days: 14 },
+    },
+  }),
+}));
+
+vi.mock('@/lib/bus-fee-service', () => ({
+  getCurrentBusFee: vi.fn().mockResolvedValue({
+    id: 'fee-2026-1', amount: 15000, version: 1, cycleStartYear: 2026,
+    purpose: 'new_registration', updatedAt: '2026-01-01T00:00:00.000Z',
+  }),
 }));
 
 // Mock identity domain
@@ -487,7 +523,10 @@ describe('Payment Reconciliation Sweep & Entitlement Durability Forensic Suite',
 
     beforeEach(() => {
       process.env.CRON_SECRET = validCronSecret;
-      vi.mocked(fetchOrderDetails).mockResolvedValue({ amount: 1500000, currency: 'INR', notes: { userId: 'student_123' } } as any);
+      vi.mocked(fetchOrderDetails).mockResolvedValue({ amount: 1500000, currency: 'INR', notes: {
+        userId: 'student_123', enrollmentId: 'ADTU/2026/123', type: 'renewal', purpose: 'renewal',
+        durationYears: '1', sessionStartYear: '2026', sessionEndYear: '2027',
+      } } as any);
     });
 
     it('Enforces fail-closed authentication when Authorization header is invalid or missing', async () => {

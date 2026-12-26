@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/contexts/auth-context";
 import { useModeratorPermissions } from "@/hooks/useModeratorPermissions";
+import { authApiFetch } from "@/lib/secure-api-client";
 import { safeImageSrc } from "@/lib/security/url-sanitizer";
 import { cn } from "@/lib/utils";
 import { AnimatePresence,motion } from "motion/react";
@@ -192,10 +193,15 @@ export default function SmartDriverAssignmentPage() {
         try {
             // Fetch all three collections via API (PostgreSQL)
             const [driversRes, busesRes, routesRes] = await Promise.all([
-                fetch('/api/drivers'),
-                fetch('/api/buses'),
-                fetch('/api/routes'),
+                authApiFetch(currentUser, '/api/drivers'),
+                authApiFetch(currentUser, '/api/buses'),
+                authApiFetch(currentUser, '/api/routes'),
             ]);
+
+            const failedResponse = [driversRes, busesRes, routesRes].find((response) => !response.ok);
+            if (failedResponse) {
+                throw new Error(`Failed to load assignment data (${failedResponse.status})`);
+            }
 
             const driversJson = await driversRes.json();
             const driversData: DriverData[] = (Array.isArray(driversJson) ? driversJson : driversJson.drivers || []).map((d: any) => ({

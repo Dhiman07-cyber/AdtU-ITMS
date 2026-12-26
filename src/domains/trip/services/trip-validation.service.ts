@@ -6,6 +6,7 @@ type BusRow = { id: string; bus_number?: string | null; route_id?: string | null
 export interface TripPreflightResult {
   authorized: boolean;
   reason?: string;
+  errorCode?: 'DRIVER_NOT_AUTHORIZED' | 'SUPABASE_ERROR';
   busData?: BusRow;
   conflict: boolean;
   existingTripId?: string;
@@ -27,7 +28,7 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
   const supabase = getSupabaseServer();
   const busVariations = getBusIdVariations(busId);
 
-  const busQuery = supabase.from('buses').select('id, bus_number, route_id, route_name, status, primary_driver_uid, assigned_driver_id');
+  const busQuery = supabase.from('buses').select('id, bus_number, route_id, route_name, status, primary_driver_uid');
   let busBuilder: any = typeof (busQuery as any).in === 'function'
     ? (busQuery as any).in('id', busVariations)
     : (busQuery as any).eq('id', busId);
@@ -59,6 +60,10 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
     supabase.from('driver_profiles').select('uid, bus_id, assigned_bus_id, status, is_reserved').eq('uid', driverId).maybeSingle(),
   ]);
 
+  if (busResult.error || tripResult.error || driverTripResult?.error || driverProfileResult?.error) {
+    return { authorized: false, reason: 'Trip preflight is temporarily unavailable', conflict: false, errorCode: 'SUPABASE_ERROR' };
+  }
+
   const busData = busResult.data;
   if (!busData) return { authorized: false, reason: 'Bus not found', conflict: false };
   if (busData.status === 'inactive' || busData.status === 'maintenance') {
@@ -71,6 +76,7 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
     return {
       authorized: false,
       reason: 'Driver profile not found',
+      errorCode: 'DRIVER_NOT_AUTHORIZED',
       busData,
       conflict: false,
     };
@@ -80,6 +86,7 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
     return {
       authorized: false,
       reason: `Driver account is currently ${driverStatus || 'inactive'} and cannot start a trip`,
+      errorCode: 'DRIVER_NOT_AUTHORIZED',
       busData,
       conflict: false,
     };
@@ -89,6 +96,7 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
     return {
       authorized: false,
       reason: `You are assigned to bus ${driverBusId}, but attempting to start a trip on bus ${busId}`,
+      errorCode: 'DRIVER_NOT_AUTHORIZED',
       busData,
       conflict: false,
     };

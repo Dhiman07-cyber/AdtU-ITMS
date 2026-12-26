@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/auth-context";
 import { getGuwahatiPmtilesUrl } from "@/lib/maps/guwahati-pmtiles";
+import { isWithinGuwahatiBounds } from "@/lib/maps/location-display-guards";
 import { ensurePmtilesProtocolRegistered } from "@/lib/maps/pmtiles-protocol";
 import { getClientWsUrl } from "@/domains/realtime/ws-config";
 import type { FleetBusLiveStatus } from "@/app/api/fleet/live-status/route";
@@ -48,27 +49,7 @@ import { cn } from "@/lib/utils";
 import { AnimatePresence, motion } from "motion/react";
 import React, { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react";
 
-// Full extent of Guwahati PMTiles vector dataset
-const GUWAHATI_BOUNDS: [[number, number], [number, number]] = [
-  [91.45, 26.00],
-  [92.05, 26.35],
-];
-
-// Operational transit bounds encompassing all AdtU corridors across Guwahati
-export const GUWAHATI_METRO_BOUNDS: [[number, number], [number, number]] = [
-  [91.64, 26.10],
-  [91.88, 26.22],
-];
-
 export const ADTU_COORDS = { lat: 26.2019, lng: 91.8615 };
-
-function clampLatLngToBounds(lat: number, lng: number): { lat: number; lng: number } {
-  const [[w, s], [e, n]] = GUWAHATI_BOUNDS;
-  return {
-    lat: Math.max(s, Math.min(n, lat)),
-    lng: Math.max(w, Math.min(e, lng)),
-  };
-}
 
 function getCompassHeading(heading?: number | null): string {
   if (heading == null || isNaN(heading)) return "N/A";
@@ -378,12 +359,15 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
 
   const subscribedBusesRef = useRef(new Set<string>());
   const wsAuthenticatedRef = useRef(false);
+  const fleetRequestRef = useRef(0);
+  const appliedFleetRequestRef = useRef(0);
 
   // Fetch authoritative fleet status (buses with active trips only)
   const fetchFleetStatus = useCallback(async (isManual = false) => {
     if (!user) return;
     if (isManual) setRefreshing(true);
     const startTime = Date.now();
+    const requestId = ++fleetRequestRef.current;
     try {
       const token = await user.getIdToken();
       const res = await fetch("/api/fleet/live-status", {
@@ -394,11 +378,14 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
       if (res.ok) {
         const json = await res.json();
         if (json.success && Array.isArray(json.data?.buses)) {
+          if (requestId < appliedFleetRequestRef.current) return;
+          appliedFleetRequestRef.current = requestId;
           // Filter strictly for active trips per user requirement
           const activeOnly = json.data.buses.filter((b: FleetBusLiveStatus) => b.tripStatus === "active");
           setBuses(previous => activeOnly.map((bus: FleetBusLiveStatus) => {
-            const old = previous.find(item => item.busId === bus.busId && item.tripId === bus.tripId);
-            if (old?.location && Date.parse(old.location.timestamp) > (Date.parse(bus.location?.timestamp || "") || 0)) {
+            const old = previous.find(item => item.busId === bus.busId && item.tripId === bus.tripId &&
+              item.ownershipGeneration === bus.ownershipGeneration);
+            if (old?.location && bus.location && Date.parse(old.location.timestamp) > Date.parse(bus.location.timestamp)) {
               const ageSeconds = Math.max(0, Math.floor((Date.now() - Date.parse(old.location.timestamp)) / 1000));
               return { ...bus, location: { ...old.location, ageSeconds }, locationStatus: ageSeconds <= 30 ? "LIVE" : "STALE" };
             }
@@ -504,7 +491,7 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
                 startTransition(() => {
                   setBuses((prev) =>
                     prev.map((b) => {
-                      if (b.busId === p.busId && (!p.tripId || p.tripId === b.tripId) &&
+                      if (b.busId === p.busId && p.tripId === b.tripId && p.ownershipGeneration === b.ownershipGeneration &&
                           (!b.location || timestamp > Date.parse(b.location.timestamp))) {
                         return {
                           ...b,
@@ -778,7 +765,12 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
         targetLng = aligned.displayPoint.lng;
       }
 
-      const clamped = clampLatLngToBounds(targetLat, targetLng);
+      if (!isWithinGuwahatiBounds(targetLat, targetLng)) {
+        // Never clamp out-of-bounds bus markers to the Guwahati map border.
+        currentMarkerIds.delete(markerId);
+        return;
+      }
+
       const isSelected = bus.busId === selectedBusId;
 
       let marker = markersRef.current.get(markerId);
@@ -787,16 +779,16 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
         el.addEventListener("click", (e) => {
           e.stopPropagation();
           setSelectedBusId(bus.busId);
-          map.flyTo({ center: [clamped.lng, clamped.lat], zoom: 15.5, duration: 800 });
+          map.flyTo({ center: [targetLng, targetLat], zoom: 15.5, duration: 800 });
         });
 
         marker = new maplibregl.Marker({ element: el, anchor: "center" })
-          .setLngLat([clamped.lng, clamped.lat])
+          .setLngLat([targetLng, targetLat])
           .addTo(map);
 
         markersRef.current.set(markerId, marker);
       } else {
-        marker.setLngLat([clamped.lng, clamped.lat]);
+        marker.setLngLat([targetLng, targetLat]);
         const el = marker.getElement();
         const rotator = el.querySelector(".itms-fleet-bus-rotator") as HTMLElement | null;
         if (rotator) {
@@ -1324,9 +1316,12 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
                   key={bus.busId}
                   onClick={() => {
                     setSelectedBusId(bus.busId);
-                    if (bus.location && mapRef.current) {
-                      const clamped = clampLatLngToBounds(bus.location.lat, bus.location.lng);
-                      mapRef.current.flyTo({ center: [clamped.lng, clamped.lat], zoom: 15.5, duration: 800 });
+                    if (
+                      bus.location &&
+                      mapRef.current &&
+                      isWithinGuwahatiBounds(bus.location.lat, bus.location.lng)
+                    ) {
+                      mapRef.current.flyTo({ center: [bus.location.lng, bus.location.lat], zoom: 15.5, duration: 800 });
                     }
                   }}
                   className={`p-3 rounded-xl cursor-pointer transition-colors duration-150 border ${

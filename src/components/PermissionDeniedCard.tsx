@@ -13,7 +13,7 @@ interface PermissionDeniedCardProps {
 }
 
 export function PermissionDeniedCard({
-    title = "Operation Not Allowed",
+    title = "Not Available for Your Account",
     description,
     actionName,
     showGoBack = true,
@@ -23,9 +23,7 @@ export function PermissionDeniedCard({
 
     const formattedDescription =
         description ||
-        (actionName
-            ? `This moderator is not allowed to perform the operation "${actionName}".`
-            : "This moderator is not allowed to perform this operation.");
+        "This action is not enabled for your account right now. If you feel this is an error, kindly reach out to the administrative office.";
 
     return (
         <div className="flex items-center justify-center px-4 py-8 min-h-[65dvh] sm:min-h-[420px] w-full">

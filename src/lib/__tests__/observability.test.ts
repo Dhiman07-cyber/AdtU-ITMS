@@ -147,12 +147,12 @@ describe('GPS Pipeline — Structured Log Emission on Rejection', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('emits structured warn log when (0,0) GPS coordinates are rejected', async () => {
-    vi.mock('@/domains/gps/services/gps-persistence.service', () => ({
+    vi.doMock('@/domains/gps/services/gps-persistence.service', () => ({
       checkActiveTrip: vi.fn().mockResolvedValue({ valid: true }),
       getLastLocation: vi.fn().mockResolvedValue(null),
       persistLocation: vi.fn().mockResolvedValue(true),
     }));
-    vi.mock('@/lib/security/location-validation-service', () => {
+    vi.doMock('@/lib/security/location-validation-service', () => {
       function LocationValidationService() {}
       LocationValidationService.prototype.validateLocation = () => ({ valid: true, reasons: [] });
       LocationValidationService.prototype.clearHistory = () => {};

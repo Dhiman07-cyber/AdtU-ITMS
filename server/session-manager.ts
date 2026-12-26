@@ -20,6 +20,15 @@ export interface Session {
 const sessions = new Map<string, Session>();
 const reconnectTokens = new Map<string, string>(); // token → socketId
 const disconnectedSessions = new Map<string, { session: Session; expiresAt: number }>(); // token → disconnected session snapshot
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [token, entry] of disconnectedSessions) {
+    if (now >= entry.expiresAt) {
+      disconnectedSessions.delete(token);
+    }
+  }
+}, 60_000).unref();
 const uidIndex = new Map<string, Set<string>>();
 const busIdIndex = new Map<string, Set<string>>();
 const tripIdIndex = new Map<string, Set<string>>();

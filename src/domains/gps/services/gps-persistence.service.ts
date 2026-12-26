@@ -81,9 +81,42 @@ export function invalidateActiveTripCache(busId?: string, driverId?: string, tri
   invalidateBusTripSnapshot(busId);
 }
 
-export async function checkActiveTrip(driverId: string, busId: string, tripId: string): Promise<{ valid: boolean; reason?: string; tripId?: string; routeId?: string; shift?: string }> {
+export async function checkActiveTrip(driverId: string, busId: string, tripId: string, requestDeviceId?: string | null): Promise<{
+  valid: boolean;
+  reason?: string;
+  tripId?: string;
+  busId?: string;
+  startedAt?: string;
+  ownershipGeneration?: number;
+  routeId?: string;
+  shift?: string;
+  errorClass?: 'DATABASE_UNAVAILABLE' | 'DEVICE_SESSION_CONFLICT';
+}> {
   const busVariations = getBusIdVariations(busId);
   const now = Date.now();
+
+  // HTTP ingress must use durable ownership until lifecycle changes and Redis
+  // location writes share a fence. Cache invalidation alone cannot authorize a fix.
+  if (requestDeviceId !== undefined) {
+    const { data, error } = await getSupabaseServer().from('active_trips')
+      .select('trip_id, bus_id, route_id, shift, device_id, start_time, ownership_generation')
+      .eq('trip_id', tripId)
+      .eq('driver_id', driverId)
+      .in('bus_id', busVariations)
+      .eq('status', 'active')
+      .gt('expires_at', new Date(now).toISOString())
+      .maybeSingle();
+    if (error) return { valid: false, reason: 'Trip ownership lookup unavailable', errorClass: 'DATABASE_UNAVAILABLE' };
+    if (!data) return { valid: false, reason: 'No current trip for this driver and bus' };
+    if (!requestDeviceId || data.device_id !== requestDeviceId) {
+      return { valid: false, reason: 'The device does not own this trip', errorClass: 'DEVICE_SESSION_CONFLICT' };
+    }
+    return {
+      valid: true, tripId: data.trip_id, busId: data.bus_id,
+      routeId: data.route_id, shift: data.shift, startedAt: data.start_time,
+      ownershipGeneration: data.ownership_generation,
+    };
+  }
 
   // Check positive in-memory cache for any variation
   for (const v of busVariations) {

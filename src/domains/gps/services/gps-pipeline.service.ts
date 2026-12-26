@@ -1,9 +1,12 @@
 import { appLogger } from '@/lib/logger';
+import { sampleGpsRequest, startGpsTimer } from '@/lib/observability/gps-timing';
 import { ErrorClass } from '@/lib/error-classes';
-import { MAX_CLOCK_SKEW_MS, normalizeLocationUpdate } from './gps-normalizer.service';
+import { normalizeLocationUpdate } from './gps-normalizer.service';
 import { checkActiveTrip } from './gps-persistence.service';
 import { atomicGpsGuardAndUpdate, clearGpsState, seedGpsState, getGpsStateFromRedis } from './gps-redis-guard';
 import { processWaitingFlagsOnGpsTick } from './stop-dwell.service';
+import { acceptTripLocation } from './current-trip-location';
+import { captureConfiguredRouteFix } from './route-trace-capture';
 import type { LastLocation, LocationUpdate, LocationUpdateNormalized, PipelineResult } from './types';
 
 // NOTE: live enforcement here is bounds, speed/heading/accuracy caps,
@@ -43,7 +46,7 @@ function validateBounds(n: LocationUpdateNormalized): string | null {
     n.lat < REGION_LAT_MIN || n.lat > REGION_LAT_MAX ||
     n.lng < REGION_LNG_MIN || n.lng > REGION_LNG_MAX
   ) {
-    return `Coordinates (${n.lat.toFixed(4)}, ${n.lng.toFixed(4)}) are outside the ADTU ITMS operating region`;
+    return 'Coordinates are outside the ADTU ITMS operating region';
   }
 
   if (n.speed !== null && (n.speed < 0 || n.speed > MAX_SPEED_KMH)) return `Speed exceeds limit (${MAX_SPEED_KMH} km/h)`;
@@ -106,7 +109,6 @@ export function validateJump(n: LocationUpdateNormalized, last: LastLocation): s
 // (that uses the Redis-backed atomic guard — see gps-redis-guard.ts).
 // ──────────────────────────────────────────────────────────────────────────────
 const inMemoryLastLocations = new Map<string, LastLocation>();
-const inMemoryLastRawTs = new Map<string, number>();
 
 function getRawClientTime(raw: LocationUpdate): number | null {
   const t = (raw as any).timestamp;
@@ -131,7 +133,6 @@ export async function clearInMemoryLastLocation(busId: string, tripId?: string):
   for (const id of getBusIdVariations(busId)) {
     if (tripId && inMemoryLastLocations.get(id)?.tripId !== tripId) continue;
     inMemoryLastLocations.delete(id);
-    inMemoryLastRawTs.delete(id);
   }
   // Best-effort Redis eviction — does not block the caller.
   await clearGpsState(busId, tripId).catch(() => { /* ignore */ });
@@ -146,8 +147,6 @@ export function setInMemoryLastLocation(busId: string, loc: LastLocation): void 
   if (busId) {
     inMemoryLastLocations.set(busId, loc);
     const rawMs = new Date(loc.timestamp).getTime();
-    if (Number.isFinite(rawMs)) inMemoryLastRawTs.set(busId, rawMs);
-    else inMemoryLastRawTs.delete(busId);
     // Keep memLast (in gps-redis-guard) coherent with this anchor so the
     // memory-fallback guard applies duplicate/replay checks correctly in
     // single-instance (no-Redis) mode.
@@ -189,11 +188,14 @@ export async function getLastLocationForBusAsync(busId: string): Promise<LastLoc
   return syncLoc;
 }
 
-export async function processLocationUpdate(raw: LocationUpdate): Promise<PipelineResult> {
+export async function processLocationUpdate(
+  raw: LocationUpdate,
+  scheduleTrace?: (capture: () => Promise<void>) => void,
+): Promise<PipelineResult> {
   const start = Date.now();
   const normalized = normalizeLocationUpdate(raw);
   const logCtx = {
-    correlationId: (raw as any).correlationId as string | undefined,
+    correlationId: raw.correlationId,
     busId: normalized.busId,
     tripId: normalized.tripId,
     driverId: normalized.driverId,
@@ -219,15 +221,21 @@ export async function processLocationUpdate(raw: LocationUpdate): Promise<Pipeli
     return { accepted: false, reason: boundsError, errorClass, normalized };
   }
 
-  const session = await checkActiveTrip(normalized.driverId, normalized.busId, normalized.tripId);
+  const timeAuthority = startGpsTimer('trip_and_device_lookup', raw.correlationId);
+  const session = await checkActiveTrip(normalized.driverId, normalized.busId, normalized.tripId, raw.requestDeviceId)
+    .finally(timeAuthority);
   if (!session.valid) {
-    const errorClass = ErrorClass.GPS_NO_ACTIVE_TRIP;
+    const errorClass = session.errorClass || ErrorClass.GPS_NO_ACTIVE_TRIP;
     appLogger.warn('gps', 'location_rejected', { ...logCtx, reason: session.reason, errorClass, latencyMs: Date.now() - start });
     return { accepted: false, reason: session.reason, errorClass, normalized };
   }
 
   // F-GPS-03: Authoritative active_trips session values MUST take precedence over client body fields
   normalized.tripId = session.tripId || normalized.tripId || '';
+  normalized.busId = session.busId || normalized.busId;
+  const tripStartedAtMs = session.startedAt ? Date.parse(session.startedAt) : NaN;
+  if (Number.isFinite(tripStartedAtMs)) normalized.tripStartedAtMs = tripStartedAtMs;
+  normalized.ownershipGeneration = session.ownershipGeneration;
   normalized.routeId = session.routeId || normalized.routeId || '';
   normalized.shift = session.shift || normalized.shift || '';
 
@@ -238,7 +246,9 @@ export async function processLocationUpdate(raw: LocationUpdate): Promise<Pipeli
   // packets arrive at different Next.js containers.
   // Falls back to process-local in-memory guard when Redis is unavailable.
   const rawTime = getRawClientTime(raw);
-  const guardResult = await atomicGpsGuardAndUpdate(
+  const authoritativeIngress = raw.requestDeviceId !== undefined;
+  const timeQuality = startGpsTimer('redis_quality_admission', raw.correlationId);
+  let guardResult: string = await atomicGpsGuardAndUpdate(
     normalized.busId,
     normalized.lat,
     normalized.lng,
@@ -248,7 +258,15 @@ export async function processLocationUpdate(raw: LocationUpdate): Promise<Pipeli
     normalized.heading,
     normalized.accuracy,
     normalized.tripId,
-  );
+    normalized.tripStartedAtMs,
+    authoritativeIngress,
+  ).finally(timeQuality);
+  if (guardResult === 'ok' && authoritativeIngress) {
+    const timeFix = startGpsTimer('canonical_fix_acceptance', raw.correlationId);
+    guardResult = Number.isSafeInteger(normalized.ownershipGeneration)
+      ? await acceptTripLocation(normalized, raw.requestDeviceId ?? null).finally(timeFix)
+      : 'authority_unavailable';
+  }
 
   if (guardResult !== 'ok') {
     const errorClassMap: Record<string, string> = {
@@ -258,6 +276,9 @@ export async function processLocationUpdate(raw: LocationUpdate): Promise<Pipeli
       speed: ErrorClass.GPS_SPEED_EXCEEDED,
       duplicate: ErrorClass.GPS_DUPLICATE_TIMESTAMP,
       redis_unavailable: ErrorClass.DATABASE_UNAVAILABLE,
+      authority_unavailable: ErrorClass.DATABASE_UNAVAILABLE,
+      device_revoked: 'DEVICE_SESSION_CONFLICT',
+      superseded: ErrorClass.GPS_NO_ACTIVE_TRIP,
     };
     const reasonMap: Record<string, string> = {
       stale_raw: 'Out-of-order GPS packet (older than last accepted location)',
@@ -266,6 +287,9 @@ export async function processLocationUpdate(raw: LocationUpdate): Promise<Pipeli
       speed: `Calculated speed exceeds limit (200 km/h)`,
       duplicate: 'Duplicate timestamp with significant coordinate jump',
       redis_unavailable: 'GPS guard cluster coordination unavailable; packet rejected to preserve spatial safety',
+      authority_unavailable: 'Canonical trip location is temporarily unavailable',
+      device_revoked: 'The device registration is missing, expired, or revoked',
+      superseded: 'The bus location already belongs to a newer trip',
     };
     const reason = reasonMap[guardResult] || `GPS packet rejected: ${guardResult}`;
     const errorClass = errorClassMap[guardResult] || ErrorClass.GPS_INVALID_COORDINATES;
@@ -273,31 +297,56 @@ export async function processLocationUpdate(raw: LocationUpdate): Promise<Pipeli
     return { accepted: false, reason, errorClass, normalized };
   }
 
-  // Keep the process-local cache in sync so getLastLocationForBus() returns
-  // a fresh value for the WS server fallback and trip-status DB readers.
-  inMemoryLastLocations.set(normalized.busId, {
-    tripId: normalized.tripId,
-    lat: normalized.lat,
-    lng: normalized.lng,
-    timestamp: normalized.timestamp.toISOString(),
-    speed: normalized.speed,
-    heading: normalized.heading,
-    accuracy: normalized.accuracy,
-  });
-  if (rawTime !== null) {
-    inMemoryLastRawTs.set(normalized.busId, Math.min(rawTime, Date.now() + MAX_CLOCK_SKEW_MS));
+  // Legacy offline callers can read their local anchor. Live tracked fixes use SQL.
+  if (!authoritativeIngress) {
+    inMemoryLastLocations.set(normalized.busId, {
+      tripId: normalized.tripId,
+      lat: normalized.lat,
+      lng: normalized.lng,
+      timestamp: normalized.timestamp.toISOString(),
+      speed: normalized.speed,
+      heading: normalized.heading,
+      accuracy: normalized.accuracy,
+    });
   }
 
-  // Hands-free proximity auto-ack and pass-by auto-cleanup (0 Supabase reads on hot path)
-  processWaitingFlagsOnGpsTick({
+  if (authoritativeIngress && process.env.ITMS_TRACE_ROUTE_IDS) {
+    const capture = async () => {
+      const timeTrace = startGpsTimer('route_trace_capture', raw.correlationId);
+      try {
+        await captureConfiguredRouteFix({ ...normalized, shift: (session.shift || '').trim().toLowerCase() });
+      } catch {
+        appLogger.warn('gps', 'route_trace_capture_unavailable', { routeId: normalized.routeId });
+      } finally {
+        timeTrace();
+      }
+    };
+    if (scheduleTrace) scheduleTrace(capture);
+    else await capture();
+  }
+
+  const timePickup = startGpsTimer('pickup_automation', raw.correlationId);
+  await processWaitingFlagsOnGpsTick({
     busId: normalized.busId,
+    tripId: normalized.tripId,
+    driverId: normalized.driverId,
     routeId: normalized.routeId,
     lat: normalized.lat,
     lng: normalized.lng,
     shift: session.shift || normalized.shift,
-  }).catch(() => {});
+    accuracy: normalized.accuracy,
+    capturedAtMs: normalized.timestamp.getTime(),
+    fix: raw.requestDeviceId && normalized.ownershipGeneration !== undefined
+      ? {
+        tripId: normalized.tripId, deviceId: raw.requestDeviceId,
+        ownershipGeneration: normalized.ownershipGeneration, timestamp: normalized.timestamp.toISOString(),
+      }
+      : undefined,
+  }).finally(timePickup);
 
-  appLogger.debug('gps', 'location_accepted', { ...logCtx, lat: normalized.lat, lng: normalized.lng, latencyMs: Date.now() - start });
+  if (sampleGpsRequest(raw.correlationId)) {
+    appLogger.debug('gps', 'location_accepted', { correlationId: raw.correlationId, latencyMs: Date.now() - start });
+  }
   return { accepted: true, normalized, persisted: false };
 }
 

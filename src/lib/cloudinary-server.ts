@@ -55,8 +55,8 @@ export const ALLOWED_MIME_TYPES = new Set([
 /** File extensions for post-upload webhook validation */
 export const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp']);
 
-/** 5 MB for images (matches existing behaviour) */
-export const MAX_FILE_SIZE = 5 * 1024 * 1024;
+/** 2 MB for images */
+export const MAX_FILE_SIZE = 2 * 1024 * 1024;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 

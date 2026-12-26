@@ -12,7 +12,7 @@ import { useEffect, useState } from 'react';
  * fires on hydration.
  */
 export default function AuthRedirector() {
-    const { currentUser, userData, loading, needsApplication } = useAuth();
+    const { currentUser, userData, loading, needsApplication, hasPendingApp } = useAuth();
     const router = useRouter();
     const [isRedirecting, setIsRedirecting] = useState(false);
     const [redirectFailed, setRedirectFailed] = useState(false);
@@ -26,10 +26,10 @@ export default function AuthRedirector() {
 
         if (userData && userData.role) {
             setIsRedirecting(true);
-            router.push(`/${userData.role}`);
-        } else if (needsApplication) {
+            router.replace(`/${userData.role}`);
+        } else if (hasPendingApp || needsApplication) {
             setIsRedirecting(true);
-            router.push('/apply/form');
+            router.replace('/apply/form');
         } else {
             // Transient state — wait briefly then fall through to landing page
             const timeout = setTimeout(() => {
@@ -38,7 +38,7 @@ export default function AuthRedirector() {
             }, 5000);
             return () => clearTimeout(timeout);
         }
-    }, [loading, currentUser, userData, needsApplication, router]);
+    }, [loading, currentUser, userData, needsApplication, hasPendingApp, router]);
 
     // When loading auth on the landing page, return null so anonymous visitors
     // see the fast server-rendered landing page with zero flash.
@@ -51,7 +51,11 @@ export default function AuthRedirector() {
                 <div className="flex flex-col items-center gap-3 p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 text-white shadow-2xl">
                     <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
                     <p className="text-xs font-medium text-zinc-300">
-                        {needsApplication ? 'Redirecting to application...' : 'Redirecting...'}
+                        {hasPendingApp
+                            ? 'Opening application status...'
+                            : needsApplication
+                                ? 'Redirecting to application...'
+                                : 'Redirecting...'}
                     </p>
                 </div>
             </div>

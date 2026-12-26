@@ -9,19 +9,17 @@ import { useAuth } from '@/contexts/auth-context';
 import { useToast } from "@/contexts/toast-context";
 import { useDebouncedStorage } from '@/hooks/useDebouncedStorage';
 import { signalCollectionRefresh } from '@/hooks/useEventDrivenRefresh';
-import { getAllBuses,getAllDrivers,getAllRoutes } from "@/lib/dataService";
-import { Driver,Route } from "@/lib/types";
+import { getAllBuses,getAllRoutes } from "@/lib/dataService";
+import { Route } from "@/lib/types";
 import { Info,RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { startTransition, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 type BusFormData = {
   busId: string;
   busNumber: string;
-  color: string;
   capacity: string;
-  driverUID: string;
   routeId: string;
   shift: string;
   status: string;
@@ -37,9 +35,7 @@ export default function AddBusPage() {
   const [busData, setBusData] = useState<BusFormData>({
     busId: "",
     busNumber: "",
-    color: "",
     capacity: "",
-    driverUID: "",
     routeId: "",
     shift: "", // No default shift
     status: "active",
@@ -56,35 +52,32 @@ export default function AddBusPage() {
   const [dataLoading, setDataLoading] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [routes, setRoutes] = useState<Route[]>([]);
-  const [drivers, setDrivers] = useState<Driver[]>([]);
-  const [hoveredRoute, setHoveredRoute] = useState<string | null>(null);
   const [defaultBusIdValue, setDefaultBusIdValue] = useState<string>("");
-  const [buses, setBuses] = useState<any[]>([]);
+  const uid = currentUser?.uid;
+  const canManageBuses = userData?.role === 'admin' || userData?.role === 'moderator';
 
   useEffect(() => {
-    if (!authLoading && (!currentUser || !userData || !['admin', 'moderator'].includes(userData.role))) {
+    if (authLoading) return;
+    if (!uid || !canManageBuses) {
       router.push('/login');
       return;
     }
 
+    let cancelled = false;
     const fetchData = async () => {
       try {
-        const [routesData, driversData, busesData] = await Promise.all([
+        const [routesData, busesData] = await Promise.all([
           getAllRoutes(),
-          getAllDrivers(),
           getAllBuses()
         ]);
+        if (cancelled) return;
 
         const nextNum = busesData.length + 1;
         const nextIdDisplay = nextNum.toString();
 
-        startTransition(() => {
-          setRoutes(routesData);
-          setDrivers(driversData);
-          setBusData(prev => ({ ...prev, busId: nextIdDisplay, status: "active" }));
-          setDefaultBusIdValue(nextIdDisplay);
-          setBuses(busesData);
-        });
+        setRoutes(routesData);
+        setBusData(prev => ({ ...prev, busId: prev.busId || nextIdDisplay }));
+        setDefaultBusIdValue(nextIdDisplay);
 
         const savedData = localStorage.getItem('busFormData');
         if (savedData) {
@@ -92,23 +85,22 @@ export default function AddBusPage() {
             const parsedData = JSON.parse(savedData);
             let loadedBusId = parsedData.busId || nextIdDisplay;
             if (loadedBusId.startsWith('bus_')) loadedBusId = loadedBusId.replace('bus_', '');
-            startTransition(() => {
-              setBusData(prev => ({ ...prev, ...parsedData, busId: loadedBusId }));
-            });
+            setBusData(prev => ({ ...prev, ...parsedData, busId: loadedBusId }));
           } catch (e) {
             console.error(e);
           }
         }
       } catch (error) {
         console.error('Error fetching data:', error);
-        addToast('Failed to load data', 'error');
+        if (!cancelled) addToast('Failed to load data', 'error');
       } finally {
-        setDataLoading(false);
+        if (!cancelled) setDataLoading(false);
       }
     };
 
     fetchData();
-  }, [addToast, authLoading, currentUser, userData, router]);
+    return () => { cancelled = true; };
+  }, [addToast, authLoading, uid, canManageBuses, router]);
 
   useEffect(() => {
     if (!dataLoading) {
@@ -163,9 +155,7 @@ export default function AddBusPage() {
 
     if (!busData.busId.trim()) newErrors.busId = "Required";
     if (!busData.busNumber.trim()) newErrors.busNumber = "Required";
-    if (!busData.color.trim()) newErrors.color = "Required";
     if (!busData.capacity || parseInt(busData.capacity) <= 0) newErrors.capacity = "Invalid";
-    if (!busData.driverUID) newErrors.driverUID = "Required";
     if (!busData.routeId) newErrors.routeId = "Required";
     if (!busData.shift) newErrors.shift = "Required";
 
@@ -208,9 +198,7 @@ export default function AddBusPage() {
         body: JSON.stringify({
           busId: finalBusId,
           busNumber: busData.busNumber,
-          color: busData.color,
           capacity: parseInt(busData.capacity),
-          driverUID: busData.driverUID,
           routeId: busData.routeId,
           shift: busData.shift,
           load: {
@@ -243,9 +231,7 @@ export default function AddBusPage() {
     setBusData({
       busId: defaultBusIdValue,
       busNumber: "",
-      color: "",
       capacity: "",
-      driverUID: "",
       routeId: "",
       shift: "",
       status: "active",
@@ -257,7 +243,7 @@ export default function AddBusPage() {
     addToast('Restored', 'info');
   };
 
-  if (authLoading && !currentUser) {
+  if (authLoading || dataLoading) {
     return (
       <div className="itms-admin-form-container space-y-2 animate-pulse">
         <div className="itms-page-header-container">
@@ -307,7 +293,7 @@ export default function AddBusPage() {
                     id="busId"
                     value={busData.busId}
                     onChange={(value) => setBusData(prev => ({ ...prev, busId: value }))}
-                    className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-purple-500 text-slate-900 dark:text-white py-6 pr-10"
+                    className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-blue-500 text-slate-900 dark:text-white py-6 pr-10"
                     placeholder="e.g. 13"
                   />
                   {/* Restore Icon */}
@@ -331,66 +317,11 @@ export default function AddBusPage() {
                   label="Bus Number"
                   value={busData.busNumber}
                   onChange={(value) => setBusData(prev => ({ ...prev, busNumber: value }))}
-                  className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-purple-500 text-slate-900 dark:text-white py-6"
+                  className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-blue-500 text-slate-900 dark:text-white py-6"
                   placeholder="e.g. AS-01-QC-1234"
                   required
                 />
                 {errors.busNumber && <p className="text-red-500 text-xs mt-1">{errors.busNumber}</p>}
-              </div>
-
-              <div>
-                <OptimizedSelect
-                  id="color"
-                  label="Color"
-                  value={busData.color}
-                  onChange={(value) => setBusData(prev => ({ ...prev, color: value }))}
-                  placeholder="Select Color"
-                  className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-purple-500 text-slate-900 dark:text-white py-6 cursor-pointer"
-                  required
-                >
-                  <SelectItem value="White">White</SelectItem>
-                  <SelectItem value="Yellow">Yellow</SelectItem>
-                </OptimizedSelect>
-                {errors.color && <p className="text-red-500 text-xs mt-1">{errors.color}</p>}
-              </div>
-
-              <div>
-                <OptimizedSelect
-                  id="driverUID"
-                  label="Driver"
-                  value={busData.driverUID}
-                  onChange={(value) => setBusData(prev => ({ ...prev, driverUID: value }))}
-                  placeholder="Select a driver"
-                  className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-purple-500 text-slate-900 dark:text-white py-6 cursor-pointer"
-                  required
-                >
-                  <div className="px-2 py-1.5 text-xs font-bold text-yellow-500 uppercase tracking-wider bg-gray-800/50">
-                    Reserved (Category-1)
-                  </div>
-                  {drivers
-                    .filter(d => !d.busId && !d.busId && !d.busAssigned)
-                    .map(driver => (
-                      <SelectItem key={driver.uid} value={driver.uid || driver.id}>
-                        {driver.fullName || driver.name || 'Unknown'}
-                      </SelectItem>
-                    ))}
-
-                  <div className="px-2 py-1.5 text-xs font-bold text-yellow-500 uppercase tracking-wider bg-gray-800/50 mt-2">
-                    Assigned (Category-2)
-                  </div>
-                  {drivers
-                    .filter(d => d.busId || d.busId || d.busAssigned)
-                    .map(driver => {
-                      const busId = driver.busId || driver.busId || driver.busAssigned;
-                      const bus = buses.find(b => b.busId === busId || b.id === busId);
-                      return (
-                        <SelectItem key={driver.uid} value={driver.uid || driver.id} disabled>
-                          {driver.fullName || driver.name || 'Unknown'} ({bus?.busNumber || busId})
-                        </SelectItem>
-                      );
-                    })}
-                </OptimizedSelect>
-                {errors.driverUID && <p className="text-red-500 text-xs mt-1">{errors.driverUID}</p>}
               </div>
 
               <div>
@@ -400,7 +331,7 @@ export default function AddBusPage() {
                   type="number"
                   value={busData.capacity}
                   onChange={(value) => setBusData(prev => ({ ...prev, capacity: value }))}
-                  className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-purple-500 text-slate-900 dark:text-white py-6 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-blue-500 text-slate-900 dark:text-white py-6 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                   placeholder="e.g. 55"
                   required
                 />
@@ -411,7 +342,7 @@ export default function AddBusPage() {
                 <Label htmlFor="routeId" className="mb-1 block text-sm font-semibold text-slate-700 dark:text-gray-200">Route *</Label>
                 <div className="relative flex items-center">
                   <Select value={busData.routeId} onValueChange={(val) => handleInputChange('routeId', val)}>
-                    <SelectTrigger className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-purple-500 text-slate-900 dark:text-white py-6 pr-4 cursor-pointer relative">
+                    <SelectTrigger id="routeId" className="bg-slate-50 dark:bg-gray-800 border-slate-300 dark:border-gray-700 focus:border-blue-500 text-slate-900 dark:text-white py-6 pr-4 cursor-pointer relative">
                       <SelectValue placeholder="Select a route" />
                     </SelectTrigger>
                     <SelectContent className="max-h-60">

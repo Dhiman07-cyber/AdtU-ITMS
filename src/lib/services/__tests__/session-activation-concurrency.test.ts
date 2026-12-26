@@ -13,6 +13,11 @@ const {
   mockActivateStudentWithCapacity,
   mockCreateNotification,
   mockCreateAuditEvent,
+  mockInvalidateStudentAssignment,
+  mockCreateOfflinePayment,
+  mockGetVerifiedOnlinePayment,
+  mockMarkOnlineEntitlementActive,
+  mockAcademicPolicy,
 } = vi.hoisted(() => ({
   mockClaimForActivation: vi.fn(),
   mockReleaseActivationClaim: vi.fn(),
@@ -26,6 +31,18 @@ const {
   mockActivateStudentWithCapacity: vi.fn(),
   mockCreateNotification: vi.fn(),
   mockCreateAuditEvent: vi.fn(),
+  mockInvalidateStudentAssignment: vi.fn().mockResolvedValue(undefined),
+  mockCreateOfflinePayment: vi.fn().mockResolvedValue(undefined),
+  mockGetVerifiedOnlinePayment: vi.fn().mockResolvedValue(null),
+  mockMarkOnlineEntitlementActive: vi.fn().mockResolvedValue(true),
+  mockAcademicPolicy: {
+    academicSessionStart: { month: 6, day: 1 },
+    academicYear: { anchorMonth: 5, anchorDay: 30 },
+    renewalDeadline: { month: 5, day: 15 },
+    softBlock: { month: 6, day: 15 },
+    hardDelete: { month: 7, day: 1 },
+    urgentWarningThreshold: { days: 14 },
+  },
 }));
 
 vi.mock('@/domains/application/repositories/application.repository', () => ({
@@ -61,6 +78,25 @@ vi.mock('@/domains/notification', () => ({
   createNotification: mockCreateNotification,
 }));
 
+vi.mock('@/domains/student', () => ({
+  invalidateStudentAssignment: mockInvalidateStudentAssignment,
+}));
+
+vi.mock('@/domains/payment', () => ({
+  createOfflinePaymentAtApproval: mockCreateOfflinePayment,
+  getVerifiedOnlinePayment: mockGetVerifiedOnlinePayment,
+  markVerifiedOnlineEntitlementActive: mockMarkOnlineEntitlementActive,
+}));
+
+vi.mock('@/lib/payment/payment.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/payment/payment.service')>();
+  return { ...actual, createOfflinePaymentAtApproval: mockCreateOfflinePayment };
+});
+
+vi.mock('@/lib/bus-fee-service', () => ({
+  getCurrentBusFee: vi.fn().mockResolvedValue({ amount: 1000 }),
+}));
+
 vi.mock('@/domains/audit', () => ({
   createAuditEvent: mockCreateAuditEvent,
   SYSTEM_ACTOR: { id: 'system', name: 'System', role: 'admin' },
@@ -80,6 +116,13 @@ vi.mock('@/lib/deadline-config-service', () => ({
     academicSessionStart: { month: 5, day: 1 },
     softBlock: { month: 6, day: 15 },
     hardDelete: { month: 7, day: 1 },
+  }),
+}));
+
+vi.mock('@/domains/calendar/services/academic-policy.service', () => ({
+  validateAcademicPolicy: (policy: any) => Boolean(policy),
+  resolveCurrentAcademicPolicyRevision: vi.fn().mockResolvedValue({
+    id: 'policy-2026', academic_cycle_start_year: 2026, policy: mockAcademicPolicy,
   }),
 }));
 
@@ -121,13 +164,35 @@ describe('Session Activation — Concurrency & Capacity Invariants', () => {
       applicantUid: 'student-concurrent-1',
       state: 'verified_upcoming',
       targetSession: { startYear: 2026, endYear: 2027 },
+      sessionStartYear: 2026,
+      academicPolicyRevisionId: 'policy-2026',
+      academicPolicySnapshot: mockAcademicPolicy,
       formData: {
         fullName: 'Test Student',
+        enrollmentId: 'ENR-2026-001',
         email: 'test@example.com',
         routeId: 'route-1',
         busId: 'bus-1',
         stop_name: 'Main Gate',
         shift: 'Morning',
+        paymentMode: 'offline',
+        totalFee: 1000,
+        paymentInfo: {
+          paymentMode: 'offline',
+          amountPaid: 1000,
+          feeSnapshot: {
+            currency: 'INR',
+            academicCycleStartYear: 2026,
+            purpose: 'new_registration',
+            feeRevisionId: 'fee-2026-1',
+            amountPerYearPaise: 100000,
+            totalAmountPaise: 100000,
+            durationYears: 1,
+            feeVersion: 1,
+            feeUpdatedAt: '2026-01-01T00:00:00.000Z',
+            capturedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
       },
     };
 
@@ -170,6 +235,8 @@ describe('Session Activation — Concurrency & Capacity Invariants', () => {
     expect(mockActivateStudentWithCapacity).toHaveBeenCalledTimes(1);
     // 2. Application consumed (deleted) exactly ONCE
     expect(mockRemove).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateStudentAssignment).toHaveBeenCalledExactlyOnceWith(mockApp.applicantUid);
+    expect(mockCreateOfflinePayment).toHaveBeenCalledTimes(1);
   }, 30000);
 
   it('enforces capacity bound C under N concurrent activations', async () => {
@@ -197,13 +264,35 @@ describe('Session Activation — Concurrency & Capacity Invariants', () => {
       applicantUid: `uid-${i}`,
       state: 'verified_upcoming',
       targetSession: { startYear: 2026, endYear: 2027 },
+      sessionStartYear: 2026,
+      academicPolicyRevisionId: 'policy-2026',
+      academicPolicySnapshot: mockAcademicPolicy,
       formData: {
         fullName: `Student ${i}`,
+        enrollmentId: `ENR-2026-${i}`,
         email: `student${i}@example.com`,
         routeId: 'route-1',
         busId: 'bus-1',
         stop_name: 'Main Gate',
         shift: 'Morning',
+        paymentMode: 'offline',
+        totalFee: 1000,
+        paymentInfo: {
+          paymentMode: 'offline',
+          amountPaid: 1000,
+          feeSnapshot: {
+            currency: 'INR',
+            academicCycleStartYear: 2026,
+            purpose: 'new_registration',
+            feeRevisionId: 'fee-2026-1',
+            amountPerYearPaise: 100000,
+            totalAmountPaise: 100000,
+            durationYears: 1,
+            feeVersion: 1,
+            feeUpdatedAt: '2026-01-01T00:00:00.000Z',
+            capturedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
       },
     }));
 
@@ -238,4 +327,66 @@ describe('Session Activation — Concurrency & Capacity Invariants', () => {
     // 4. Claims were released for all pending applications
     expect(mockReleaseActivationClaim).toHaveBeenCalledTimes(N - CAPACITY);
   }, 30000);
+
+  it('does not activate or allocate without a consistent authoritative offline fee snapshot', async () => {
+    const invalidApp = {
+      applicationId: 'app-no-fee-snapshot',
+      applicantUid: 'student-no-fee-snapshot',
+      state: 'verified_upcoming',
+      targetSession: { startYear: 2026, endYear: 2027 },
+      sessionStartYear: 2026,
+      academicPolicyRevisionId: 'policy-2026',
+      academicPolicySnapshot: mockAcademicPolicy,
+      formData: {
+        fullName: 'Student No Snapshot',
+        enrollmentId: 'ENR-NO-SNAPSHOT',
+        routeId: 'route-1',
+        busId: 'bus-1',
+        stop_name: 'Main Gate',
+        shift: 'Morning',
+        paymentMode: 'offline',
+        paymentInfo: { paymentMode: 'offline', amountPaid: 1000 },
+      },
+    };
+    (applicationDomain.getById as any).mockResolvedValue(invalidApp);
+    (applicationRepo.findByApplicationId as any).mockResolvedValue(invalidApp);
+
+    const result = await activateSingleApplication(invalidApp.applicationId, 'admin');
+
+    expect(result.failed).toBe(1);
+    expect(mockClaimForActivation).not.toHaveBeenCalled();
+    expect(mockCreateOfflinePayment).not.toHaveBeenCalled();
+    expect(mockActivateStudentWithCapacity).not.toHaveBeenCalled();
+  });
+
+  it('does not activate an online application without a matching captured payment record', async () => {
+    const invalidApp = {
+      applicationId: 'app-no-capture',
+      applicantUid: 'student-no-capture',
+      state: 'verified_upcoming',
+      targetSession: { startYear: 2026, endYear: 2027 },
+      sessionStartYear: 2026,
+      academicPolicyRevisionId: 'policy-2026',
+      academicPolicySnapshot: mockAcademicPolicy,
+      formData: {
+        fullName: 'Student No Capture',
+        enrollmentId: 'ENR-NO-CAPTURE',
+        routeId: 'route-1',
+        busId: 'bus-1',
+        stop_name: 'Main Gate',
+        shift: 'Morning',
+        paymentMode: 'online',
+        paymentInfo: { paymentMode: 'online', razorpayPaymentId: 'pay-not-captured', razorpayOrderId: 'order-not-captured' },
+      },
+    };
+    mockGetVerifiedOnlinePayment.mockResolvedValueOnce(null);
+    (applicationDomain.getById as any).mockResolvedValue(invalidApp);
+
+    const result = await activateSingleApplication(invalidApp.applicationId, 'admin');
+
+    expect(result.failed).toBe(1);
+    expect(mockClaimForActivation).not.toHaveBeenCalled();
+    expect(mockActivateStudentWithCapacity).not.toHaveBeenCalled();
+    expect(mockCreateOfflinePayment).not.toHaveBeenCalled();
+  });
 });

@@ -33,7 +33,7 @@ export class WsAgent {
    *  end=unsubscribed/connection-lost]. */
   readonly subscriptionIntervals = new Map<string, { start: number; end: number }[]>();
 
-  constructor(nodeUrl: string) { this.nodeUrl = nodeUrl; }
+  constructor(nodeUrl: string, private readonly localAddress?: string) { this.nodeUrl = nodeUrl; }
 
   /** Connect and authenticate with a Firebase ID token. Resolves on auth_ok.
    * 15s default: a fresh WS server must fetch Firebase JWKS on first auth —
@@ -41,7 +41,9 @@ export class WsAgent {
   connect(idToken: string, reconnectToken?: string, timeoutMs = 15000): Promise<void> {
     return new Promise((resolve, reject) => {
       const q = reconnectToken ? `?reconnect_token=${encodeURIComponent(reconnectToken)}` : '';
-      const ws = new WebSocket(`${this.nodeUrl}/ws${q}`, { handshakeTimeout: timeoutMs, perMessageDeflate: false });
+      const ws = new WebSocket(`${this.nodeUrl}/ws${q}`, {
+        handshakeTimeout: timeoutMs, perMessageDeflate: false, localAddress: this.localAddress,
+      });
       this.ws = ws;
       const timer = setTimeout(() => { try { ws.terminate(); } catch {} reject(new Error('auth timeout')); }, timeoutMs);
 

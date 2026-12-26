@@ -53,7 +53,7 @@ export interface PaymentConfig {
   userEmail?: string;
   userPhone?: string;
   enrollmentId?: string;
-  durationYears?: number;
+  durationYears: number;
   purpose?: string;
   notes?: Record<string, any>;
   onOrderCreated?: (orderId: string) => void;
@@ -130,6 +130,9 @@ export function useRazorpay() {
    */
   const createOrder = async (config: PaymentConfig) => {
     try {
+      if (!Number.isInteger(config.durationYears) || config.durationYears < 1 || config.durationYears > 5) {
+        throw new Error('Choose a valid payment duration before starting checkout.');
+      }
       const token = await currentUser?.getIdToken();
       const response = await fetch('/api/payment/razorpay/create-order', {
         method: 'POST',
@@ -142,14 +145,14 @@ export function useRazorpay() {
           userId: config.userId || 'anonymous',
           userName: config.userName || 'Guest User',
           enrollmentId: config.enrollmentId,
-          durationYears: config.durationYears || config.notes?.duration,
+          durationYears: config.durationYears,
           purpose: config.purpose || 'Bus Service Payment',
           notes: {
             ...config.notes,
             email: config.userEmail || '',
             phone: config.userPhone || '',
             enrollmentId: config.enrollmentId || '',
-            durationYears: String(config.durationYears || config.notes?.duration || '1'),
+            durationYears: String(config.durationYears),
             // Ensure all note values are strings to satisfy Zod schema
             description: config.purpose || 'Bus Service Payment'
           },
@@ -188,7 +191,7 @@ export function useRazorpay() {
         userId: config.userId,
         userName: config.userName,
         enrollmentId: config.enrollmentId,
-        durationYears: config.durationYears || config.notes?.duration,
+        durationYears: config.durationYears,
         purpose: config.purpose,
         amount: config.amount,
       };

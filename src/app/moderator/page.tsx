@@ -36,7 +36,6 @@ const StudentDistribution = dynamic(() => import('@/components/admin/dashboard/S
   loading: () => <ChartSkeleton className="h-80 w-full" />,
 });
 
-import HighLoadAlert from '@/components/HighLoadAlert';
 import { createDashboardCache } from '@/lib/dashboard-cache';
 import { authApiFetch } from '@/lib/secure-api-client';
 
@@ -299,10 +298,6 @@ export default function EnhancedModeratorDashboard() {
           stats={stats}
           role="moderator"
         />
-
-        <div className="mb-2">
-          <HighLoadAlert role="moderator" className="animate-in fade-in slide-in-from-top-4 duration-700" />
-        </div>
 
         <ModeratorOverviewSection stats={stats} />
 

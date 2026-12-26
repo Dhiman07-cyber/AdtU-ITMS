@@ -1,25 +1,14 @@
 import { createAuditEvent } from '@/domains/audit';
-import { deleteStudent,deleteUser,getAllStudents,getStudentById } from '@/domains/identity';
-import { decrementBusCapacity } from '@/lib/busCapacityService';
-import { isSeatReleaseAtSoftBlockEnabled,wasSeatReleased } from '@/lib/config/capacity-flags';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
-import { adminAuth } from '@/lib/firebase-admin';
+import { resolveCurrentAcademicPolicyRevision, validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
+import { getAllStudents, getStudentById } from '@/domains/identity';
+import { deleteUserAndData } from '@/lib/cleanup-helpers';
+import { isSeatReleaseAtSoftBlockEnabled } from '@/lib/config/capacity-flags';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { SimulateDeadlinesSchema } from '@/lib/security/validation-schemas';
-import { deleteUserTokens } from '@/lib/services/fcm-token-service';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { deriveAcademicLifecycle } from '@/lib/utils/deadline-computation';
-import { v2 as cloudinary } from 'cloudinary';
 import { NextResponse } from 'next/server';
-
-if (process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME) {
-    cloudinary.config({
-        cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
-        api_key: process.env.CLOUDINARY_API_KEY,
-        api_secret: process.env.CLOUDINARY_API_SECRET,
-    });
-}
 
 interface StudentStatus {
     uid: string; name: string; enrollmentId: string; email: string;
@@ -34,17 +23,18 @@ export const POST = withSecurity(
         const { simulatedDate, dryRun = true, execute = false, manualMode = false, selectedForSoftBlock = [], selectedForHardDelete = [], customDeadlines = null, syncSessionYear = true } = body as any;
 
         const simDate = new Date(simulatedDate);
-        const simYear = simDate.getFullYear();
-        let config: any = await getDeadlineConfig();
-
-        if (customDeadlines) {
-            if (customDeadlines.softBlock) config.softBlock = { ...config.softBlock, ...customDeadlines.softBlock };
-            if (customDeadlines.hardDelete) config.hardDelete = { ...config.hardDelete, ...customDeadlines.hardDelete };
-            if (customDeadlines.renewalDeadline) config.renewalDeadline = { ...config.renewalDeadline, ...customDeadlines.renewalDeadline };
+        const simYear = simDate.getUTCFullYear();
+        if (execute && !dryRun && customDeadlines) {
+            return NextResponse.json({ error: 'Custom deadline overrides are preview-only. Real lifecycle actions use stored dates or each student policy snapshot.' }, { status: 400 });
         }
 
         // Query students from PostgreSQL (canonical source)
-        const studentsFromPg = await getAllStudents();
+        const [studentsFromPg, currentPolicy] = await Promise.all([
+            getAllStudents(),
+            resolveCurrentAcademicPolicyRevision().catch(() => null),
+        ]);
+        const fallbackStartMonth = currentPolicy?.policy?.academicSessionStart?.month ?? 6;
+        const fallbackStartDay = currentPolicy?.policy?.academicSessionStart?.day ?? 1;
         const allStudents: StudentStatus[] = [];
         const eligibleForSoftBlock: StudentStatus[] = [];
         const eligibleForHardDelete: StudentStatus[] = [];
@@ -56,14 +46,16 @@ export const POST = withSecurity(
                 validUntil = new Date(student.validUntil);
             }
 
-            const sessionEndYear = syncSessionYear ? simYear : (validUntil ? validUntil.getFullYear() : null);
-            if (!sessionEndYear) {
+            const sessionEndYear = syncSessionYear ? simYear : Number(student.sessionEndYear);
+            const policy = validateAcademicPolicy(student.academicPolicySnapshot) ? student.academicPolicySnapshot : null;
+            const hasStoredDates = Boolean(student.softBlock && student.hardBlock);
+            if ((!Number.isInteger(sessionEndYear) || sessionEndYear < 2000) && !hasStoredDates) {
                 allStudents.push({ uid: student.uid, name: student.fullName || student.name || 'Unknown', enrollmentId: student.enrollmentId || 'N/A', email: student.email || 'N/A', validUntil: 'Not Set', sessionEndYear: 0, status: student.status || 'unknown', softBlockDate: 'N/A', hardDeleteDate: 'N/A', shouldSoftBlock: false, shouldHardDelete: false, daysPastSoftBlock: 0, daysPastHardDelete: 0 });
                 return;
             }
 
-            const startMonth = config.academicSessionStart?.month ?? 6;
-            const startDay = config.academicSessionStart?.day ?? 1;
+            const startMonth = policy?.academicSessionStart?.month ?? fallbackStartMonth;
+            const startDay = policy?.academicSessionStart?.day ?? fallbackStartDay;
             const lifecycle = deriveAcademicLifecycle(startMonth, startDay, sessionEndYear);
 
             const studentSoftBlockDate = student.softBlock ? new Date(student.softBlock) : lifecycle.softBlock;
@@ -137,7 +129,9 @@ export const POST = withSecurity(
                             p_shift: sbShift,
                             p_release_seat: releaseSeatAtSoftBlock,
                             p_soft_blocked_at: nowIso,
-                            p_seat_released_at: nowIso
+                            p_seat_released_at: nowIso,
+                            p_expected_soft_block: sbData.softBlock || null,
+                            p_expected_valid_until: sbData.validUntil || null,
                         });
 
                         if (rpcError) {
@@ -176,49 +170,11 @@ export const POST = withSecurity(
                 const chunk = eligibleForHardDelete.slice(i, i + BATCH_SIZE);
                 await Promise.all(chunk.map(async (student) => {
                     try {
-                        const studentData = await getStudentById(student.uid);
-                        if (!studentData) return;
-
-                        const profilePhotoUrl = studentData?.profilePhotoUrl || studentData?.profileImage || studentData?.photoUrl;
-                        if (profilePhotoUrl && cloudinary.config().api_key) {
-                            try {
-                                const url = new URL(profilePhotoUrl);
-                                const parts = url.pathname.split('/');
-                                const uploadIdx = parts.findIndex(p => p === 'upload');
-                                if (uploadIdx !== -1) {
-                                    const after = parts.slice(uploadIdx + 1);
-                                    const publicIdWithExt = after.filter(p => !p.startsWith('v') || isNaN(Number(p.substring(1)))).join('/');
-                                    const publicId = publicIdWithExt.split('.').slice(0, -1).join('.');
-                                    await cloudinary.uploader.destroy(publicId);
-                                }
-                            } catch (e) {}
+                        const result = await deleteUserAndData(student.uid, 'student');
+                        if (!result.success) {
+                            executionResults.errors.push(`Hard delete failed for ${student.uid}: ${result.error || 'Unknown error'}`);
+                            return;
                         }
-
-                        // Delete FCM tokens from PostgreSQL (hoisted import)
-                        await deleteUserTokens(student.uid);
-
-                        // Delete waiting flags from Supabase PostgreSQL
-                        const supabase = getSupabaseServer();
-                        await supabase.from('waiting_flags').delete().eq('student_uid', student.uid);
-
-                        // DEDUP GUARD: skip decrement if the seat was already released at soft block.
-                        const busId = studentData?.busId;
-                        if (busId && !wasSeatReleased(studentData)) {
-                            await decrementBusCapacity(busId, student.uid, studentData?.shift).catch(() => {});
-                        }
-
-                        try {
-                            const userRecord = await adminAuth.getUser(student.uid);
-                            if (userRecord.providerData.some((p: any) => p.providerId === 'google.com')) {
-                                await adminAuth.updateUser(student.uid, { providerToDelete: 'google.com' });
-                            }
-                            await adminAuth.deleteUser(student.uid);
-                        } catch (e) {}
-
-                        // Delete from PostgreSQL
-                        await deleteStudent(student.uid);
-                        await deleteUser(student.uid).catch(() => {});
-
                         executionResults.hardDeleted++;
                     } catch (err: any) { executionResults.errors.push(`Hard delete failed for ${student.uid}: ${err.message}`); }
                 }));

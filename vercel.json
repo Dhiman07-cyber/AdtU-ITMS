@@ -31,6 +31,14 @@
     {
       "path": "/api/cron/payment-reconciliation",
       "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/cron/config-activation",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/retention-cleanup",
+      "schedule": "0 5 * * *"
     }
   ]
 }

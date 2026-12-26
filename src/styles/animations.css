@@ -1191,8 +1191,8 @@
 /* 1. Fluid Tall Mobile Viewports (height >= 800px) - iPhone 12/13/14/15/16 Pro, Pixel 7, Galaxy Ultra */
 @media only screen and (max-width: 767px) and (min-height: 800px) {
   .apply-received-container {
-    padding-top: clamp(6rem, 9vh, 7.5rem) !important;
-    padding-bottom: clamp(3.5rem, 5vh, 4.5rem) !important;
+    padding-top: 3.5rem !important;
+    padding-bottom: 1.5rem !important;
   }
 }
 
@@ -1200,7 +1200,7 @@
 @media only screen and (max-width: 380px), only screen and (max-width: 767px) and (max-height: 680px) {
   .apply-received-container {
     padding-top: 3.5rem !important;
-    padding-bottom: 3.5rem !important;
+    padding-bottom: 1.5rem !important;
   }
 
   .apply-received-card {
@@ -1307,6 +1307,111 @@
   .apply-received-card button {
     padding: 0.4rem 1rem !important;
     font-size: 10px !important;
+  }
+}
+
+/* ============================================================
+   APPLY RECEIVED CARD — MODERN REFRESH BORDER BEAM
+   ============================================================ */
+@keyframes apply-refresh-beam-spin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.apply-received-shell {
+  position: relative;
+  border-radius: 2rem;
+  padding: 2px;
+  transition:
+    border-radius 350ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 350ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+  background: transparent;
+}
+
+.apply-received-shell::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 180%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 210deg,
+    rgba(244, 63, 94, 0.25) 260deg,
+    rgba(244, 63, 94, 0.95) 315deg,
+    rgba(251, 146, 60, 0.9) 340deg,
+    transparent 360deg
+  );
+  opacity: 0;
+  transform: translate(-50%, -50%) rotate(0deg);
+  transition: opacity 300ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.dark .apply-received-shell::before {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 210deg,
+    rgba(99, 102, 241, 0.2) 260deg,
+    rgba(99, 102, 241, 0.95) 315deg,
+    rgba(56, 189, 248, 0.9) 340deg,
+    transparent 360deg
+  );
+}
+
+.apply-received-shell.is-refreshing {
+  border-radius: 2.35rem;
+  box-shadow: 0 12px 32px -12px rgba(244, 63, 94, 0.22);
+}
+
+.dark .apply-received-shell.is-refreshing {
+  box-shadow: 0 12px 36px -12px rgba(99, 102, 241, 0.35);
+}
+
+.apply-received-shell.is-refreshing::before {
+  opacity: 1;
+  animation: apply-refresh-beam-spin 2.2s linear infinite;
+}
+
+.apply-received-shell .apply-received-card {
+  position: relative;
+  z-index: 1;
+  transition: border-radius 350ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.apply-received-shell.is-refreshing .apply-received-card {
+  border-radius: calc(2.35rem - 2px);
+  border-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apply-received-shell.is-refreshing::before {
+    animation: none;
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.6), rgba(251, 146, 60, 0.6));
+  }
+  .dark .apply-received-shell.is-refreshing::before {
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.65), rgba(56, 189, 248, 0.65));
+  }
+}
+
+@media only screen and (max-width: 380px), only screen and (max-width: 767px) and (max-height: 680px) {
+  .apply-received-shell {
+    border-radius: 1.5rem;
+  }
+  .apply-received-shell.is-refreshing {
+    border-radius: 1.85rem;
+  }
+  .apply-received-shell.is-refreshing .apply-received-card {
+    border-radius: calc(1.85rem - 2px) !important;
   }
 }
 

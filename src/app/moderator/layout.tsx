@@ -15,29 +15,23 @@ export default function ModeratorLayout({
   const router = useRouter();
 
   useEffect(() => {
-    // Wait for auth to fully load
     if (loading) return;
 
-    const timeout = setTimeout(() => {
-      if (!currentUser) {
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem('returnUrl', window.location.pathname);
-        }
-        router.push('/login');
-        return;
+    if (!currentUser) {
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('returnUrl', window.location.pathname);
       }
+      router.replace('/login');
+      return;
+    }
 
-      // Role check logic - Allow BOTH admin and moderator
-      if (userData) {
-        const isAuthorized = userData.role === 'moderator' || userData.role === 'admin';
-
-        if (!isAuthorized) {
-          router.push(`/${userData.role}`);
-        }
+    // Role check logic - Allow BOTH admin and moderator
+    if (userData) {
+      const isAuthorized = userData.role === 'moderator' || userData.role === 'admin';
+      if (!isAuthorized) {
+        router.replace(`/${userData.role}`);
       }
-    }, 200);
-
-    return () => clearTimeout(timeout);
+    }
   }, [currentUser, userData, loading, router]);
 
   // Show lightweight layout skeleton immediately while auth settles

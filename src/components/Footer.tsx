@@ -2,13 +2,19 @@
 
 import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
-import { APP_NAME } from '@/config/runtime';
+import { useAppName } from '@/hooks/useAppName';
 import { useAuth } from '@/contexts/auth-context';
 import { MessageSquare } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import React,{ useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { toast } from 'sonner';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 const FeedbackModal = dynamic(() => import('@/components/FeedbackModal'), {
   ssr: false,
@@ -20,10 +26,32 @@ interface FooterProps {
 
 const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
   const { currentUser, userData } = useAuth();
-  const appName = APP_NAME;
+  const appName = useAppName();
   const router = useRouter();
 
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
+  }, []);
+
+  const handleDevInstall = async () => {
+    if (deferredPrompt) {
+      await deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      setDeferredPrompt(null);
+      return;
+    }
+    toast.info('Dev installation prompt is not active in this browser session. Use your browser address bar or menu to install.');
+  };
 
   const userRole = userData?.role || '';
   const showFeedbackToRole = userRole === 'student' || userRole === 'driver';
@@ -159,10 +187,19 @@ const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
           </div>
 
           {/* Bottom Bar */}
-          <div className="pt-3 sm:pt-6">
-            <div className="text-center">
-              <div className="text-slate-600 dark:text-[#9CA3AF] text-[10px] sm:text-xs pb-22">
+          <div className="pt-3 sm:pt-6 pb-22">
+            <div className="text-center space-y-1.5">
+              <div className="text-slate-600 dark:text-[#9CA3AF] text-[10px] sm:text-xs">
                 © {new Date().getFullYear()} {appName}. Managed by the Administrative Team of AdtU. All Rights Reserved.
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={handleDevInstall}
+                  className="text-[10px] sm:text-xs text-slate-500 hover:text-slate-900 dark:text-[#9CA3AF] dark:hover:text-white underline underline-offset-4 transition-colors cursor-pointer"
+                >
+                  Dev ADTU ITMS installation
+                </button>
               </div>
             </div>
           </div>

@@ -2,7 +2,33 @@
 
 > [!NOTE]
 > This document consolidates the two GPS verification and GIS alignment reports previously in `docs/07-gps-and-location-integrity/`.
-> **Historical Context:** Part 2 (`ADTU_ITMS_GPS_FORENSIC_AUDIT_FINAL_REPORT`) was recorded on **2026-09-17** prior to the implementation of `route-alignment-engine.ts` in `GuwahatiMap.tsx` and geofence/freshness checks in `/api/student/waiting-flag`. Where Part 2 notes those features as absent, Part 1 and `01-architecture-and-dataflow.md` / `07-waiting-flags-and-corridor-locks.md` reflect the current live codebase.
+> Both reports below describe earlier implementations.
+
+---
+
+## Current route assets and evaluation
+
+- The repository contains a 2,630,846-byte Guwahati PMTiles basemap and route-indexed WGS84 coordinate arrays with source metadata. The geometry API returns those arrays. Labels such as `VERIFIED PRODUCTION` are historical provenance claims in source. An approval trail and representative independent trace set were unavailable in this review. [Basemap](../../public/maps/guwahati.pmtiles), [geometry source](../../src/domains/route/data/canonical-route-geometries.ts), [geometry API](../../src/app/api/routes/%5Bid%5D/geometry/route.ts)
+- The pickup pipeline projects onto the assigned route in TypeScript and uses shift to determine which progress direction to consider. The map has a separate projection and display layer. Surveyed return geometry and validation on loops and crossings remain open. [Pickup projection](../../src/domains/gps/services/stop-dwell.service.ts), [corridor engine](../../src/domains/route/services/route-alignment-engine.ts), [map alignment](../../src/lib/maps/route-alignment-engine.ts)
+
+| Approach | Fit for this repository |
+| --- | --- |
+| Existing TypeScript projection | Uses the assigned route polyline for progress and rendering. Retained while route-direction evidence and a shared projection are evaluated. |
+| OSRM Match and `@project-osrm/osrm` | BSD-2-Clause native C++ with Node bindings and a published 26.11.0 release. Match accepts timestamps and per-fix radii. Offline evaluation requires a prepared OSM extract and a binary compatible with the deployment's Node and OS, or a native build. [Repository and setup](https://github.com/Project-OSRM/osrm-backend), [release](https://github.com/Project-OSRM/osrm-backend/releases/tag/v26.11.0), [API](https://project-osrm.org/docs/v5.24.0/api/#match-service) |
+| Valhalla Meili | MIT native stack with a published 3.9.3 release. A batch evaluation requires prepared routing tiles. [Repository](https://github.com/valhalla/valhalla), [release](https://github.com/valhalla/valhalla/releases/tag/3.9.3) |
+| FMM | Apache-2.0 C++ batch tool with Python bindings and GDAL and Boost requirements. Release cadence and compatibility with ITMS have yet to be established. [Repository and dependencies](https://github.com/cyang-kth/fmm) |
+
+A matching engine remains unselected. Route learning and candidate stop discovery require real journeys labeled by route and direction, a usable road extract, and review of candidate geometry and dwell clusters. The route replay fixtures test display behavior.
+
+An explicitly configured `ITMS_TRACE_ROUTE_IDS` comma-separated allow-list enables temporary collection for selected routes after a fix passes the authoritative acceptance path. Next.js schedules collection after the GPS HTTP response. The collector uses the private Redis runtime with persistence disabled. It requires a reported morning or evening shift and finite accuracy of 40 m or better. Each trip admits one sample per 15-second slot, up to 1,200 samples, with up to 128 trip entries and a fixed 72-hour retention window. Entries include the accepted bus, route and reported shift with coordinates, accuracy and capture time. The Redis key contains the trip ID. Samples exclude student, driver and device IDs.
+
+For an approved collection, an operator with access to the private runtime can list trip trace keys with `ZRANGE route-trace:trips 0 -1` and read a selected hash with `HVALS <trace-key>` before expiry. Sort each trip by `capturedAt` and verify travel direction independently of the reported shift. Field collection, road extraction, candidate geometry and stop approval are still pending. [Collector](../../src/domains/gps/services/route-trace-capture.ts), [real Redis test](../../tests/live-integration/route-trace-capture.mjs)
+
+The offline learner accepts a JSON object with `source` set to `synthetic` or `field` and a `trips` array of objects with `tripId` and `samples`. Populate each `samples` array with decoded values from one hash. Optional `stopEvidence` entries provide `kind`, `capturedAt`, `lat` and `lng` from approved de-identified waiting, acknowledgement, boarding or dispatch evidence. Run `node --import tsx scripts/gps/learn-fixed-routes.ts trace-export.json` on an approved restricted workstation. The script reports rejected traces, observed movement toward or away from campus, recurring variants and repeated-dwell candidates. The report includes the reference and candidate versions and requires review. It writes no configuration or live state. [Offline learner](../../scripts/gps/learn-fixed-routes.ts), [synthetic tests](../../scripts/gps/__tests__/learn-fixed-routes.test.ts)
+
+The optional batch adapter accepts a road-matched line with explicit matcher and road dataset provenance. It validates endpoints and alignment to the observed trace. The CLI currently emits observed trace candidates. `fastmm` is an Apache-licensed standalone Python/C++ option with packaged wheels and a programmatically supplied network. `gorouter` is a Go prototype for preparing a network and matching GPS; its author documents current U-turn limitations. The MIT-licensed `roadgraph-router` supplies TypeScript offline route search, with no trajectory matcher in its published API. None was installed. The next comparison needs a licensed Guwahati-area road extract, separately observed outbound and return journeys, and reviewed checkpoints for crossings, loops and stop evidence. [fastmm](https://github.com/kodonnell/fastmm), [gorouter](https://github.com/kuanb/gorouter), [prototype evaluation](https://kuanbutts.com/2025/12/25/lightweight-go-router/), [roadgraph-router](https://github.com/danieljvsa/roadgraph-router)
+
+The reports below are historical. Current acceptance evidence is in the [remediation ledger](./12-alpha-remediation-ledger.md).
 
 ---
 

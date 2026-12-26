@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  checkActiveTrip,
   setActiveTripCache,
   getPositiveTripLock,
   invalidateActiveTripCache,
 } from '../services/gps-persistence.service';
+import { getSupabaseServer } from '@/lib/supabase-server';
+
+vi.mock('@/lib/supabase-server', () => ({ getSupabaseServer: vi.fn() }));
 
 vi.mock('../services/gps-redis-guard', () => ({
   getRedisTripLock: vi.fn().mockResolvedValue(null),
@@ -62,4 +66,27 @@ describe('Optimization 4: Positive Trip Lock & Device Session Coalescing', () =>
     expect(getPositiveTripLock('driver_01', 'bus_04')).toBeNull();
   });
 
+  it('uses the canonical trip row for live ingress even when a positive cache is populated', async () => {
+    setActiveTripCache('04', {
+      tripId: 'trip_100', driverId: 'driver_01', routeId: 'cached-route',
+      deviceId: 'device_pixel_8', expiresAtMs: Date.now() + 60_000,
+    });
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn(() => query),
+      in: vi.fn(() => query),
+      gt: vi.fn(() => query),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { trip_id: 'trip_100', bus_id: 'bus_04', route_id: 'canonical-route', device_id: 'device_pixel_8' },
+        error: null,
+      }),
+    };
+    vi.mocked(getSupabaseServer).mockReturnValue({ from: vi.fn(() => query) } as any);
+
+    await expect(checkActiveTrip('driver_01', '04', 'trip_100', 'device_pixel_8'))
+      .resolves.toMatchObject({ valid: true, busId: 'bus_04', routeId: 'canonical-route' });
+    expect(query.eq).toHaveBeenCalledWith('trip_id', 'trip_100');
+    expect(query.eq).toHaveBeenCalledWith('driver_id', 'driver_01');
+    expect(query.gt).toHaveBeenCalledWith('expires_at', expect.any(String));
+  });
 });

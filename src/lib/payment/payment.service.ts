@@ -20,7 +20,9 @@ import { createAuditEvent } from '@/domains/audit';
 import { getUsersByRole } from '@/domains/identity';
 import * as Notification from '@/domains/notification';
 import { applyPaymentValidity, getByEnrollmentId as getStudentByEnrollmentId, getByUid as getStudentByUid, SeatReclaimRequiredError } from '@/domains/student';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { resolveAcademicPolicyRevision, validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
+import { rupeesToPaise } from '@/lib/payment/fee-snapshot';
+import { expandRazorpayOrderNotes } from '@/lib/payment/razorpay-order-notes';
 import { paymentsSupabaseService,type PaymentRecord } from '@/lib/services/payments-supabase';
 import { ensureReceiptSignature } from '@/lib/services/receipt.service';
 import { getSupabaseServer } from '@/lib/supabase-server';
@@ -149,8 +151,13 @@ async function executeProcessCapturedPayment(paymentDetails: {
     notes?: any;
     source?: string;
 }): Promise<{ status: 'success' | 'already_processed' | 'error' | 'already_paid_for_session' | 'captured_pending_review'; error?: string }> {
-    const { paymentId, orderId, amount, method = 'Online', notes = {}, source = 'system' } = paymentDetails;
+    const { paymentId, orderId, amount, method = 'Online', notes: rawNotes = {}, source = 'system' } = paymentDetails;
+    const notes = expandRazorpayOrderNotes(rawNotes);
     console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] processCapturedPayment ENTER. paymentId:`, paymentId, `orderId:`, orderId, `amount:`, amount, `source:`, source);
+
+    if (!paymentId || !orderId || rupeesToPaise(amount) === null) {
+        return { status: 'error', error: 'Captured payment evidence must include a provider payment, order, and positive INR amount.' };
+    }
 
     try {
         // 1. Idempotency Check: check if already processed
@@ -194,9 +201,20 @@ async function executeProcessCapturedPayment(paymentDetails: {
                 try {
                     const enrollmentId = notes.enrollmentId || notes.studentId;
                     const userId = notes.userId;
-                    const durationYears = parseInt(notes.durationYears || '1', 10) || 1;
-                    const studentName = notes.studentName || notes.userName || 'Unknown';
-                    let studentUid = userId || '';
+                    const durationYears = existingPayment?.duration_years;
+                    const sessionStartYear = existingPayment?.session_start_year;
+                    const sessionEndYear = existingPayment?.session_end_year;
+                    const recordedValidUntil = existingPayment?.valid_until;
+                    if (
+                        !Number.isInteger(durationYears) || durationYears! < 1 || durationYears! > 10 ||
+                        !Number.isInteger(sessionStartYear) || sessionStartYear! < 2000 ||
+                        sessionEndYear !== sessionStartYear! + durationYears! ||
+                        !recordedValidUntil || !Number.isFinite(Date.parse(recordedValidUntil))
+                    ) {
+                        throw new Error('Existing completed payment has no authoritative session for entitlement recovery.');
+                    }
+                    const studentName = notes.studentName || notes.userName || existingPayment?.student_name || 'Unknown';
+                    let studentUid = userId || existingPayment?.student_uid || '';
                     let actualStudentName = studentName;
                     let studentEmail = '';
                     let studentPhone = '';
@@ -210,17 +228,7 @@ async function executeProcessCapturedPayment(paymentDetails: {
                         studentEmail = studentData.email || '';
                         studentPhone = studentData.phone || studentData.phoneNumber || '';
                     }
-                    const existingValidUntil = studentData?.validUntil;
-                    let baseYear = new Date().getUTCFullYear();
-                    const now = new Date();
-                    if (existingValidUntil) {
-                        const existingDate = new Date(existingValidUntil);
-                        if (existingDate > now) {
-                            baseYear = studentData?.sessionEndYear || baseYear;
-                        }
-                    }
-                    const deadlineConfig = await getDeadlineConfig();
-                    const newValidUntil = calculateValidUntilDate(baseYear, durationYears, deadlineConfig);
+                    const newValidUntil = new Date(recordedValidUntil);
                     const { submitFinal } = await import('@/domains/application');
                     const healSubmitRes = await submitFinal(
                         studentUid,
@@ -243,8 +251,8 @@ async function executeProcessCapturedPayment(paymentDetails: {
                             busId: studentData?.busId || '',
                             routeId: studentData?.routeId || '',
                             stop_name: studentData?.stop_name || studentData?.stopName || '',
-                            sessionStartYear: studentData?.sessionEndYear || baseYear,
-                            sessionEndYear: (studentData?.sessionEndYear || baseYear) + durationYears,
+                            sessionStartYear,
+                            sessionEndYear,
                         },
                         {
                             applicationId,
@@ -253,8 +261,8 @@ async function executeProcessCapturedPayment(paymentDetails: {
                             busId: studentData?.busId || '',
                             routeId: studentData?.routeId || '',
                             stop_name: studentData?.stop_name || studentData?.stopName || '',
-                            sessionStartYear: studentData?.sessionEndYear || baseYear,
-                            sessionEndYear: (studentData?.sessionEndYear || baseYear) + durationYears,
+                            sessionStartYear,
+                            sessionEndYear,
                         }
                     );
                     if (healSubmitRes && !healSubmitRes.success) {
@@ -304,8 +312,41 @@ async function executeProcessCapturedPayment(paymentDetails: {
 
         const enrollmentId = notes.enrollmentId || notes.studentId;
         const userId = notes.userId;
-        const durationYears = parseInt(notes.durationYears || '1', 10) || 1;
+        const durationYears = Number(notes.durationYears);
+        const sessionStartYear = Number(notes.sessionStartYear);
+        const sessionEndYear = Number(notes.sessionEndYear);
         const studentName = notes.studentName || notes.userName || 'Unknown';
+
+        if (
+            !Number.isInteger(durationYears) || durationYears < 1 || durationYears > 10 ||
+            !Number.isInteger(sessionStartYear) || sessionStartYear < 2000 ||
+            !Number.isInteger(sessionEndYear) || sessionEndYear !== sessionStartYear + durationYears
+        ) {
+            const reviewId = await paymentsSupabaseService.createDuplicatePaymentRecord({
+                paymentId,
+                studentUid: notes.userId || '',
+                studentId: notes.enrollmentId || notes.studentId || '',
+                studentName,
+                amount,
+                method,
+                status: 'Captured_Pending_Review',
+                razorpayPaymentId: paymentId,
+                razorpayOrderId: orderId,
+                notes: 'Captured online payment had missing or inconsistent trusted academic session or duration. Preserved for manual review without granting transit entitlement.',
+                metadata: {
+                    requires_manual_review: true,
+                    unresolved_academic_session: true,
+                    invalid_capture_session: {
+                        durationYears: notes.durationYears ?? null,
+                        sessionStartYear: notes.sessionStartYear ?? null,
+                        sessionEndYear: notes.sessionEndYear ?? null,
+                    },
+                },
+            });
+            return reviewId
+                ? { status: 'captured_pending_review' }
+                : { status: 'error', error: 'Captured payment could not be durably recorded for manual review.' };
+        }
 
         if (!enrollmentId && !userId) {
             console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] processCapturedPayment error: Missing enrollment/user ID in notes:`, JSON.stringify(notes));
@@ -314,7 +355,30 @@ async function executeProcessCapturedPayment(paymentDetails: {
 
         const rawPurpose = String(notes.purpose || notes.type || '');
         const isNewRegistration = rawPurpose.toLowerCase().includes('registration') || rawPurpose.toLowerCase() === 'new_registration';
-        const deadlineConfig = await getDeadlineConfig();
+        const checkoutRecord = await paymentsSupabaseService.getPaymentByRazorpayOrderId(orderId)
+            || await paymentsSupabaseService.getPaymentById(orderId);
+        const persistedPolicy = checkoutRecord?.metadata?.academic_policy_snapshot;
+        const persistedPolicyId = String(checkoutRecord?.metadata?.academic_policy_revision_id || '');
+        if (!validateAcademicPolicy(persistedPolicy) || !persistedPolicyId ||
+            (notes.academicPolicyRevisionId && String(notes.academicPolicyRevisionId) !== persistedPolicyId)) {
+            const reviewId = await paymentsSupabaseService.createDuplicatePaymentRecord({
+                paymentId,
+                studentUid: userId || '',
+                studentId: enrollmentId || '',
+                studentName,
+                amount,
+                method,
+                status: 'Captured_Pending_Review',
+                razorpayPaymentId: paymentId,
+                razorpayOrderId: orderId,
+                notes: 'Captured payment has no matching immutable academic policy snapshot. Preserved for manual review without granting transit entitlement.',
+                metadata: { requires_manual_review: true, unresolved_academic_policy: true },
+            });
+            return reviewId
+                ? { status: 'captured_pending_review' }
+                : { status: 'error', error: 'Captured payment could not be durably recorded for manual review.' };
+        }
+        const deadlineConfig = persistedPolicy;
 
         if (isNewRegistration) {
             let sessionStartYear: number | undefined;
@@ -334,6 +398,24 @@ async function executeProcessCapturedPayment(paymentDetails: {
                 }
             }
             if (sessionStartYear && sessionEndYear) {
+                if (sessionStartYear !== Number(notes.sessionStartYear) || sessionEndYear !== Number(notes.sessionEndYear)) {
+                    const reviewId = await paymentsSupabaseService.createDuplicatePaymentRecord({
+                        paymentId,
+                        studentUid: userId || '',
+                        studentId: enrollmentId || '',
+                        studentName,
+                        amount,
+                        method,
+                        status: 'Captured_Pending_Review',
+                        razorpayPaymentId: paymentId,
+                        razorpayOrderId: orderId,
+                        notes: 'Captured registration payment session conflicts with the persisted application session. Preserved for manual review without granting transit entitlement.',
+                        metadata: { requires_manual_review: true, unresolved_academic_session: true },
+                    });
+                    return reviewId
+                        ? { status: 'captured_pending_review' }
+                        : { status: 'error', error: 'Captured payment could not be durably recorded for manual review.' };
+                }
                 const anchorMonth = deadlineConfig.academicYear.anchorMonth;
                 const anchorDay = deadlineConfig.academicYear.anchorDay;
                 targetValidUntil = new Date(Date.UTC(sessionEndYear, anchorMonth, anchorDay, 23, 59, 59, 999));
@@ -445,20 +527,8 @@ async function executeProcessCapturedPayment(paymentDetails: {
                 studentPhone = studentData.phone || studentData.phoneNumber || '';
             }
 
-            let existingSessionStartYear = studentData?.sessionStartYear;
-            let existingSessionEndYear = studentData?.sessionEndYear;
-
-            // If not on student profile, check verified order notes
-            if (!existingSessionStartYear || !existingSessionEndYear) {
-                if (notes.sessionStartYear && notes.sessionEndYear) {
-                    const parsedStart = parseInt(notes.sessionStartYear, 10);
-                    const parsedEnd = parseInt(notes.sessionEndYear, 10);
-                    if (parsedStart > 2000 && parsedEnd > parsedStart) {
-                        existingSessionStartYear = parsedStart;
-                        existingSessionEndYear = parsedEnd;
-                    }
-                }
-            }
+            const existingSessionStartYear = sessionStartYear;
+            const existingSessionEndYear = sessionEndYear;
 
             if (!existingSessionStartYear || !existingSessionEndYear) {
                 console.warn(`[processCapturedPayment] Renewal session could not be determined for student ${studentUid}. Preserving in ledger without granting transit entitlement.`);
@@ -492,19 +562,10 @@ async function executeProcessCapturedPayment(paymentDetails: {
                 ? (typeof existingValidUntil === 'string' ? existingValidUntil : new Date(existingValidUntil).toISOString())
                 : null;
 
-            let baseYear = new Date().getUTCFullYear();
-            const now = new Date();
-
-            if (existingValidUntil) {
-                const existingDate = new Date(existingValidUntil);
-                if (existingDate > now) {
-                    baseYear = existingSessionEndYear;
-                }
-            }
-
-            let newValidUntil = calculateValidUntilDate(baseYear, durationYears, deadlineConfig);
-            let newSessionStartYear = baseYear;
-            let newSessionEndYear = baseYear + durationYears;
+            const baseYear = existingSessionStartYear;
+            const newValidUntil = calculateValidUntilDate(baseYear, durationYears, deadlineConfig);
+            const newSessionStartYear = existingSessionStartYear;
+            const newSessionEndYear = existingSessionEndYear;
             let totalDurationYears = existingDurationYears + durationYears;
 
             transactionRecord = {
@@ -593,8 +654,8 @@ async function executeProcessCapturedPayment(paymentDetails: {
                         busId: studentData?.busId || '',
                         routeId: studentData?.routeId || '',
                         stop_name: studentData?.stop_name || studentData?.stopName || '',
-                        sessionStartYear: baseYear,
-                        sessionEndYear: baseYear + durationYears,
+                        sessionStartYear: newSessionStartYear,
+                        sessionEndYear: newSessionEndYear,
                     },
                     {
                         applicationId,
@@ -800,6 +861,8 @@ async function executeProcessCapturedPayment(paymentDetails: {
  */
 export async function createOfflinePaymentAtApproval(
     request: {
+        /** Stable retry key for this approved application. */
+        paymentId?: string;
         studentId: string;
         studentUid: string;
         studentName: string;
@@ -821,9 +884,19 @@ export async function createOfflinePaymentAtApproval(
         approverRole: string;
         /** Purpose: new_registration or renewal */
         purpose: 'new_registration' | 'renewal';
+        metadata?: Record<string, unknown>;
     }
 ): Promise<OfflinePaymentDocument> {
-    const paymentId = generateOfflinePaymentId(request.purpose);
+    if (
+        !request.studentUid || !request.studentId || rupeesToPaise(request.amount) === null ||
+        !Number.isInteger(request.durationYears) || request.durationYears < 1 || request.durationYears > 10 ||
+        !Number.isInteger(request.sessionStartYear) || !Number.isInteger(request.sessionEndYear) ||
+        request.sessionStartYear < 2000 || request.sessionEndYear !== request.sessionStartYear + request.durationYears ||
+        !Number.isFinite(Date.parse(request.validUntil)) || !Number.isFinite(request.paidAt?.getTime())
+    ) {
+        throw new Error('Offline payment cannot be recorded without a positive amount and valid student/session details.');
+    }
+    const paymentId = request.paymentId || generateOfflinePaymentId(request.purpose);
     const now = new Date();
 
     // Build the payment document for return
@@ -853,31 +926,56 @@ export async function createOfflinePaymentAtApproval(
     };
 
     // Write COMPLETED payment to Supabase (immutable financial record)
-    const result = await paymentsSupabaseService.createPayment({
-        paymentId,
-        studentId: request.studentId,
-        studentUid: request.studentUid,
-        studentName: request.studentName,
-        amount: request.amount,
-        method: 'Offline',
-        status: 'Completed',
-        sessionStartYear: request.sessionStartYear,
-        sessionEndYear: request.sessionEndYear,
-        durationYears: request.durationYears,
-        validUntil: new Date(request.validUntil),
-        transactionDate: request.paidAt,
-        offlineTransactionId: request.transactionId,
-        approvedBy: {
-            type: 'Manual',
-            userId: request.approverUserId,
-            name: request.approverName,
-            empId: request.approverEmpId,
-            role: request.approverRole,
-        },
-        approvedAt: now,
-    });
+    const matchesExisting = async (): Promise<boolean> => {
+        const existing = await paymentsSupabaseService.getPaymentById(paymentId);
+        return Boolean(
+            existing && existing.status === 'Completed' && existing.method === 'Offline' &&
+            existing.student_uid === request.studentUid &&
+            rupeesToPaise(existing.amount) === rupeesToPaise(request.amount) &&
+            existing.session_start_year === request.sessionStartYear &&
+            existing.session_end_year === request.sessionEndYear &&
+            existing.duration_years === request.durationYears
+        );
+    };
+
+    if (request.paymentId && await matchesExisting()) return paymentDoc;
+
+    let result: string | null = null;
+    try {
+        result = await paymentsSupabaseService.createPayment({
+            paymentId,
+            studentId: request.studentId,
+            studentUid: request.studentUid,
+            studentName: request.studentName,
+            amount: request.amount,
+            method: 'Offline',
+            status: 'Completed',
+            sessionStartYear: request.sessionStartYear,
+            sessionEndYear: request.sessionEndYear,
+            durationYears: request.durationYears,
+            validUntil: new Date(request.validUntil),
+            transactionDate: request.paidAt,
+            offlineTransactionId: request.transactionId,
+            purpose: request.purpose,
+            metadata: request.metadata,
+            approvedBy: {
+                type: 'Manual',
+                userId: request.approverUserId,
+                name: request.approverName,
+                empId: request.approverEmpId,
+                role: request.approverRole,
+            },
+            approvedAt: now,
+        });
+    } catch (error) {
+        // A lost response or concurrent retry is successful only when the stable
+        // payment ID already points to the exact same immutable ledger facts.
+        if (request.paymentId && await matchesExisting()) return paymentDoc;
+        throw error;
+    }
 
     if (!result) {
+        if (request.paymentId && await matchesExisting()) return paymentDoc;
         throw new Error(`Failed to create offline payment ledger record at approval: ${paymentId}`);
     }
 
@@ -1096,6 +1194,16 @@ export async function approveOfflinePayment(
             throw new Error('Cannot manually approve online payments');
         }
 
+        if (
+            rupeesToPaise(payment.amount) === null ||
+            !Number.isInteger(payment.session_start_year) || (payment.session_start_year || 0) < 2000 ||
+            !Number.isInteger(payment.session_end_year) || !Number.isInteger(payment.duration_years) ||
+            (payment.duration_years || 0) < 1 || (payment.duration_years || 0) > 10 ||
+            payment.session_end_year !== payment.session_start_year! + payment.duration_years!
+        ) {
+            throw new Error('Offline payment cannot be completed without a positive recorded amount and complete academic session.');
+        }
+
         // LC-01 GUARD: Check if student seat was released during soft-block.
         // If seat was released, offline payment approval cannot reactivate the student without
         // reclaiming a bus seat — must go through Renewal Approval (approve_renewal_with_seat).
@@ -1237,12 +1345,12 @@ export async function approveOfflinePayment(
                 studentId: completedPayment.student_id || '',
                 studentUid: completedPayment.student_uid || '',
                 studentName: completedPayment.student_name || '',
-                amount: completedPayment.amount || 0,
-                durationYears: completedPayment.duration_years || 1,
+                amount: completedPayment.amount!,
+                durationYears: completedPayment.duration_years!,
                 method: completedPayment.method as 'Online' | 'Offline',
                 status: 'Completed',
-                sessionStartYear: completedPayment.session_start_year || new Date().getFullYear(),
-                sessionEndYear: completedPayment.session_end_year || new Date().getFullYear() + 1,
+                sessionStartYear: completedPayment.session_start_year!,
+                sessionEndYear: completedPayment.session_end_year!,
                 validUntil: completedPayment.valid_until || '',
                 createdAt: new Date(completedPayment.transaction_date || Date.now()),
                 updatedAt: new Date(),
@@ -1373,7 +1481,11 @@ export async function reconcileUnresolvedCapture(request: {
     }
 
     try {
-        const deadlineConfig = await getDeadlineConfig();
+        const policyRevision = await resolveAcademicPolicyRevision(request.sessionStartYear).catch(() => null);
+        if (!policyRevision) {
+            return { success: false, error: 'No academic policy is available for this cycle; payment reconciliation was not applied.' };
+        }
+        const deadlineConfig = policyRevision.policy;
         const durationYears = request.sessionEndYear - request.sessionStartYear;
         const validUntilDate = calculateValidUntilDate(request.sessionStartYear, durationYears, deadlineConfig);
         const sessionEndYear = request.sessionStartYear + durationYears;
@@ -1402,6 +1514,7 @@ export async function reconcileUnresolvedCapture(request: {
 
         const completedPayment = reconcileRes.payment;
 
+        let entitlementSyncFailed = false;
         // 2. Activate transit entitlement EXACTLY ONCE and ONLY AFTER durable persistence succeeded
         if (completedPayment.student_uid) {
             try {
@@ -1411,13 +1524,29 @@ export async function reconcileUnresolvedCapture(request: {
                     entitlement_synced_at: new Date().toISOString(),
                 }).catch(() => null);
             } catch (entitlementErr: any) {
+                entitlementSyncFailed = true;
                 console.error(`[reconcileUnresolvedCapture] Entitlement sync failed for ${completedPayment.student_uid}:`, entitlementErr);
                 await paymentsSupabaseService.updatePaymentMetadata?.(completedPayment.payment_id, {
                     entitlement_status: 'failed',
                     entitlement_failed_at: new Date().toISOString(),
                     entitlement_error: entitlementErr?.message || String(entitlementErr),
                 }).catch(() => null);
-                // Ledger record is already Completed; log audit alert for admin visibility
+                await createAuditEvent({
+                    action: 'PAYMENT_VALIDITY_SYNC_FAILED',
+                    actor_id: request.reconcilerUserId,
+                    actor_name: request.reconcilerName,
+                    actor_role: 'admin',
+                    target_id: completedPayment.student_uid,
+                    target_type: 'student',
+                    target_name: completedPayment.student_name || '',
+                    category: 'payments',
+                    summary: `Payment ${request.paymentId} reconciled, but student validity sync failed`,
+                    severity: 'critical',
+                    metadata: {
+                        paymentId: request.paymentId,
+                        error: entitlementErr?.message || String(entitlementErr),
+                    },
+                }).catch(() => null);
             }
         }
 
@@ -1805,11 +1934,16 @@ export async function getPaymentDetails(paymentId: string): Promise<PaymentDetai
         ? payment.updatedAt
         : new Date(payment.updatedAt as string);
 
-    const validUntil = typeof payment.validUntil === 'string'
-        ? new Date(payment.validUntil)
-        : payment.validUntil instanceof Date
-            ? payment.validUntil
-            : new Date();
+    const rawValidUntil = payment.validUntil;
+    let validUntil: Date | null = null;
+    if (rawValidUntil instanceof Date) {
+        validUntil = Number.isFinite(rawValidUntil.getTime()) ? rawValidUntil : null;
+    } else if (typeof rawValidUntil === 'string' && rawValidUntil.trim().length > 0) {
+        const parsed = Date.parse(rawValidUntil);
+        if (Number.isFinite(parsed)) {
+            validUntil = new Date(parsed);
+        }
+    }
 
     const detailData: PaymentDetailModalData = {
         studentName: payment.studentName,
@@ -1890,24 +2024,55 @@ export async function isPaymentProcessed(paymentId: string): Promise<boolean> {
 // ============================================================================
 
 function mapSupabaseToFirestoreFormat(p: PaymentRecord): PaymentDocument {
+    if (rupeesToPaise(p.amount) === null) {
+        throw new Error(`Payment ${p.payment_id} has no valid recorded amount and cannot be represented as a financial record.`);
+    }
+    const normalizedMethod = String(p.method || '').trim().toLowerCase();
+    if (normalizedMethod !== 'online' && normalizedMethod !== 'offline') {
+        throw new Error(`Payment ${p.payment_id} has no valid recorded payment method.`);
+    }
+    const method: 'Online' | 'Offline' = normalizedMethod === 'online' ? 'Online' : 'Offline';
+    if (!p.status) {
+        throw new Error(`Payment ${p.payment_id} has no recorded status.`);
+    }
+    if (p.currency !== 'INR') {
+        throw new Error(`Payment ${p.payment_id} has no valid INR currency record.`);
+    }
+    const isCompleted = p.status === 'Completed';
+    if (isCompleted && (
+        !Number.isInteger(p.session_start_year) || (p.session_start_year || 0) < 2000 || !Number.isInteger(p.session_end_year) ||
+        !Number.isInteger(p.duration_years) || (p.duration_years || 0) < 1 ||
+        p.session_end_year !== p.session_start_year! + p.duration_years! ||
+        !p.valid_until || !Number.isFinite(Date.parse(p.valid_until))
+    )) {
+        throw new Error(`Completed payment ${p.payment_id} has incomplete academic session details.`);
+    }
+    if (isCompleted && p.method === 'Online' && (!p.razorpay_payment_id || !p.razorpay_order_id)) {
+        throw new Error(`Completed online payment ${p.payment_id} lacks provider identifiers.`);
+    }
+    const occurredAt = p.transaction_date || p.created_at;
+    if (!occurredAt || !Number.isFinite(Date.parse(occurredAt))) {
+        throw new Error(`Payment ${p.payment_id} has no valid recorded transaction time.`);
+    }
+
     return {
         paymentId: p.payment_id,
         studentId: p.student_id || '',
         studentUid: p.student_uid || '',
         studentName: p.student_name || '',
-        amount: p.amount || 0,
-        durationYears: p.duration_years || 1,
-        method: p.method || 'Offline',
-        status: p.status || 'Pending',
-        sessionStartYear: p.session_start_year || new Date().getFullYear(),
-        sessionEndYear: p.session_end_year || new Date().getFullYear() + 1,
+        amount: p.amount!,
+        durationYears: p.duration_years ?? 0,
+        method,
+        status: p.status,
+        sessionStartYear: p.session_start_year ?? 0,
+        sessionEndYear: p.session_end_year ?? 0,
         validUntil: p.valid_until || '',
-        createdAt: p.transaction_date ? new Date(p.transaction_date) : (p.created_at ? new Date(p.created_at) : new Date()),
-        updatedAt: p.transaction_date ? new Date(p.transaction_date) : (p.created_at ? new Date(p.created_at) : new Date()),
-        ...(p.method === 'Offline' && {
+        createdAt: new Date(occurredAt),
+        updatedAt: new Date(occurredAt),
+        ...(method === 'Offline' && {
             offlineTransactionId: p.offline_transaction_id,
         }),
-        ...(p.method === 'Online' && {
+        ...(method === 'Online' && {
             razorpayPaymentId: p.razorpay_payment_id,
             razorpayOrderId: p.razorpay_order_id,
         }),
@@ -1930,11 +2095,16 @@ export function toDisplayData(payment: PaymentDocument): PaymentDisplayData {
         ? payment.createdAt
         : new Date(payment.createdAt as string);
 
-    const validUntil = typeof payment.validUntil === 'string'
-        ? new Date(payment.validUntil)
-        : payment.validUntil instanceof Date
-            ? payment.validUntil
-            : new Date();
+    const rawValidUntil = payment.validUntil;
+    let validUntil: Date | null = null;
+    if (rawValidUntil instanceof Date) {
+        validUntil = Number.isFinite(rawValidUntil.getTime()) ? rawValidUntil : null;
+    } else if (typeof rawValidUntil === 'string' && rawValidUntil.trim().length > 0) {
+        const parsed = Date.parse(rawValidUntil);
+        if (Number.isFinite(parsed)) {
+            validUntil = new Date(parsed);
+        }
+    }
 
     const displayData: PaymentDisplayData = {
         paymentId: payment.paymentId,

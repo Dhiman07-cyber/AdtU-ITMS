@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { Button } from "@/components/ui/button";
 import { Select,SelectContent,SelectItem,SelectTrigger,SelectValue } from "@/components/ui/select";
@@ -128,54 +128,60 @@ export default function DropoffMatrix({ routes, buses, assignments, onChange }: 
   return (
     <div className="space-y-2 sm:space-y-3">
       {/* Matrix Table */}
-      <div className="border rounded-lg overflow-hidden">
+      <div className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 dark:bg-gray-800">
+          <table className="w-full table-fixed min-w-[540px]">
+            <colgroup>
+              <col className="w-[26%]" />
+              <col className="w-[22%]" />
+              <col className="w-[40%]" />
+              <col className="w-[12%]" />
+            </colgroup>
+            <thead className="bg-slate-50 dark:bg-gray-800 border-b border-slate-200 dark:border-slate-700">
               <tr>
-                <th className="px-1.5 sm:px-4 py-1.5 sm:py-2 text-left text-[9px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider">
+                <th className="px-3 py-2.5 text-left text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Bus
                 </th>
-                <th className="px-1.5 sm:px-4 py-1.5 sm:py-2 text-left text-[9px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider">
+                <th className="px-3 py-2.5 text-left text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Route
                 </th>
-                <th className="px-1.5 sm:px-4 py-1.5 sm:py-2 text-left text-[9px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider">
+                <th className="px-3 py-2.5 text-left text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Stops
                 </th>
-                <th className="px-1.5 sm:px-4 py-1.5 sm:py-2 text-center text-[9px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider w-10 sm:w-16">
+                <th className="px-3 py-2.5 text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Action
                 </th>
               </tr>
             </thead>
-            <tbody className="bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-700">
+            <tbody className="bg-white dark:bg-gray-900 divide-y divide-slate-200 dark:divide-gray-700">
               {rows.map((row, index) => (
-                <tr key={row.busId} className="hover:bg-gray-50/50 dark:hover:bg-slate-800/50 transition-colors">
-                  <td className="px-1.5 sm:px-4 py-1 sm:py-2 whitespace-nowrap">
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1.5">
-                      <span className="text-[11px] sm:text-sm font-bold text-slate-700 dark:text-slate-200">{row.busNumber}</span>
+                <tr key={row.busId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
+                  <td className="px-3 py-2.5 truncate">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1.5 min-w-0">
+                      <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 shrink-0">{row.busNumber}</span>
                       {row.plateNumber && (
-                        <span className="text-[8px] sm:text-[10px] font-medium text-slate-400 dark:text-slate-500">({row.plateNumber})</span>
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">({row.plateNumber})</span>
                       )}
                     </div>
                   </td>
-                  <td className="px-2 sm:px-4 py-2 sm:py-3 whitespace-nowrap">
+                  <td className="px-3 py-2.5">
                     <Select
                       key={`${row.busId}-${row.routeId || 'empty'}`}
                       value={row.routeId || undefined}
                       onValueChange={(value) => handleRouteChange(index, value)}
                     >
-                      <SelectTrigger className="w-full max-w-[100px] sm:max-w-[180px] h-6 sm:h-8 text-[10px] sm:text-xs bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-md">
+                      <SelectTrigger className="w-full h-8 text-xs bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-700 rounded-md">
                         <SelectValue placeholder="Select" />
                       </SelectTrigger>
                       <SelectContent className="text-xs z-[100]">
-                        <SelectItem value="__none__" className="text-xs">-- None --</SelectItem>
+                        <SelectItem value="__none__" className="text-xs">None</SelectItem>
                         {sortedRoutes.map(route => {
                           const isAssigned = routeIds.includes(route.routeId) && route.routeId !== row.routeId;
                           return (
                             <SelectItem
                               key={route.routeId}
                               value={route.routeId}
-                              className={`text-[10px] sm:text-xs ${isAssigned ? "text-slate-100 font-bold bg-blue-600/20" : ""}`}
+                              className={`text-xs ${isAssigned ? "text-blue-700 dark:text-blue-300 font-semibold bg-blue-50 dark:bg-blue-600/20" : ""}`}
                             >
                               {route.routeName} {isAssigned ? '• Assigned' : ''}
                             </SelectItem>
@@ -184,16 +190,16 @@ export default function DropoffMatrix({ routes, buses, assignments, onChange }: 
                       </SelectContent>
                     </Select>
                   </td>
-                  <td className="px-1.5 sm:px-4 py-1 sm:py-2 text-[10px] sm:text-xs text-gray-500 dark:text-slate-400 max-w-[100px] sm:max-w-xs lg:max-w-md">
+                  <td className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-400 max-w-0">
                     {row.routeId ? (
                       <span className="block truncate" title={row.stops.map(s => s.name).join(', ')}>
                         {formatStops(row.stops)}
                       </span>
                     ) : (
-                      <span className="text-gray-400/50 italic text-[9px] sm:text-xs">Unassigned</span>
+                      <span className="text-slate-400 dark:text-slate-500 italic text-xs">Unassigned</span>
                     )}
                   </td>
-                  <td className="px-1.5 sm:px-4 py-1 sm:py-2 text-center">
+                  <td className="px-3 py-2.5 text-center">
                     {row.routeId && (
                       <Button
                         type="button"
@@ -201,9 +207,9 @@ export default function DropoffMatrix({ routes, buses, assignments, onChange }: 
                         size="sm"
                         onClick={() => handleClearRow(index)}
                         title="Clear"
-                        className="h-5 w-5 sm:h-7 sm:w-7 p-0 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md"
+                        className="h-7 w-7 p-0 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-md cursor-pointer"
                       >
-                        <Trash2 className="h-3 w-3 sm:h-4 sm:w-4 text-slate-400 hover:text-red-400 transition-colors" />
+                        <Trash2 className="h-4 w-4 text-slate-400 hover:text-red-500 transition-colors" />
                       </Button>
                     )}
                   </td>

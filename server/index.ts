@@ -12,6 +12,10 @@ import { redisClient } from './redis-client';
 import { initRedisBroadcastRelay } from './redis-broadcast';
 
 import { assertPrivilegedTokenSafe } from './authenticator';
+import { processTripNotifications } from '../src/domains/trip/services/trip-notification.service';
+import { startTripMaintenance } from './trip-maintenance';
+import { metricsRegistry } from '../src/lib/observability/metrics';
+import { adminAuth } from '../src/lib/firebase-admin';
 
 const WS_PORT = parseInt(process.env.PORT || process.env.WS_PORT || '3001', 10);
 const HEALTH_PORT = parseInt(process.env.HEALTH_PORT || '9090', 10);
@@ -31,7 +35,7 @@ async function main() {
     logger.error('startup_blocked_invalid_environment', { missing: envCheck.missing });
     process.exit(1);
   }
-  if (!process.env.FIREBASE_CLIENT_EMAIL || !process.env.FIREBASE_PRIVATE_KEY) {
+  if (!adminAuth) {
     logger.warn('Firebase Admin credentials not found; auth will reject all connections', { port: WS_PORT });
   }
 
@@ -68,7 +72,7 @@ async function main() {
       if (rawUrl === '/metrics') {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.writeHead(200);
-        res.end(metricsService.prometheus());
+        res.end(`${metricsService.prometheus()}\n${metricsRegistry.toPrometheusFormat()}`);
         return;
       }
       res.setHeader('Content-Type', 'application/json');
@@ -83,18 +87,10 @@ async function main() {
   });
   wsServer.start(server);
 
-  // Connect Redis and initialize cross-process security listener (role_invalidate).
-  // Graceful: if REDIS_URL is absent, redisClient.connect() returns false
-  // and redisPubSub calls become no-ops.
-  redisClient.connect().then((connected) => {
-    if (connected) {
-      initRedisBroadcastRelay().catch((err) => {
-        logger.warn('redis_security_listener_init_failed', { error: (err as Error).message });
-      });
-    } else {
-      logger.info('redis_not_configured_running_standalone');
-    }
-  });
+  // Register listeners before the first connection so retry after a cold Redis
+  // outage restores the same role and assignment subscriptions.
+  if (process.env.REDIS_URL) await initRedisBroadcastRelay();
+  void redisClient.connect();
 
   server.listen(WS_PORT, () => {
     logger.info('websocket_runtime_started', { port: WS_PORT });
@@ -127,7 +123,7 @@ async function main() {
     } else if (req.url === '/metrics') {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.writeHead(200);
-      res.end(metricsService.prometheus());
+      res.end(`${metricsService.prometheus()}\n${metricsRegistry.toPrometheusFormat()}`);
     } else if (req.url === '/metrics/json') {
       res.writeHead(200);
       res.end(JSON.stringify(metricsService.snapshot()));
@@ -143,7 +139,19 @@ async function main() {
     });
   }
 
+  let notificationRun: Promise<void> | undefined;
+  const notificationTimer = setInterval(() => {
+    if (notificationRun) return;
+    notificationRun = processTripNotifications()
+      .catch(() => logger.warn('trip_notification_recovery_unavailable'))
+      .finally(() => { notificationRun = undefined; });
+  }, 15_000);
+  notificationTimer.unref();
+  const stopTripMaintenance = startTripMaintenance();
+
   const shutdown = async (signal: string) => {
+    clearInterval(notificationTimer);
+    stopTripMaintenance?.();
     logger.info('shutdown_started', { signal, drainTimeout: 30000 });
 
     healthService.startShutdown();

@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
     const { invalidateBusCache } = await import('@/domains/fleet/services/fleet.service');
     invalidateBusCache();
     invalidateBusCache(newBus.id);
-    const { invalidateCapacityRouteCache } = await import('@/app/api/buses/capacity/route');
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
     return NextResponse.json({ id: newBus.id, ...newBus }, { status: 201, headers: rl.headers });

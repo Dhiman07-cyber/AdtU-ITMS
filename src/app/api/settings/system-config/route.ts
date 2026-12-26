@@ -1,6 +1,5 @@
 import { getSystemConfig,updateSystemConfig } from '@/domains/admin';
 import { getUserById } from '@/domains/identity';
-import { notifyBusFeeChange } from '@/lib/bus-fee-service';
 import { adminAuth } from '@/lib/firebase-admin';
 import { NextRequest,NextResponse } from 'next/server';
 
@@ -69,35 +68,21 @@ export async function POST(req: NextRequest) {
         const oldConfigResult = await getSystemConfig();
         const oldConfig = oldConfigResult.data;
 
+        if (config.busFee && config.busFee.amount !== oldConfig.busFee?.amount) {
+            return NextResponse.json(
+                { message: 'Fee changes must use the cycle-scoped bus fee revision endpoint.', code: 'CYCLE_FEE_REVISION_REQUIRED' },
+                { status: 409 }
+            );
+        }
+
         // Prepare updated config object
         const updatedConfig = {
             ...oldConfig,
             ...config,
         };
 
-        // Special handling for bus fee updates (history, notifications)
-        if (config.busFee && config.busFee.amount !== oldConfig.busFee?.amount) {
-            // Update metadata for bus fee
-            updatedConfig.busFee = {
-                ...updatedConfig.busFee,
-                updatedAt: new Date().toISOString(),
-                version: (oldConfig.busFee?.version || 0) + 1,
-                history: [
-                    ...(oldConfig.busFee?.history || []),
-                    {
-                        amount: oldConfig.busFee?.amount || 0,
-                        updatedAt: oldConfig.busFee?.updatedAt || new Date().toISOString(),
-                    }
-                ]
-            };
-
-            // Notify users about bus fee change via shared service
-            const oldAmount = oldConfig.busFee?.amount || 0;
-            const newAmount = config.busFee.amount;
-            await notifyBusFeeChange(uid, oldAmount, newAmount);
-        }
-
-        // Save via service (handles cleaning and history limiting)
+        // Save non-fee settings only. The database RPC merges this patch while
+        // preserving the legacy fee JSON and the separate authoritative ledger.
         const savedConfig = await updateSystemConfig(updatedConfig, uid);
 
         return NextResponse.json({

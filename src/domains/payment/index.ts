@@ -31,5 +31,5 @@
 // Only payment business outcomes and operations are exported here.
 export {
 	approveOfflinePayment,createOfflinePaymentAtApproval,createOnlinePayment,getAll,getById,getByStudent,getDetails,getPending,isProcessed,processCapturedPayment,rejectApplicationPayment,rejectOfflinePayment,
-	upsertApprovalPayment
+	getVerifiedOnlinePayment,markVerifiedOnlineEntitlementActive,upsertApprovalPayment
 } from './services/payment.service';

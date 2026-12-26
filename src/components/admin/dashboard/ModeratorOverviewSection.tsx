@@ -1,5 +1,6 @@
 "use client";
 
+import HighLoadAlert from '@/components/HighLoadAlert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -103,6 +104,8 @@ export default function ModeratorOverviewSection({ stats }: { stats: DashboardSt
           );
         })}
       </div>
+
+      <HighLoadAlert role="moderator" className="animate-in fade-in duration-300" />
 
       {/* Bottom 2 Flipped Bento Command Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

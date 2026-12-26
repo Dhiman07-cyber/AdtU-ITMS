@@ -153,7 +153,6 @@ export class WebSocketClient {
 
     this.ws.onopen = async () => {
       if (this.destroyed) { this.close(); return; }
-      this.reconnectAttempts = 0;
       this.confirmedSubscriptions.clear();
       this.startPing();
 
@@ -173,21 +172,9 @@ export class WebSocketClient {
         console.warn('[WS Client] Token refresh on connect failed:', err);
       }
 
-      // Phase-04: Send auth as first message (preferred path).
+      if (this.destroyed) { this.close(); return; }
+      // Phase-04: Send auth as first message; presence & subscriptions follow on auth_ok.
       this.send({ type: 'auth', token: this.currentToken });
-      // Send presence BEFORE resubscribing — server requires busId set
-      // before a student/driver can subscribe to bus channels.
-      if (this.currentPresence) {
-        this.send({ type: 'presence', ...this.currentPresence });
-      }
-
-      // Emit connected status after auth & presence frames are queued
-      this.emitStatus('connected');
-
-      // Resend ALL active channel subscriptions registered in handlers
-      for (const ch of this.handlers.keys()) {
-        this.send({ type: 'subscribe', channel: ch });
-      }
     };
 
     this.ws.onmessage = (event) => {
@@ -217,9 +204,13 @@ export class WebSocketClient {
           this.pendingSubscriptions.delete(msg.channel);
           this.confirmedSubscriptions.add(msg.channel);
         } else if (msg.type === 'auth_ok') {
+          this.reconnectAttempts = 0;
           const store = getStorage();
           if (msg.data?.reconnect_token && store) {
             store.setItem(STORAGE_KEY, msg.data.reconnect_token);
+          }
+          if (this.currentPresence) {
+            this.send({ type: 'presence', ...this.currentPresence });
           }
           // Only re-subscribe channels that haven't been confirmed yet
           for (const ch of this.handlers.keys()) {
@@ -227,6 +218,7 @@ export class WebSocketClient {
               this.send({ type: 'subscribe', channel: ch });
             }
           }
+          this.emitStatus('connected');
         } else if (msg.type === 'auth_required') {
           this.handleAuthRequired();
         } else if (msg.type === 'error') {
@@ -239,6 +231,7 @@ export class WebSocketClient {
 
     this.ws.onclose = (event: CloseEvent) => {
       this.stopPing();
+      this.confirmedSubscriptions.clear();
       this.emitStatus('disconnected');
       if (
         event.code === 4001 ||
@@ -261,6 +254,12 @@ export class WebSocketClient {
   }
 
   private async handleAuthRequired(): Promise<void> {
+    if (this.destroyed || this.reconnectAttempts >= 5) {
+      this.emitStatus('error');
+      return;
+    }
+    this.reconnectAttempts++;
+    const delayMs = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 16000);
     try {
       let newToken: string | null = null;
       if (this.config.getNewToken) {
@@ -271,10 +270,11 @@ export class WebSocketClient {
           newToken = await auth.currentUser.getIdToken(true);
         }
       }
-      if (newToken) {
+      if (newToken && !this.destroyed) {
         this.currentToken = newToken;
-        this.reconnectAttempts = 0;
-        this.connectInternal();
+        setTimeout(() => {
+          if (!this.destroyed) this.connectInternal();
+        }, delayMs);
       } else {
         this.emitStatus('error');
       }

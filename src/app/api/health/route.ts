@@ -47,19 +47,19 @@ export async function GET(request?: Request) {
     try {
         const supabase = getSupabaseServer();
         if (!supabase) {
-            checks['supabase'] = { status: 'degraded', message: 'Client not initialized' };
+            checks['supabase'] = { status: 'error', message: 'Client not initialized' };
         } else {
             const t0 = Date.now();
             const { error } = await supabase.from('buses').select('id').limit(1);
             const latency_ms = Date.now() - t0;
             if (error && !error.message.includes('Results contain 0 rows')) {
-                checks['supabase'] = { status: 'degraded', latency_ms, message: error.message || 'Database connectivity issue' };
+                checks['supabase'] = { status: 'error', latency_ms, message: error.message || 'Database connectivity issue' };
             } else {
                 checks['supabase'] = { status: latency_ms > 3000 ? 'degraded' : 'ok', latency_ms };
             }
         }
     } catch (err: any) {
-        checks['supabase'] = { status: 'degraded', message: err?.message || 'Database connection failed' };
+        checks['supabase'] = { status: 'error', message: err?.message || 'Database connection failed' };
     }
 
     // ── firebase: admin SDK initialization ────────────────────────────────────
@@ -78,14 +78,12 @@ export async function GET(request?: Request) {
         ? { status: 'degraded', message: `Missing: ${missingEnvVars.join(', ')}` }
         : { status: 'ok' };
 
-    if (process.env.REDIS_URL) {
-        const redis = await healthRegistry.runCheck('redis');
-        checks.redis = {
-            status: redis.status === 'UP' ? 'ok' : 'error',
-            latency_ms: redis.latencyMs,
-            message: redis.status === 'UP' ? undefined : 'Redis unavailable',
-        };
-    }
+    const redis = await healthRegistry.runCheck('redis');
+    checks.redis = {
+        status: redis.status === 'UP' ? 'ok' : redis.status === 'DEGRADED' ? 'degraded' : 'error',
+        latency_ms: redis.latencyMs,
+        message: redis.error,
+    };
 
     // ── memory: heap usage ─────────────────────────────────────────────────────
     try {

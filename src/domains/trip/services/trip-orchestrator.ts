@@ -1,6 +1,5 @@
-import type { CanOperateResult,HeartbeatResult } from '@/lib/services/trip-lock-service';
+import type { CanOperateResult,EndTripResult,HeartbeatResult } from '@/lib/services/trip-lock-service';
 import { tripLockService } from '@/lib/services/trip-lock-service';
-import { getSupabaseServer } from '@/lib/supabase-server';
 import { appLogger } from '@/lib/logger';
 import { ErrorClass } from '@/lib/error-classes';
 import { normalizeShift } from '@/lib/utils/shift-utils';
@@ -9,8 +8,7 @@ import { broadcastTripEvent } from './trip-broadcast.service';
 import { cleanupTrip } from './trip-cleanup.service';
 import { dispatchTripNotification } from './trip-notification.service';
 import { checkNoConflict,resolveRouteId,resolveRouteName,tripStartPreflight,verifyDriverBusAssignment } from './trip-validation.service';
-import { invalidateActiveTripCache, setActiveTripCache } from '@/domains/gps/services/gps-persistence.service';
-import { clearInMemoryLastLocation } from '@/domains/gps/services/gps-pipeline.service';
+import { setActiveTripCache } from '@/domains/gps/services/gps-persistence.service';
 import { invalidateScannerBusCache } from '@/lib/security/scanner-auth';
 
 // FCM send is best-effort and must not dictate trip-response latency, but it
@@ -40,11 +38,14 @@ export interface StartTripParams {
   shift?: string;
   tripId?: string;
   deviceId?: string;
+  requireRegisteredDevice?: boolean;
 }
 
 export interface StartTripOutput {
   success: boolean;
   tripId?: string;
+  ownershipGeneration?: number;
+  busId?: string;
   routeId?: string;
   reason?: string;
   errorCode?: string;
@@ -55,18 +56,21 @@ export interface EndTripParams {
   driverId: string;
   busId: string;
   tripId?: string;
+  deviceId?: string | null;
 }
 
 export interface EndTripOutput {
   success: boolean;
   tripId?: string;
   reason?: string;
+    status?: EndTripResult['status'];
 }
 
 export interface HeartbeatParams {
   driverId: string;
   busId: string;
   tripId: string;
+  deviceId?: string | null;
 }
 
 export async function startTrip(params: StartTripParams): Promise<StartTripOutput> {
@@ -81,25 +85,17 @@ export async function startTrip(params: StartTripParams): Promise<StartTripOutpu
   // Single preflight: fires buses + active_trips in parallel (replaces 3 serial DB calls)
   const preflight = await tripStartPreflight(params.driverId, params.busId);
   if (!preflight.authorized) {
-    const errorCode = preflight.conflict ? 'LOCKED_BY_OTHER' : 'VALIDATION_ERROR';
+    const errorCode = preflight.errorCode ?? (preflight.conflict ? 'LOCKED_BY_OTHER' : 'VALIDATION_ERROR');
     const errorClass = preflight.conflict ? ErrorClass.TRIP_LOCK_CONFLICT : ErrorClass.TRIP_VALIDATION_FAILED;
     appLogger.warn('trip', 'start_rejected', { ...logCtx, reason: preflight.reason, errorClass, latencyMs: Date.now() - start });
     return { success: false, reason: preflight.reason, errorCode };
-  }
-
-  if (preflight.existingTripId) {
-    if (preflight.existingDeviceId && params.deviceId !== preflight.existingDeviceId) {
-      return { success: false, reason: 'Another device owns this trip.', errorCode: 'DEVICE_SESSION_CONFLICT' };
-    }
-    return { success: true, tripId: preflight.existingTripId, routeId: preflight.existingRouteId,
-      shift: normalizeShift(preflight.existingShift)?.toLowerCase() as ShiftLower | undefined };
   }
 
   let effectiveRouteId: string;
   let routeName: string;
   try {
     // Use route_id already fetched from preflight busData when available
-    const rawRouteId = preflight.busData?.route_id || params.routeId || null;
+    const rawRouteId = preflight.busData?.route_id || params.routeId || preflight.existingRouteId;
     if (!rawRouteId) throw new Error(`Bus ${params.busId} is not assigned to a valid route.`);
     effectiveRouteId = rawRouteId;
     routeName = await resolveRouteName(effectiveRouteId);
@@ -110,34 +106,44 @@ export async function startTrip(params: StartTripParams): Promise<StartTripOutpu
 
   const tripId = params.tripId || crypto.randomUUID();
 
-  const lockResult = await tripLockService.startTrip(params.driverId, params.busId, effectiveRouteId, tripShift, tripId, params.deviceId);
+  const lockArguments = [params.driverId, preflight.busData?.id || params.busId, effectiveRouteId, tripShift, tripId, params.deviceId] as const;
+  const lockResult = params.requireRegisteredDevice
+    ? await tripLockService.startTrip(...lockArguments, true)
+    : await tripLockService.startTrip(...lockArguments);
   if (!lockResult.success) {
     appLogger.error('trip', 'start_failed', { ...logCtx, tripId, routeId: effectiveRouteId, reason: lockResult.reason, errorClass: ErrorClass.TRIP_LOCK_FAILED, latencyMs: Date.now() - start });
     return { success: false, reason: lockResult.reason, errorCode: lockResult.errorCode };
   }
 
+  const busId = lockResult.busId || preflight.busData?.id || params.busId;
   if (lockResult.alreadyActive) {
-    return { success: true, tripId: lockResult.tripId, routeId: lockResult.routeId,
+    return { success: true, busId, tripId: lockResult.tripId, routeId: lockResult.routeId,
+      ownershipGeneration: lockResult.ownershipGeneration,
       shift: normalizeShift(lockResult.shift)?.toLowerCase() as ShiftLower | undefined };
   }
+  if (lockResult.routeId && lockResult.routeId !== effectiveRouteId) {
+    effectiveRouteId = lockResult.routeId;
+    routeName = await resolveRouteName(effectiveRouteId).catch(() => effectiveRouteId);
+  }
 
-  const isHandover = Boolean(preflight.handover || lockResult.handover);
-  const previousDriverId = preflight.previousDriverId || lockResult.previousDriverId;
+  const isHandover = Boolean(lockResult.handover);
+  const previousDriverId = lockResult.previousDriverId;
 
-  // Drop any cached trip-lock entries and in-memory location anchors for this driver/bus —
-  // ensures every new trip begins with a completely clean GPS state.
-  invalidateActiveTripCache(params.busId, params.driverId);
-  if (previousDriverId) {
-    invalidateActiveTripCache(params.busId, previousDriverId);
+  // Invalidate the ended trip's cache and anchors without clearing successor state.
+  for (const previousTrip of lockResult.previousTrips ?? []) {
+    await cleanupTrip(previousTrip).catch(error => console.warn('Outgoing trip runtime cleanup failed', error));
+    if (previousTrip.busId !== busId) {
+      await broadcastTripEvent({ busId: previousTrip.busId, tripId: previousTrip.tripId, event: 'trip_ended' })
+        .catch(error => console.warn('Outgoing trip publication failed', error));
+    }
   }
   invalidateScannerBusCache(params.driverId);
-  await clearInMemoryLastLocation(params.busId);
 
   const activeTripId = lockResult.tripId || tripId;
   const busNumber = preflight.busData?.bus_number || params.busId;
 
-  // Prime active trip cache in memory and Redis for 0-DB read hot path on GPS ticks
-  setActiveTripCache(params.busId, {
+  // Prime the existing trip cache for callers that use advisory cached state.
+  setActiveTripCache(busId, {
     tripId: activeTripId,
     driverId: params.driverId,
     routeId: effectiveRouteId,
@@ -148,7 +154,7 @@ export async function startTrip(params: StartTripParams): Promise<StartTripOutpu
 
   appLogger.info('trip', 'started', { ...logCtx, tripId: activeTripId, routeId: effectiveRouteId, shift: tripShift, latencyMs: Date.now() - start });
   const broadcast = broadcastTripEvent({
-    busId: params.busId,
+    busId,
     tripId: activeTripId,
     event: 'trip_started',
     driverId: params.driverId,
@@ -160,104 +166,48 @@ export async function startTrip(params: StartTripParams): Promise<StartTripOutpu
     deviceId: params.deviceId,
   });
 
-  // FCM off the critical path but bounded (see dispatchFcmBounded): dedup
-  // via acquire_fcm_lock is preserved; a notification failure must never
-  // fail an already-acquired trip start.
+  // The lifecycle transaction already queued the notification for the relay
+  // worker. Try it immediately within the existing request deadline.
   await dispatchFcmBounded(
     Promise.allSettled([broadcast, dispatchTripNotification({
       routeId: effectiveRouteId,
       tripId: activeTripId,
       routeName,
-      busId: params.busId,
+      busId,
       shift: tripShift,
       eventType: 'TRIP_STARTED',
     })]),
     'trip start'
   );
 
-  return { success: true, tripId: activeTripId, routeId: effectiveRouteId, shift: tripShift };
+  return { success: true, busId, tripId: activeTripId, routeId: effectiveRouteId, shift: tripShift,
+    ownershipGeneration: lockResult.ownershipGeneration };
 }
 
 export async function endTrip(params: EndTripParams): Promise<EndTripOutput> {
   const start = Date.now();
-  const supabase = getSupabaseServer();
   const logCtx = { driverId: params.driverId, busId: params.busId, tripId: params.tripId };
-
   let activeTripId = params.tripId;
-  let routeId = '';
-  let routeName = 'your route';
-  let tripDurationMinutes = 0;
-
-  const activeTrip = await tripLockService.getActiveTrip(params.busId);
-  if (activeTrip) {
-    if (activeTrip.driver_id !== params.driverId) {
-      appLogger.warn('trip', 'end_rejected', { ...logCtx, reason: 'ownership_denied', errorClass: ErrorClass.TRIP_OWNERSHIP_DENIED, latencyMs: Date.now() - start });
-      return { success: false, reason: 'Only the assigned driver can end this trip' };
-    }
-    if (activeTripId && activeTripId !== activeTrip.trip_id) {
-      appLogger.warn('trip', 'end_rejected', { ...logCtx, reason: 'trip_mismatch', errorClass: ErrorClass.TRIP_NOT_FOUND, latencyMs: Date.now() - start });
-      return { success: false, reason: 'Trip mismatch for this bus' };
-    }
-    if (!activeTripId) activeTripId = activeTrip.trip_id;
-    routeId = activeTrip.route_id || '';
-
-    // Calculate trip duration in minutes from active_trips start_time/created_at
-    const startTimeStr = (activeTrip as any).start_time || (activeTrip as any).created_at;
-    if (startTimeStr) {
-      const startTimeMs = new Date(startTimeStr).getTime();
-      if (Number.isFinite(startTimeMs) && startTimeMs > 0) {
-        tripDurationMinutes = (Date.now() - startTimeMs) / (1000 * 60);
-      }
-    }
-  } else {
-    // Fetch route_id, route_name, and bus_number together (avoids second buses query below)
-    const { data: busData } = await supabase
-      .from('buses')
-      .select('route_id, route_name, bus_number')
-      .eq('id', params.busId)
-      .maybeSingle();
-    if (busData) {
-      routeId = busData.route_id || '';
-      routeName = busData.route_name || 'your route';
-      Object.assign(params, { _cachedBusNumber: busData.bus_number || params.busId });
-    }
-  }
-
-  if (routeId) {
-    const resolvedName = await resolveRouteName(routeId);
-    if (resolvedName !== routeId) routeName = resolvedName;
-  }
 
   if (!activeTripId) {
-    appLogger.info('trip', 'end_noop', { ...logCtx, reason: 'no_active_trip', latencyMs: Date.now() - start });
-    return { success: true, reason: 'No active trip found' };
+    try {
+      const activeTrip = await tripLockService.getActiveTrip(params.busId, true);
+      activeTripId = activeTrip?.trip_id;
+    } catch {
+      return { success: false, reason: 'Trip lookup is temporarily unavailable', status: 503 };
+    }
+    if (!activeTripId) return { success: true, reason: 'No active trip found' };
   }
 
-  // Short-trip classification rule:
-  // If driver accidentally started and immediately ended trip (<10 minutes),
-  // record in driver_trip_history with status: 'terminated_early' and reason: 'short_trip'.
-  const IS_SHORT_TRIP = tripDurationMinutes > 0 && tripDurationMinutes < 10;
-
-  if (IS_SHORT_TRIP) {
-    appLogger.info('trip', 'short_duration_classified', {
-      ...logCtx,
-      tripId: activeTripId,
-      durationMinutes: Math.round(tripDurationMinutes * 10) / 10,
-      classification: 'terminated_early (short_trip)',
-      reason: 'Trip duration < 10 minutes — recorded as terminated_early in history',
-    });
-  }
-
-  // 1. Authoritative state transition FIRST — no side effects until this succeeds.
-  // Sub-10-minute trips are classified as terminated_early in driver_trip_history
-  // inside the RPC; cleanup + broadcast below still run so clients converge.
-  const endResult = await tripLockService.endTrip(activeTripId, params.driverId, params.busId, 600);
+  const endResult = params.deviceId === undefined
+    ? await tripLockService.endTrip(activeTripId, params.driverId, params.busId, 600)
+    : await tripLockService.endTrip(activeTripId, params.driverId, params.busId, 600, 'completed', params.deviceId);
 
   if (!endResult.success) {
     // The RPC failed (e.g. lock conflict). Do NOT force-delete — that
     // bypasses the lock. Return failure so the driver can retry.
     appLogger.error('trip', 'end_failed', { ...logCtx, tripId: activeTripId, reason: endResult.reason, errorClass: ErrorClass.TRIP_LOCK_FAILED, latencyMs: Date.now() - start });
-    return { success: false, reason: endResult.reason };
+    return { success: false, reason: endResult.reason, status: endResult.status };
   }
 
   // Idempotent retry (double-click / network retry after a successful end):
@@ -268,38 +218,39 @@ export async function endTrip(params: EndTripParams): Promise<EndTripOutput> {
     return { success: true, tripId: activeTripId };
   }
 
-  // 2. RPC succeeded — now safe to clean up transient state.
-  // History is written atomically by end_trip_atomically (duration_seconds);
-  // sub-10-minute trips are discarded from history inside the RPC.
-  await cleanupTrip({ driverId: params.driverId, busId: params.busId, tripId: activeTripId })
+  const busId = endResult.busId ?? params.busId;
+  const routeId = endResult.routeId ?? 'unassigned_route';
+  await cleanupTrip({ driverId: params.driverId, busId, tripId: activeTripId, removedFlags: endResult.removedFlags ?? [] })
     .catch(error => console.warn('Trip ended but runtime cleanup failed', error));
 
-  const cachedBusNumber = (params as any)._cachedBusNumber;
-  const busNumber = cachedBusNumber || (activeTrip ? (activeTrip as any).bus_number : null) || params.busId;
-
-  appLogger.info('trip', 'ended', { ...logCtx, tripId: activeTripId, routeId, durationMinutes: Math.round(tripDurationMinutes * 10) / 10, latencyMs: Date.now() - start });
-
-  // 3. Broadcast only after authoritative success.
-  const broadcast = broadcastTripEvent({
-    busId: params.busId,
+  appLogger.info('trip', 'ended', {
+    ...logCtx,
     tripId: activeTripId,
-    event: 'trip_ended',
-    busNumber,
+    busId,
+    routeId,
+    durationSeconds: endResult.durationSeconds,
+    latencyMs: Date.now() - start,
   });
 
-  // FCM is bounded, not unbounded (see dispatchFcmBounded): token fetch +
-  // multicast no longer defines the tail latency of the driver's end-trip
-  // response, while the send still gets up to 5s to complete. Deduplication
-  // via acquire_fcm_lock is preserved, and failures here must never fail an
-  // already-committed trip end.
+  const broadcast = broadcastTripEvent({
+    busId,
+    tripId: activeTripId,
+    event: 'trip_ended',
+    busNumber: busId,
+  });
+  const routeNamePromise = endResult.routeId ? resolveRouteName(endResult.routeId) : Promise.resolve('your route');
+  const notification = routeNamePromise.then(routeName => dispatchTripNotification({
+    routeId,
+    tripId: activeTripId,
+    routeName: routeName === routeId ? 'your route' : routeName,
+    busId,
+    eventType: 'TRIP_ENDED',
+  }));
+
+  // The relay worker can recover a committed notification if the immediate
+  // attempt ends during preparation.
   await dispatchFcmBounded(
-    Promise.allSettled([broadcast, dispatchTripNotification({
-      routeId: routeId || 'unassigned_route',
-      tripId: activeTripId,
-      routeName,
-      busId: params.busId,
-      eventType: 'TRIP_ENDED',
-    })]),
+    Promise.allSettled([broadcast, notification]),
     'trip end'
   );
 
@@ -327,7 +278,9 @@ export async function forceEndTrip(params: {
 
 
 export async function heartbeat(params: HeartbeatParams): Promise<HeartbeatResult> {
-  return tripLockService.heartbeat(params.tripId, params.driverId, params.busId);
+  return params.deviceId === undefined
+    ? tripLockService.heartbeat(params.tripId, params.driverId, params.busId)
+    : tripLockService.heartbeat(params.tripId, params.driverId, params.busId, undefined, params.deviceId);
 }
 
 export async function canOperate(driverId: string, busId: string): Promise<CanOperateResult> {

@@ -1,6 +1,11 @@
 "use client";
 
 import { getGuwahatiPmtilesUrl } from "@/lib/maps/guwahati-pmtiles";
+import {
+  clampLatLngToBounds,
+  GUWAHATI_MAP_BOUNDS,
+  isWithinGuwahatiBounds,
+} from "@/lib/maps/location-display-guards";
 import { ensurePmtilesProtocolRegistered } from "@/lib/maps/pmtiles-protocol";
 import maplibregl,{ type Map as MapLibreMap,Marker as MapLibreMarker } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -24,20 +29,7 @@ export interface GuwahatiMapHandles {
   resize?: () => void;
 }
 
-const GUWAHATI_BOUNDS: [[number, number], [number, number]] = [
-  [91.45, 26.02],
-  [91.90, 26.27],
-];
-
 export const ADTU_COORDS = { lat: 26.2019, lng: 91.8615 };
-
-function clampLatLngToBounds(lat: number, lng: number): { lat: number; lng: number } {
-  const [[w, s], [e, n]] = GUWAHATI_BOUNDS;
-  return {
-    lat: Math.max(s, Math.min(n, lat)),
-    lng: Math.max(w, Math.min(e, lng)),
-  };
-}
 
 function buildVectorStyle(pmtilesUrl: string, theme: MapTheme) {
   const isDark = theme === "dark";
@@ -306,6 +298,8 @@ type Props = {
   restrictToGuwahati?: boolean;
   className?: string;
   onFatalError?: (message: string) => void;
+  onBusOutOfBounds?: (outOfBounds: boolean) => void;
+  onPointsOutOfBounds?: (outOfBoundsIds: string[]) => void;
   followBus?: boolean;
   routeGeometry?: Array<{ lat: number; lng: number }> | null;
   routeId?: string;
@@ -329,6 +323,8 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
   restrictToGuwahati = true,
   className,
   onFatalError,
+  onBusOutOfBounds,
+  onPointsOutOfBounds,
   primaryKind = "bus",
   followBus = false,
   routeGeometry,
@@ -357,13 +353,16 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
       // Clear pan-interrupt flag so auto-follow resumes after manual recenter
       userPannedRef.current = false;
       let target: [number, number] | null = null;
-      if (busPosition && (busPosition.lat !== 0 || busPosition.lng !== 0)) {
+      const canUsePoint = (lat: number, lng: number) =>
+        (lat !== 0 || lng !== 0) && (!restrictToGuwahati || isWithinGuwahatiBounds(lat, lng));
+
+      if (busPosition && canUsePoint(busPosition.lat, busPosition.lng)) {
         target = [busPosition.lng, busPosition.lat];
-      } else if (center && (center[0] !== 0 || center[1] !== 0)) {
+      } else if (center && canUsePoint(center[0], center[1])) {
         target = [center[1], center[0]];
       } else {
         const userPoint = points?.find((p) => p.kind === "student" || p.kind === "driver" || p.kind === "waiting");
-        if (userPoint && (userPoint.lat !== 0 || userPoint.lng !== 0)) {
+        if (userPoint && canUsePoint(userPoint.lat, userPoint.lng)) {
           target = [userPoint.lng, userPoint.lat];
         }
       }
@@ -452,7 +451,7 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
           console.error("MapLibre error:", e);
         });
 
-        if (restrictToGuwahati) map.setMaxBounds(GUWAHATI_BOUNDS as any);
+        if (restrictToGuwahati) map.setMaxBounds(GUWAHATI_MAP_BOUNDS as any);
       } catch (e) {
         console.error("Map initialization critical error:", e);
         if (isMounted) {
@@ -520,6 +519,7 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
         (window as any).__itmsRouteAlignStats = null;
       }
       routeAlignmentStateRef.current = createInitialAlignmentState();
+      onBusOutOfBounds?.(false);
       return;
     }
 
@@ -584,9 +584,27 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
       }
     }
 
-    const pos = restrictToGuwahati
-      ? clampLatLngToBounds(displayLat, displayLng)
-      : { lat: displayLat, lng: displayLng, heading: effectiveHeading };
+    const isOutOfBounds = restrictToGuwahati && !isWithinGuwahatiBounds(displayLat, displayLng);
+    onBusOutOfBounds?.(isOutOfBounds);
+
+    if (isOutOfBounds) {
+      // Never clamp an out-of-bounds bus marker to the map border; hide it so it
+      // doesn't float off-road at the edge of the Guwahati boundary.
+      if (busAnimationRef.current != null) {
+        cancelAnimationFrame(busAnimationRef.current);
+        busAnimationRef.current = null;
+      }
+      if (busMarkerRef.current) {
+        busMarkerRef.current.remove();
+        busMarkerRef.current = null;
+      }
+      if (typeof window !== 'undefined') {
+        (window as any).__itmsMarkerPosition = null;
+      }
+      return;
+    }
+
+    const pos = { lat: displayLat, lng: displayLng, heading: effectiveHeading };
 
     // E2E observability: expose the marker's target position so Playwright
     // can verify the rendered marker follows the accepted GPS state.
@@ -640,14 +658,19 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
     const all = [...points, { id: "adtu", ...ADTU_COORDS, kind: "university" as const, label: "AdtU Campus" }];
     markersRef.current.forEach(m => m.remove());
     markersRef.current.clear();
+    const outOfBoundsIds: string[] = [];
     all.forEach(p => {
-      const pos = restrictToGuwahati ? clampLatLngToBounds(p.lat, p.lng) : p;
+      if (restrictToGuwahati && !isWithinGuwahatiBounds(p.lat, p.lng)) {
+        outOfBoundsIds.push(p.id);
+        return;
+      }
       const m = new maplibregl.Marker({ element: makeMarkerEl(p.kind, theme, p.label) })
-        .setLngLat([pos.lng, pos.lat])
+        .setLngLat([p.lng, p.lat])
         .addTo(mapRef.current!);
       markersRef.current.set(p.id, m);
     });
-  }, [points, theme, mapLoaded, styleVersion]);
+    onPointsOutOfBounds?.(outOfBoundsIds);
+  }, [points, theme, mapLoaded, styleVersion, restrictToGuwahati, onPointsOutOfBounds]);
 
   if (fatal) return <div className="w-full h-full bg-slate-900 flex items-center justify-center text-white">Unavailable</div>;
 

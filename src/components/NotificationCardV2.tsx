@@ -73,8 +73,9 @@ function NotificationCardV2({
   const [loading, setLoading] = useState(false);
 
   const [didMarkAsRead, setDidMarkAsRead] = useState(false);
-  // Combine prop state with local state for instant UI updates
-  const isEffectiveRead = notification.isRead || didMarkAsRead;
+  const isSender = Boolean(currentUser?.uid && notification.sender?.userId === currentUser.uid);
+  // Combine prop state with local state for instant UI updates; senders never see unread indicators
+  const isEffectiveRead = isSender || notification.isRead || didMarkAsRead;
 
   const formatDate = (timestamp: any) => {
     if (!timestamp) return '';
@@ -290,7 +291,7 @@ function NotificationCardV2({
 
     const userRole = userData?.role || (currentUser?.email?.includes('admin') ? 'admin' : 'student');
 
-    if (userRole === 'admin' || userRole === 'moderator') return "Global Broadcast";
+    if (userRole === 'admin' || userRole === 'moderator') return "";
     if (userRole === 'student') return "Campus Notice";
     if (userRole === 'driver') return "Fleet Notice";
     return "General Notice";
@@ -330,159 +331,128 @@ function NotificationCardV2({
   return (
     <>
       <Card
-        className={`group relative flex flex-col overflow-hidden transition-colors duration-200 border-l-[6px] cursor-pointer ${!isEffectiveRead
-          ? `bg-gradient-to-br from-white to-${roleTheme.color}-50/40 dark:from-slate-800/60 dark:to-${roleTheme.color}-900/20 border-r border-t border-b border-${roleTheme.color}-200/50 dark:border-${roleTheme.color}-800/30`
-          : `bg-white dark:bg-[#0a0b14] shadow-sm hover:shadow-xl hover:dark:bg-slate-900 transition-colors shadow-black/5`} rounded-[24px] border ${roleTheme.border} dark:border-slate-800 hover:shadow-lg hover:shadow-${roleTheme.color}-500/10 transition-colors duration-200`}
-        style={{ borderLeftColor: `var(--role-${targetRole})` }}
+        className={`group relative flex flex-col overflow-hidden transition-colors duration-150 cursor-pointer rounded-xl border py-0 gap-0 ${!isEffectiveRead
+          ? 'bg-blue-50/40 dark:bg-blue-950/15 border-blue-200 dark:border-blue-900/50 hover:bg-blue-50/70 dark:hover:bg-blue-950/25'
+          : 'bg-[#F5F7F9] dark:bg-[#0d1117] border-slate-200 dark:border-slate-800 hover:bg-slate-100/80 dark:hover:bg-slate-900/80'
+        }`}
         onClick={() => {
           setIsViewDialogOpen(true);
           if (!isEffectiveRead) handleMarkAsRead(true);
         }}
       >
-        <CardContent className="p-0">
-          <div className="p-5 space-y-4 pt-0">
-            {/* Header: Type & Metadata */}
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className={`p-2.5 rounded-xl bg-gradient-to-br ${roleTheme.accent} text-white shadow-lg overflow-hidden relative`}>
-                  <ThemeIcon className="h-4 w-4 relative z-10" />
-                </div>
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className={`text-[11px] font-black uppercase tracking-[0.12em] bg-clip-text text-transparent bg-gradient-to-r ${roleTheme.accent}`}>
-                      {isFeedbackIssue ? "Issues" : isRenewalRequest ? "Request" : notification.type}
-                    </span>
-                    <Badge variant="outline" className={`h-4.5 text-[9px] font-bold px-1.5 ${themeClasses.badgeOutline}`}>
-                      {displayLabel}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-bold">
-                    <Clock className="h-3 w-3" />
-                    {formatDate(notification.createdAt)}
-                  </div>
-                </div>
+        <CardContent className="px-4 py-3 space-y-2">
+          {/* Header: Type, Time & Actions */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className={`p-2 rounded-lg bg-gradient-to-br ${roleTheme.accent} text-white shrink-0`}>
+                <ThemeIcon className="h-3.5 w-3.5" />
               </div>
-
-              <div className="flex items-center gap-2">
-                {!isEffectiveRead && (
-                  <span className={`flex h-2 w-2 rounded-full ${themeClasses.dot}`} />
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="text-xs font-semibold text-blue-700 dark:text-blue-400">
+                  {isFeedbackIssue
+                    ? "Issues"
+                    : isRenewalRequest
+                      ? "Request"
+                      : notification.type.charAt(0).toUpperCase() + notification.type.slice(1).toLowerCase()}
+                </span>
+                {displayLabel && (
+                  <Badge variant="outline" className={`h-5 text-[11px] font-medium px-2 ${themeClasses.badgeOutline}`}>
+                    {displayLabel}
+                  </Badge>
                 )}
-                {(notification.canEdit || notification.canDeleteGlobally) && (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-                      <Button variant="ghost" size="icon" className="h-9 w-9 rounded-2xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
-                        <MoreVertical className="h-4 w-4" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-56 rounded-[20px] border-slate-200/50 dark:border-slate-800/50 shadow-2xl bg-white dark:bg-slate-950 p-1.5">
-                      <DropdownMenuItem className="py-2.5 rounded-xl font-bold text-xs cursor-pointer focus:bg-slate-100 dark:focus:bg-slate-900 transition-colors" onClick={() => {
-                        setIsViewDialogOpen(true);
-                        if (!isEffectiveRead) handleMarkAsRead(true);
-                      }}>
-                        <Eye className="h-4 w-4 mr-3 text-slate-500" /> View Detailed Broadcast
-                      </DropdownMenuItem>
-                      {!isEffectiveRead && (
-                        <DropdownMenuItem className="py-2.5 rounded-xl font-bold text-xs cursor-pointer focus:bg-blue-50 dark:focus:bg-blue-900/40 text-blue-600 transition-colors" onClick={(e) => {
-                          e.stopPropagation();
-                          handleMarkAsRead();
-                        }}>
-                          <CheckCheck className="h-4 w-4 mr-3" /> Acknowledge Message
-                        </DropdownMenuItem>
-                      )}
-                      {notification.canEdit && (
-                        <DropdownMenuItem className="py-2.5 rounded-xl font-bold text-xs cursor-pointer focus:bg-amber-50 dark:focus:bg-amber-900/40 text-amber-600 transition-colors" onClick={(e) => {
-                          e.stopPropagation();
-                          setIsEditDialogOpen(true);
-                        }}>
-                          <Edit className="h-4 w-4 mr-3" /> Edit Announcement
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuSeparator className="my-1.5" />
-                      {notification.canDeleteGlobally && (
-                        <DropdownMenuItem
-                          className="py-2.5 rounded-xl font-bold text-xs cursor-pointer text-red-600 focus:bg-red-600 focus:text-white transition-colors"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setIsDeleteDialogOpen(true);
-                          }}
-                        >
-                          <Trash2 className="h-4 w-4 mr-3" /> Delete Globally
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-              </div>
-            </div>
-
-            {/* Title: The Core Focus */}
-            <div className="space-y-1.5 sm:space-y-2">
-              <h3 className={`text-[18px] sm:text-[17px] font-extrabold leading-[1.3] tracking-tight break-all line-clamp-1 ${!isEffectiveRead ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-300'}`}>
-                {notification.title}
-              </h3>
-              <p className={`text-[14px] sm:text-[13px] leading-relaxed font-medium line-clamp-2 break-all ${isEffectiveRead ? 'text-slate-500/80' : 'text-slate-600 dark:text-slate-400'}`}>
-                {notification.content}
-              </p>
-            </div>
-
-            {/* Footer Information */}
-            <div className="pt-4 flex items-center justify-between border-t border-slate-100/60 dark:border-slate-800/40">
-              <div className="flex items-center gap-2.5 group/sender">
-                <div className={`h-8 w-8 rounded-full bg-gradient-to-br ${roleTheme.accent} p-[1.5px]`}>
-                  <div className="h-full w-full rounded-full bg-white dark:bg-slate-900 flex items-center justify-center">
-                    <User className={`h-3.5 w-3.5 text-${roleTheme.color}-500`} />
-                  </div>
-                </div>
-                <div className="flex flex-col">
-                  {isRenewalRequest ? (
-                    <span className="text-[12px] sm:text-[11px] font-black text-slate-800 dark:text-slate-100 leading-none tracking-tight">Student name : {notification.sender.userName}</span>
-                  ) : (
-                    <>
-                      <span className="text-[12px] sm:text-[11px] font-black text-slate-800 dark:text-slate-100 leading-none tracking-tight">{notification.sender.userName}</span>
-                      <div className="flex items-center gap-1.5 mt-1">
-                        <Badge variant="secondary" className="h-4 text-[8px] sm:text-[7px] font-black uppercase tracking-widest px-1.5 sm:px-1 bg-slate-100 dark:bg-slate-800 text-slate-500">
-                          {notification.sender.userRole}
-                        </Badge>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {expiryDisplay && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-orange-50/60 dark:bg-orange-950/20 text-orange-600 dark:text-orange-400 border border-orange-100/40 dark:border-orange-900/20 transition-all hover:scale-105">
+                <span className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                   <Clock className="h-3 w-3" />
-                  <span className="text-[10px] font-black uppercase tracking-wider">{expiryDisplay}</span>
-                </div>
+                  {formatDate(notification.createdAt)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!isEffectiveRead && (
+                <span className={`flex h-2 w-2 rounded-full ${themeClasses.dot}`} />
+              )}
+              {(notification.canEdit || notification.canDeleteGlobally) && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
+                    <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer">
+                      <MoreVertical className="h-4 w-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-52 rounded-xl border-slate-200 dark:border-slate-800 shadow-lg bg-white dark:bg-slate-950 p-1">
+                    <DropdownMenuItem className="py-2 rounded-lg font-medium text-xs cursor-pointer focus:bg-slate-100 dark:focus:bg-slate-900" onClick={() => {
+                      setIsViewDialogOpen(true);
+                      if (!isEffectiveRead) handleMarkAsRead(true);
+                    }}>
+                      <Eye className="h-3.5 w-3.5 mr-2.5 text-slate-500" /> View details
+                    </DropdownMenuItem>
+                    {!isEffectiveRead && (
+                      <DropdownMenuItem className="py-2 rounded-lg font-medium text-xs cursor-pointer focus:bg-blue-50 dark:focus:bg-blue-900/40 text-blue-600" onClick={(e) => {
+                        e.stopPropagation();
+                        handleMarkAsRead();
+                      }}>
+                        <CheckCheck className="h-3.5 w-3.5 mr-2.5" /> Mark as read
+                      </DropdownMenuItem>
+                    )}
+                    {notification.canEdit && (
+                      <DropdownMenuItem className="py-2 rounded-lg font-medium text-xs cursor-pointer focus:bg-amber-50 dark:focus:bg-amber-900/40 text-amber-600" onClick={(e) => {
+                        e.stopPropagation();
+                        setIsEditDialogOpen(true);
+                      }}>
+                        <Edit className="h-3.5 w-3.5 mr-2.5" /> Edit
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator className="my-1" />
+                    {notification.canDeleteGlobally && (
+                      <DropdownMenuItem
+                        className="py-2 rounded-lg font-medium text-xs cursor-pointer text-red-600 focus:bg-red-50 focus:text-red-700 dark:focus:bg-red-950/40 dark:focus:text-red-400"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsDeleteDialogOpen(true);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 mr-2.5" /> Delete
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
             </div>
           </div>
 
-          {/* Detailed View Link for Unread */}
-          {!isEffectiveRead && (
-            <button
-              onClick={() => {
-                setIsViewDialogOpen(true);
-                // Skip refresh to prevent closing
-                if (!isEffectiveRead) handleMarkAsRead(true);
-              }}
-              className={`w-full py-3.5 bg-gradient-to-r ${roleTheme.accent} hover:brightness-110 active:scale-[0.98] text-[11px] font-black text-white uppercase tracking-[0.2em] transition-all shadow-lg overflow-hidden relative group/btn`}
-            >
-              <div className="absolute inset-0 bg-white/20 translate-x-[-100%] group-hover/btn:translate-x-[100%] transition-transform duration-1000 ease-in-out" />
-              Open Full Broadcast
-            </button>
-          )}
-        </CardContent>
+          {/* Title & Concise Preview */}
+          <div className="space-y-1">
+            <h3 className={`text-[15px] font-semibold leading-snug line-clamp-1 ${!isEffectiveRead ? 'text-slate-900 dark:text-white' : 'text-slate-800 dark:text-slate-200'}`}>
+              {notification.title}
+            </h3>
+            <p className="text-[13px] leading-relaxed text-slate-600 dark:text-slate-400 line-clamp-1">
+              {notification.content}
+            </p>
+          </div>
 
-        <style jsx>{`
-            :root {
-                --role-student: #6366f1;
-                --role-driver: #10b981;
-                --role-moderator: #a855f7;
-                --role-admin: #f43f5e;
-                --role-all: #2563eb;
-            }
-        `}</style>
+          {/* Footer: Sender & Expiry */}
+          <div className="pt-2 flex items-center justify-between gap-3 border-t border-slate-200/70 dark:border-slate-800/70">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="h-6 w-6 rounded-full bg-blue-100 dark:bg-blue-950/60 flex items-center justify-center shrink-0">
+                <User className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+              </div>
+              <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                {isRenewalRequest ? `Student: ${notification.sender.userName}` : notification.sender.userName}
+              </span>
+              {!isRenewalRequest && notification.sender.userRole && (
+                <Badge variant="secondary" className="h-4.5 text-[10px] font-medium px-1.5 bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 capitalize">
+                  {notification.sender.userRole.toLowerCase()}
+                </Badge>
+              )}
+            </div>
+
+            {expiryDisplay && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/20 text-orange-700 dark:text-orange-400 border border-orange-200/60 dark:border-orange-900/30 shrink-0">
+                <Clock className="h-3 w-3" />
+                <span className="text-[11px] font-medium">{expiryDisplay}</span>
+              </div>
+            )}
+          </div>
+        </CardContent>
       </Card>
 
       {/* Enhanced View Dialog */}
@@ -524,7 +494,7 @@ function NotificationCardV2({
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-1.5">
                       <Badge className={`${themeClasses.badgeBg} text-white font-black px-1.5 sm:px-1.5 py-0.5 sm:py-0.5 text-[8px] sm:text-[8px] tracking-wider border-0 shadow-sm`}>
-                        {isFeedbackIssue ? "ISSUES" : isRenewalRequest ? "REQUEST" : notification.type.toUpperCase()}
+                        {isFeedbackIssue ? "Issues" : isRenewalRequest ? "Request" : notification.type.charAt(0).toUpperCase() + notification.type.slice(1).toLowerCase()}
                       </Badge>
                       {!isEffectiveRead && (
                         <Badge variant="default" className="bg-blue-600 text-[8px] sm:text-[8px] font-black px-1.5 py-0.5 uppercase animate-pulse shadow-sm">New</Badge>
@@ -544,11 +514,11 @@ function NotificationCardV2({
                   </div>
                   <div className="hidden sm:block">
                     {isRenewalRequest ? (
-                      <p className="text-[8px] sm:text-[10px] font-black text-slate-900 dark:text-white leading-tight uppercase tracking-tight">Student name : {notification.sender.userName}</p>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">Student name: {notification.sender.userName}</p>
                     ) : (
                       <>
-                        <p className="text-[8px] sm:text-[10px] font-black text-slate-900 dark:text-white leading-tight uppercase tracking-tight">{notification.sender.userName}</p>
-                        <p className={`text-[6px] sm:text-[7px] text-${roleTheme.color}-600 dark:text-${roleTheme.color}-400 font-black uppercase tracking-widest`}>{notification.sender.userRole}</p>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">{notification.sender.userName}</p>
+                        <p className={`text-[10px] text-${roleTheme.color}-600 dark:text-${roleTheme.color}-400 font-medium capitalize`}>{notification.sender.userRole}</p>
                       </>
                     )}
                   </div>
@@ -666,9 +636,9 @@ function NotificationCardV2({
                       <div className={`px-2.5 sm:px-4 py-2 sm:py-3 bg-gradient-to-r ${roleTheme.accent} text-white flex items-center justify-between`}>
                         <div className="flex items-center gap-1.5 sm:gap-2">
                           <MapPin className="h-3 w-3 sm:h-4 sm:w-4" />
-                          <span className="text-[8px] sm:text-[10px] font-black uppercase tracking-[0.1em] sm:tracking-[0.2em]">Dropoff Matrix</span>
+                          <span className="text-xs font-semibold">Dropoff matrix</span>
                         </div>
-                        <Badge variant="outline" className="text-[6px] sm:text-[8px] font-black border-white/20 text-white bg-white/10 uppercase tracking-wide sm:tracking-widest">{matrixData.length} Buses</Badge>
+                        <Badge variant="outline" className="text-[10px] font-semibold border-white/20 text-white bg-white/10">{matrixData.length} buses</Badge>
                       </div>
 
                       {/* Mobile: Compact Card Layout, Desktop: Table */}
@@ -676,9 +646,9 @@ function NotificationCardV2({
                         <table className="w-full text-left border-collapse">
                           <thead>
                             <tr className="bg-slate-50/50 dark:bg-slate-800/30 border-b border-slate-200/40 dark:border-slate-800/40">
-                              <th className="px-4 py-3 text-[9px] font-black uppercase tracking-widest text-slate-500 whitespace-nowrap">Service Vehicle</th>
-                              <th className="px-4 py-3 text-[9px] font-black uppercase tracking-widest text-slate-500 whitespace-nowrap">Assigned Route</th>
-                              <th className="px-4 py-3 text-[9px] font-black uppercase tracking-widest text-slate-500">Coverage & Stops</th>
+                              <th className="px-4 py-3 text-xs font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">Service vehicle</th>
+                              <th className="px-4 py-3 text-xs font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">Assigned route</th>
+                              <th className="px-4 py-3 text-xs font-semibold text-slate-600 dark:text-slate-400">Coverage & stops</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100/50 dark:divide-slate-800/50">
@@ -696,7 +666,7 @@ function NotificationCardV2({
                                 <td className="px-4 py-4">
                                   <div className="flex flex-col">
                                     <span className="text-[13px] font-extrabold text-slate-900 dark:text-slate-100 whitespace-nowrap">{row.routeName}</span>
-                                    <span className="text-[8px] font-bold text-slate-400 uppercase tracking-tighter">Verified Schedule</span>
+                                    <span className="text-[10px] font-medium text-slate-500">Verified schedule</span>
                                   </div>
                                 </td>
                                 <td className="px-4 py-4">
@@ -754,7 +724,7 @@ function NotificationCardV2({
                   <div className="flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-orange-50/80 dark:bg-orange-950/20 text-orange-600 dark:text-orange-400 border border-orange-100/50 dark:border-orange-900/30 w-full sm:w-auto shadow-sm">
                     <Clock className="h-3.5 w-3.5" />
                     <div className="flex flex-col">
-                      <span className="text-[7px] font-black uppercase tracking-[0.1em] leading-none mb-0.5 opacity-70">Expires On</span>
+                      <span className="text-[10px] font-medium leading-none mb-0.5 opacity-70">Expires on</span>
                       <span className="text-px[10px] font-black">{expiryDisplay}</span>
                     </div>
                   </div>
@@ -763,14 +733,14 @@ function NotificationCardV2({
                 {!isFeedbackIssue && (
                   <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800/50 text-slate-500 border border-slate-200/50 dark:border-slate-700/50 w-full sm:w-auto shadow-sm">
                     <div className={`h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]`} />
-                    <span className="text-[9px] font-black uppercase tracking-[0.1em] text-emerald-600 dark:text-emerald-400">Official Broadcast</span>
+                    <span />
                   </div>
                 )}
               </div>
 
               <Button
                 onClick={() => setIsViewDialogOpen(false)}
-                className={`w-full sm:w-auto h-11 px-8 bg-slate-900 dark:bg-slate-50 text-white dark:text-slate-900 font-black text-[10px] uppercase tracking-[0.2em] rounded-xl transition-all hover:scale-105 active:scale-95 shadow-lg`}
+                className={`w-full sm:w-auto h-10 px-6 bg-slate-900 dark:bg-slate-50 text-white dark:text-slate-900 font-semibold text-xs rounded-lg transition-colors`}
               >
                 Close View
               </Button>
@@ -801,10 +771,10 @@ function NotificationCardV2({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="mt-6 flex flex-col sm:flex-row gap-3 w-full">
-            <AlertDialogCancel className="w-full sm:w-1/2 font-black text-[10px] uppercase tracking-widest rounded-xl border-slate-200 h-11 hover:bg-slate-50 transition-all">Abort Action</AlertDialogCancel>
+            <AlertDialogCancel className="w-full sm:w-1/2 font-semibold text-xs rounded-lg border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 h-10 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors">Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => onDeleteGlobally?.(notification.id)}
-              className="w-full sm:w-1/2 bg-red-600 hover:bg-red-700 text-white font-black text-[10px] uppercase tracking-[0.2em] rounded-xl h-11 shadow-lg shadow-red-500/20 active:scale-95 transition-all"
+              className="w-full sm:w-1/2 bg-red-600 hover:bg-red-700 text-white font-semibold text-xs rounded-lg h-10 transition-colors"
             >
               Confirm Deletion
             </AlertDialogAction>

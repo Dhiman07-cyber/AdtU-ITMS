@@ -1,6 +1,8 @@
 import { sessionManager } from './session-manager';
 import { connectionRegistry } from './connection-registry';
 import { subscriptionManager } from './subscription-manager';
+import { adminAuth } from '../src/lib/firebase-admin';
+import { redisClient } from './redis-client';
 
 export interface HealthStatus {
   status: 'ok' | 'degraded' | 'down';
@@ -17,7 +19,7 @@ export interface HealthStatus {
   dependencies?: {
     firebase: 'ok' | 'missing_credentials';
     supabase: 'ok' | 'missing_credentials';
-    redis: 'ok' | 'not_configured';
+    redis: 'ok' | 'not_configured' | 'unavailable';
   };
   draining?: boolean;
   drainElapsedMs?: number;
@@ -40,14 +42,15 @@ export class HealthService {
 
   private deps() {
     return {
-      firebase: (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY)
+      firebase: adminAuth
         ? 'ok' as const
         : 'missing_credentials' as const,
-      supabase: (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+      supabase: ((process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL) &&
+        (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY))
         ? 'ok' as const
         : 'missing_credentials' as const,
       redis: process.env.REDIS_URL
-        ? 'ok' as const
+        ? (redisClient.isReady() && redisClient.isSubscriptionReady() ? 'ok' as const : 'unavailable' as const)
         : 'not_configured' as const,
     };
   }
@@ -90,10 +93,11 @@ export class HealthService {
       };
     }
     const d = this.deps();
-    const credsMissing = d.firebase === 'missing_credentials' || d.supabase === 'missing_credentials';
+    const dependencyUnavailable =
+      d.firebase === 'missing_credentials' || d.supabase === 'missing_credentials' || d.redis !== 'ok';
     return {
       ...base,
-      status: credsMissing ? 'degraded' : 'ok',
+      status: dependencyUnavailable ? 'degraded' : 'ok',
       dependencies: d,
     };
   }

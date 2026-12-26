@@ -244,113 +244,15 @@ describe('ADTU ITMS — 24-Hour & Chaos Endurance Verification Suite', () => {
       await setRedisFlagsHydrated(busId);
     });
 
-    it('auto-acknowledges a raised flag within 600m and updates both Redis and DB', async () => {
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          in: vi.fn().mockResolvedValue({ data: null, error: null }),
-        })),
-      }));
-
-      mockFrom.mockImplementation((table: string) => {
-        if (table === 'waiting_flags') {
-          return { update: mockUpdate };
-        }
-        return { select: vi.fn() };
-      });
-
-      // 1. Seed active flag 500m ahead of bus
+    it('does not let a legacy flag drive an unscoped GPS transition', async () => {
       await setRedisActiveFlag(busId, {
-        flagId,
-        busId,
-        routeId: 'route_khanapara',
-        tripId: 'trip_1',
-        studentUid: 'student_999',
-        studentName: 'Ananya Sharma',
-        stopName: 'Khanapara Junction',
-        lat: 26.1120,
-        lng: 91.8020,
-        routeProgressMeters: 5100, // Flag at 5100m
-        ackSent: false,
-        createdAt: Date.now(),
+        flagId, busId, routeId: 'route_khanapara', tripId: 'trip_1', studentUid: 'student_999',
+        studentName: 'Student', stopName: 'Stop', lat: 26.112, lng: 91.802,
+        routeProgressMeters: 5100, ackSent: false, createdAt: Date.now(),
       });
-
-      // 2. Bus is at routeProgressMeters = 4600m (500m ahead)
-      await processWaitingFlagsOnGpsTick({
-        busId,
-        routeId: 'route_khanapara',
-        lat: 26.1100,
-        lng: 91.8000,
-      });
-
-      // Assert Redis flag status updated to ackSent = true
-      const flags = await getRedisActiveFlags(busId);
-      const flag = flags[flagId];
-      expect(flag).toBeDefined();
-      expect(flag?.ackSent).toBe(true);
-
-      // Assert PostgreSQL update was dispatched with status: 'acknowledged', ack_sent: true
-      expect(mockUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          status: 'acknowledged',
-          ack_sent: true,
-        })
-      );
-    });
-
-    it('never overwrites status "boarded" with "expired" when bus passes by (>200m)', async () => {
-      let constrainedStatusFilter: string[] = [];
-
-      const mockIn = vi.fn((field: string, values: string[]) => {
-        if (field === 'status') {
-          constrainedStatusFilter = values;
-        }
-        return Promise.resolve({ data: null, error: null });
-      });
-
-      const mockEq = vi.fn(() => ({
-        in: mockIn,
-      }));
-
-      const mockUpdate = vi.fn(() => ({
-        eq: mockEq,
-      }));
-
-      mockFrom.mockImplementation((table: string) => {
-        if (table === 'waiting_flags') {
-          return { update: mockUpdate };
-        }
-        return { select: vi.fn() };
-      });
-
-      // Seed flag at 4000m (bus has already moved to 4600m, so distance = -600m past stop)
-      await setRedisActiveFlag(busId, {
-        flagId,
-        busId,
-        routeId: 'route_khanapara',
-        tripId: 'trip_1',
-        studentUid: 'student_999',
-        studentName: 'Ananya Sharma',
-        stopName: 'Khanapara Junction',
-        lat: 26.1050,
-        lng: 91.7950,
-        routeProgressMeters: 4000,
-        ackSent: true,
-        createdAt: Date.now(),
-      });
-
-      // Bus is at 4600m -> signedAheadMeters = 4000 - 4600 = -600m (< -200m pass-by threshold)
-      await processWaitingFlagsOnGpsTick({
-        busId,
-        routeId: 'route_khanapara',
-        lat: 26.1100,
-        lng: 91.8000,
-      });
-
-      // Verify that the database update query strictly constrained status to ['raised', 'waiting', 'acknowledged']
-      // protecting 'boarded' and 'cancelled' rows from being corrupted to 'expired'
-      expect(constrainedStatusFilter).toEqual(['raised', 'waiting', 'acknowledged']);
-      expect(constrainedStatusFilter).not.toContain('boarded');
-      expect(constrainedStatusFilter).not.toContain('cancelled');
+      await processWaitingFlagsOnGpsTick({ busId, routeId: 'route_khanapara', lat: 26.11, lng: 91.8 });
+      expect((await getRedisActiveFlags(busId))[flagId]?.ackSent).toBe(false);
+      expect(mockFrom).not.toHaveBeenCalled();
     });
   });
 

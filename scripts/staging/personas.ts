@@ -34,8 +34,8 @@ async function ensureAuthUser(email: string, displayName: string): Promise<strin
 
 async function seed(opts: { drivers: number; students: number }) {
   const sb = supabase();
-  const namePool = (await sb.from('routes').select('id, stops').eq('id', 'route_1').single()).data?.stops
-    ?.map((s: any) => s.name) ?? ['AdtU Campus', 'Garchuk', 'Boragaon'];
+  const stops = (await sb.from('routes').select('id, stops').eq('id', 'route_1').single()).data?.stops ?? [];
+  const firstStop = stops[0]?.name ?? 'AdtU Campus';
 
   const buses: PersonaSet['buses'] = [];
   const routes: PersonaSet['routes'] = [];
@@ -49,7 +49,7 @@ async function seed(opts: { drivers: number; students: number }) {
     const busId = BUS_ID(i);
 
     const { error: rErr } = await sb.from('routes').upsert({
-      id: routeId, route_name: `Staging Route ${pad(i)}`, stops: namePool, status: 'active',
+      id: routeId, route_name: `Staging Route ${pad(i)}`, stops,
     }, { onConflict: 'id' });
     if (rErr) throw new Error(`route ${routeId}: ${rErr.message}`);
     routes.push({ id: routeId });
@@ -89,7 +89,7 @@ async function seed(opts: { drivers: number; students: number }) {
     const { error: sErr } = await sb.from('student_profiles').upsert({
       uid, email: studentEmail(i), full_name: `Staging Student ${pad(i)}`,
       enrollment_id: `STG-STU-${pad(i)}`, bus_id: bus.id, route_id: bus.routeId,
-      stop_name: namePool[0], shift: 'Morning', status: 'active',
+      stop_name: firstStop, shift: 'Morning', status: 'active',
       faculty: 'STAGING', department: 'STAGING',
       valid_until: validUntil, session_start_year: new Date().getFullYear(), session_end_year: new Date().getFullYear() + 1,
       updated_at: now,

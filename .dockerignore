@@ -26,6 +26,8 @@ coverage
 security-tools
 artifacts
 e2e
+scripts/staging/.personas.json
+reports/staging
 supabase
 terraform
 alertmanager

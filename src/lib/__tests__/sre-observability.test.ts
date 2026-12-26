@@ -1,11 +1,51 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { sloEngine, SLO_CATALOGUE } from '../observability/sre/slo-engine';
 import { errorBudgetTracker } from '../observability/sre/error-budget';
-import { incidentManager } from '../observability/sre/incident-framework';
+import { classifyIncident, incidentManager } from '../observability/sre/incident-framework';
+import { logger } from '../observability/logger';
 import { maintenanceManager } from '../observability/sre/maintenance-mode';
 import { anomalyDetector } from '../observability/sre/anomaly-detector';
 
 describe('SRE Platform Framework', () => {
+  it.each([
+    [{ criticalIntegrityImpact: true }, 'P0'],
+    [{ widespreadCoreLoss: true }, 'P0'],
+    [{ widespreadCoreLoss: true, safeFallbackAvailable: true }, 'P1'],
+    [{ majorWorkflowDegradation: true }, 'P1'],
+    [{ limitedFunctionalDegradation: true }, 'P2'],
+    [{}, 'P3'],
+  ] as const)('classifies operator-assessed impact %j as %s', (impact, severity) => {
+    expect(classifyIncident({
+      criticalIntegrityImpact: false,
+      widespreadCoreLoss: false,
+      safeFallbackAvailable: false,
+      majorWorkflowDegradation: false,
+      limitedFunctionalDegradation: false,
+      ...impact,
+    })).toBe(severity);
+  });
+
+  it('logs manual escalation with proposed acknowledgement and update targets', () => {
+    const log = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const incident = incidentManager.triggerIncident('Fleet GPS degraded', 'P1', 'REALTIME', [], ['relay']);
+      expect(log).toHaveBeenCalledWith('sre_incident_framework', 'incident_declared', expect.objectContaining({
+        incidentId: incident.id,
+        escalation: expect.objectContaining({
+          delivery: 'manual',
+          targetsApproved: false,
+          acknowledgementTargetMinutes: 15,
+          updateIntervalMinutes: 30,
+          containmentTargetMinutes: null,
+          recoveryTargetMinutes: null,
+        }),
+      }));
+      incidentManager.updateStatus(incident.id, 'RESOLVED');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('should calculate Error Budget correctly for 99.9% target with 100.0% current SLI', () => {
     const slo = SLO_CATALOGUE.find(s => s.id === 'slo-platform-availability')!;
     const status = sloEngine.calculateErrorBudget(slo, 100.0);

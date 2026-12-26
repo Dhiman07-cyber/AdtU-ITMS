@@ -6,9 +6,8 @@ import * as Notification from '@/domains/notification';
 import { invalidateStudentAssignment } from '@/domains/student';
 import { deleteUserAndData } from '@/lib/cleanup-helpers';
 import { isSeatReleaseAtSoftBlockEnabled, wasSeatReleased } from '@/lib/config/capacity-flags';
-import { getDeadlineConfig } from '@/lib/deadline-config-service';
+import { resolveCurrentAcademicPolicyRevision, validateAcademicPolicy } from '@/domains/calendar/services/academic-policy.service';
 import { adminReconcileBusLoads } from '@/lib/services/admin-reconcile-bus-loads';
-import { getCurrentSessionStartYear } from '@/lib/services/session-activation.service';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
 import { shouldBlockAccessFromStoredDates, shouldHardDeleteFromStoredDates } from '@/lib/utils/renewal-utils';
@@ -48,16 +47,8 @@ export async function GET(request: NextRequest) {
         const MAX_STUDENTS_TIME_MS = 240_000;
         const PAGE_SIZE = 100;
 
-        // Load deadline config dynamically from Firestore
-        const config = await getDeadlineConfig() as any;
-
         console.log(`🔄 Running Automated Cleanup Cron Job`);
-        // Handle config.softBlock potentially being undefined or different structure if casting failed
-        const softBlockStr = config.softBlock ? `${config.softBlock.month + 1}/${config.softBlock.day}` : 'Unknown';
-        const hardDeleteStr = config.hardDelete ? `${config.hardDelete.month + 1}/${config.hardDelete.day}` : 'Unknown';
-
-        console.log(`   Config: SoftBlock=${softBlockStr}, HardDelete=${hardDeleteStr}`);
-        console.log(`   Using PRE-STORED softBlock/hardBlock dates from student documents`);
+        console.log(`   Using each student's stored lifecycle dates and pinned academic policy`);
 
         // 2. Query target students from PostgreSQL (canonical source) via Domain using Keyset Pagination (CRON-04)
         const results = {
@@ -131,9 +122,21 @@ export async function GET(request: NextRequest) {
                 let softBlockStr = studentData.softBlock;
                 let hardBlockStr = studentData.hardBlock;
 
+                if (!Number.isInteger(Number(studentData.sessionEndYear)) || Number(studentData.sessionEndYear) < 2000) {
+                    console.warn(`🛡️ SAFETY CANCELLED: Student ${uid} has no valid sessionEndYear. Skipping lifecycle cleanup.`);
+                    continue;
+                }
+
                 if ((!softBlockStr || !hardBlockStr) && validUntilStr) {
-                    // Compute from validUntil date (the single source of truth) with dynamic configuration
-                    const blockDates = computeBlockDatesFromValidUntil(validUntilStr, config);
+                    const policy = studentData.academicPolicySnapshot;
+                    if (!validateAcademicPolicy(policy)) {
+                        const msg = `Student ${uid} has missing or invalid pinned academic policy; lifecycle dates were not guessed.`;
+                        results.errors.push(msg);
+                        results.softBlockErrors.push(msg);
+                        continue;
+                    }
+                    // Legacy stored dates are reconstructed only from this student's immutable policy snapshot.
+                    const blockDates = computeBlockDatesFromValidUntil(validUntilStr, policy);
 
                     // Update student document with computed block dates in PostgreSQL
                     await updateStudent(uid, {
@@ -158,15 +161,13 @@ export async function GET(request: NextRequest) {
                     sessionEndYear: studentData.sessionEndYear
                 };
 
-                // SAFETY CHECK: Skip students without sessionEndYear (likely new/incomplete)
-                if (!studentData.sessionEndYear) {
-                    console.warn(`🛡️ SAFETY CANCELLED: Student ${uid} has no sessionEndYear. Likely new student - skipping deletion.`);
-                    continue;
-                }
-                
-                // Check using optimized stored-date functions with dynamic config override
-                const needsSoftBlock = shouldBlockAccessFromStoredDates(studentCheckData, null, config);
-                const needsHardDelete = shouldHardDeleteFromStoredDates(studentCheckData, null, config);
+                // Stored lifecycle dates need no live/global settings. If a date is absent,
+                // the required policy snapshot was validated above before reconstruction.
+                const studentPolicy = validateAcademicPolicy(studentData.academicPolicySnapshot)
+                    ? studentData.academicPolicySnapshot
+                    : undefined;
+                const needsSoftBlock = shouldBlockAccessFromStoredDates(studentCheckData, null, studentPolicy);
+                const needsHardDelete = shouldHardDeleteFromStoredDates(studentCheckData, null, studentPolicy);
                 // --- HARD DELETE EXECUTION ---
                 if (needsHardDelete) {
                     // CRON-02 Re-read fresh student state from PG to prevent destroying a newly renewed or reactivated student
@@ -184,7 +185,10 @@ export async function GET(request: NextRequest) {
                         status: freshStudent.status || studentData.status,
                         sessionEndYear: freshStudent.sessionEndYear || studentData.sessionEndYear
                     };
-                    const freshNeedsHardDelete = shouldHardDeleteFromStoredDates(freshCheckData, null, config);
+                    const freshPolicy = validateAcademicPolicy(freshStudent.academicPolicySnapshot)
+                        ? freshStudent.academicPolicySnapshot
+                        : studentPolicy;
+                    const freshNeedsHardDelete = shouldHardDeleteFromStoredDates(freshCheckData, null, freshPolicy);
                     if (!freshNeedsHardDelete || freshStudent.status === 'active') {
                         console.warn(`🛡️ SAFETY ABORT (CRON-02): Student ${uid} state changed to ${freshStudent.status} or renewed (${freshValidUntil}). Skipping deletion.`);
                         continue;
@@ -198,13 +202,13 @@ export async function GET(request: NextRequest) {
                     
                     // SAFETY CHECK: Verify student is actually expired (Fail-closed on missing or malformed timestamp)
                     const today = new Date();
-                    if (!validUntilStr) {
+                    if (!freshValidUntil) {
                         console.warn(`🛡️ SAFETY CANCELLED: Student ${uid} has missing/null validUntil. Failing closed to prevent accidental deletion.`);
                         continue;
                     }
-                    const validUntilDate = new Date(validUntilStr);
+                    const validUntilDate = new Date(freshValidUntil);
                     if (isNaN(validUntilDate.getTime()) || validUntilDate > today) {
-                        console.warn(`🛡️ SAFETY CANCELLED: Student ${uid} has invalid or future validUntil (${validUntilStr}). Skipping deletion.`);
+                        console.warn(`🛡️ SAFETY CANCELLED: Student ${uid} has invalid or future validUntil (${freshValidUntil}). Skipping deletion.`);
                         continue;
                     }
                     
@@ -312,7 +316,10 @@ export async function GET(request: NextRequest) {
                             status: currentStatus,
                             sessionEndYear: freshStudent?.sessionEndYear || studentData.sessionEndYear
                         };
-                        const freshNeedsSoftBlock = shouldBlockAccessFromStoredDates(freshCheckData, null, config);
+                        const freshPolicy = validateAcademicPolicy(freshStudent.academicPolicySnapshot)
+                            ? freshStudent.academicPolicySnapshot
+                            : studentPolicy;
+                        const freshNeedsSoftBlock = shouldBlockAccessFromStoredDates(freshCheckData, null, freshPolicy);
 
                         if (currentStatus !== 'active' || !freshNeedsSoftBlock) {
                             didBlock = false;
@@ -512,22 +519,32 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        // Tier B — operational visibility. Surface the run summary (and any healed
-        //   drift) into the audit stream so admins can SEE what the cron did without
-        //   reading server logs. Best-effort with audit_failure capture on write loss.
-        await createAuditEvent({
-            action: 'cron_cleanup_expired_students_completed',
-            actor_id: SYSTEM_ACTOR.id,
-            actor_name: SYSTEM_ACTOR.name,
-            actor_role: SYSTEM_ACTOR.role,
-            target_id: 'cron:cleanup-expired-students',
-            target_type: 'cron',
-            target_name: '',
-            category: 'system',
-            summary: 'Cron cleanup completed',
-            severity: 'medium',
-            metadata: { results, upcomingApplications: upcomingResults, reconciliation, reason: 'scheduled_run' },
-        });
+        // Only persist an audit event when students were actually affected or errors occurred.
+        const hasActionOrError =
+            results.softBlocked > 0 ||
+            results.hardDeleted > 0 ||
+            results.softBlockErrors.length > 0 ||
+            results.hardDeleteErrors.length > 0 ||
+            results.truncated ||
+            upcomingResults.expired > 0 ||
+            upcomingResults.reminded > 0 ||
+            upcomingResults.errors.length > 0 ||
+            Boolean((reconciliation as any)?.error);
+        if (hasActionOrError) {
+            await createAuditEvent({
+                action: 'cron_cleanup_expired_students_completed',
+                actor_id: SYSTEM_ACTOR.id,
+                actor_name: SYSTEM_ACTOR.name,
+                actor_role: SYSTEM_ACTOR.role,
+                target_id: 'cron:cleanup-expired-students',
+                target_type: 'cron',
+                target_name: 'Expired Students Cleanup',
+                category: 'system',
+                summary: `Cleanup processed ${results.softBlocked} soft-blocked, ${results.hardDeleted} hard-deleted`,
+                severity: results.softBlockErrors.length > 0 || results.hardDeleteErrors.length > 0 ? 'high' : 'medium',
+                metadata: { results, upcomingApplications: upcomingResults, reconciliation, reason: 'scheduled_run' },
+            });
+        }
 
         // Write the Soft Block Completion Marker to allow session activation to proceed.
         // As long as softBlockErrors is 0 and pagination was not truncated, soft-block completion succeeded
@@ -536,8 +553,9 @@ export async function GET(request: NextRequest) {
             console.warn(`⚠️ Soft Block completion marker NOT written due to ${results.softBlockErrors.length} soft-block error(s) or truncated run.`);
         } else {
             try {
-                const config = await getDeadlineConfig();
-                const currentSessionStartYear = getCurrentSessionStartYear(config);
+                const currentPolicy = await resolveCurrentAcademicPolicyRevision();
+                if (!currentPolicy) throw new Error('No unique published academic policy applies to the current session.');
+                const currentSessionStartYear = currentPolicy.academic_cycle_start_year;
                 await upsertMarker(`soft_block_completed_${currentSessionStartYear}`, {
                     completedAt: new Date().toISOString(),
                     softBlockedCount: results.softBlocked,

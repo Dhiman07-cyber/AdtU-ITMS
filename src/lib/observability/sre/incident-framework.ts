@@ -34,48 +34,59 @@ export interface IncidentRecord {
   runbookUrl?: string;
 }
 
+export interface IncidentImpact {
+  criticalIntegrityImpact: boolean;
+  widespreadCoreLoss: boolean;
+  safeFallbackAvailable: boolean;
+  majorWorkflowDegradation: boolean;
+  limitedFunctionalDegradation: boolean;
+}
+
+/** Classifies operator-assessed impact. Alert labels and categories alone do not set severity. */
+export function classifyIncident(impact: IncidentImpact): SeverityLevel {
+  if (impact.criticalIntegrityImpact || (impact.widespreadCoreLoss && !impact.safeFallbackAvailable)) {
+    return 'P0';
+  }
+  if (impact.widespreadCoreLoss || impact.majorWorkflowDegradation) return 'P1';
+  if (impact.limitedFunctionalDegradation) return 'P2';
+  return 'P3';
+}
+
 export interface EscalationPolicy {
   severity: SeverityLevel;
-  targetResponseTimeMinutes: number;
+  delivery: 'manual';
+  targetsApproved: false;
+  acknowledgementTargetMinutes: number;
+  updateIntervalMinutes: number;
+  containmentTargetMinutes: null;
+  recoveryTargetMinutes: null;
   primaryOwnerRole: string;
-  secondaryOwnerRole: string;
-  escalationChannel: string;
-  notifyLeadership: boolean;
+  backupOwnerRole: string;
+}
+
+function manualEscalation(
+  severity: SeverityLevel,
+  acknowledgementTargetMinutes: number,
+  updateIntervalMinutes: number,
+): EscalationPolicy {
+  return {
+    severity,
+    delivery: 'manual',
+    targetsApproved: false,
+    acknowledgementTargetMinutes,
+    updateIntervalMinutes,
+    containmentTargetMinutes: null,
+    recoveryTargetMinutes: null,
+    primaryOwnerRole: 'University-designated technical on-call',
+    backupOwnerRole: 'University-designated backup technical contact',
+  };
 }
 
 export const ESCALATION_MATRIX: Record<SeverityLevel, EscalationPolicy> = {
-  P0: {
-    severity: 'P0',
-    targetResponseTimeMinutes: 5,
-    primaryOwnerRole: 'On-Call Incident Commander / SRE Lead',
-    secondaryOwnerRole: 'Principal Systems Architect',
-    escalationChannel: '#incidents-p0-critical',
-    notifyLeadership: true
-  },
-  P1: {
-    severity: 'P1',
-    targetResponseTimeMinutes: 15,
-    primaryOwnerRole: 'Domain On-Call Engineer',
-    secondaryOwnerRole: 'Platform Engineering Lead',
-    escalationChannel: '#incidents-p1-urgent',
-    notifyLeadership: true
-  },
-  P2: {
-    severity: 'P2',
-    targetResponseTimeMinutes: 60,
-    primaryOwnerRole: 'Domain Technical Lead',
-    secondaryOwnerRole: 'Senior Software Engineer',
-    escalationChannel: '#alerts-ops',
-    notifyLeadership: false
-  },
-  P3: {
-    severity: 'P3',
-    targetResponseTimeMinutes: 480,
-    primaryOwnerRole: 'Maintenance Engineer',
-    secondaryOwnerRole: 'Service Owner',
-    escalationChannel: '#alerts-info',
-    notifyLeadership: false
-  }
+  P0: manualEscalation('P0', 5, 15),
+  P1: manualEscalation('P1', 15, 30),
+  P2: manualEscalation('P2', 60, 60),
+  P3: manualEscalation('P3', 480, 480),
 };
 
 export class IncidentManager {
@@ -83,7 +94,7 @@ export class IncidentManager {
   private incidentHistory: IncidentRecord[] = [];
 
   /**
-   * Triggers a new classified incident and initiates escalation
+   * Records a classified incident and logs its manual escalation policy
    */
   public triggerIncident(
     title: string,
@@ -112,14 +123,14 @@ export class IncidentManager {
     this.activeIncidents.set(id, incident);
 
     const escalation = ESCALATION_MATRIX[severity];
-    logger.fatal('sre_incident_framework', 'incident_declared', {
+    const log = severity === 'P0' ? logger.error : severity === 'P1' ? logger.warn : logger.info;
+    log.call(logger, 'sre_incident_framework', 'incident_declared', {
       incidentId: id,
       title,
       severity,
       category,
       affectedComponents,
-      escalationTarget: escalation.primaryOwnerRole,
-      channel: escalation.escalationChannel
+      escalation
     });
 
     return incident;

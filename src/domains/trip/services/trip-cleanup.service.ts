@@ -1,12 +1,13 @@
 import { clearHistory, invalidateActiveTripCache } from '@/domains/gps';
 import { clearRedisActiveFlags, clearRedisTripLock } from '@/domains/gps/services/gps-redis-guard';
+import { clearPickupPoints } from '@/domains/gps/services/pickup-runtime';
 import { clearInMemoryLastLocation } from '@/domains/gps/services/gps-pipeline.service';
 import { emitEvent } from '@/domains/realtime/event-emitter';
 import { clearTripBreadcrumbCache } from '@/lib/services/location-write-throttle';
 import { invalidateCachedDeviceSession } from '@/lib/services/device-session-cache';
 import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
 import { invalidateScannerBusCache } from '@/lib/security/scanner-auth';
-import { getSupabaseServer } from '@/lib/supabase-server';
+import type { RemovedTripFlag } from '@/lib/services/trip-lock-service';
 
 /**
  * Evict all bus runtime state across all memory and distributed Redis layers.
@@ -29,9 +30,10 @@ export async function evictAllBusRuntimeState(
     clearHistory(driverId);
   }
 
-  // 4. Clear Redis waiting flags & active trip locks
+  // 4. Clear Redis waiting flags, ephemeral pickup points, & active trip locks
   await Promise.allSettled([
     clearRedisActiveFlags(busId, tripId),
+    clearPickupPoints(busId, tripId || ''),
     clearRedisTripLock(busId, tripId),
   ]);
 
@@ -50,38 +52,21 @@ export async function evictAllBusRuntimeState(
   }
 }
 
-export async function cleanupTrip(
-  paramsOrTripId: string | { driverId: string; busId: string; tripId: string },
-  maybeBusId?: string,
-  maybeRouteId?: string
-) {
-  let driverId = '';
-  let busId = '';
-  let tripId = '';
-  if (typeof paramsOrTripId === 'string') {
-    tripId = paramsOrTripId;
-    busId = maybeBusId || '';
-  } else {
-    driverId = paramsOrTripId.driverId;
-    busId = paramsOrTripId.busId;
-    tripId = paramsOrTripId.tripId;
-  }
-
-  const supabase = getSupabaseServer();
-  const { data: deletedFlags, error } = await supabase.from('waiting_flags')
-    .delete()
-    .eq('trip_id', tripId)
-    .select('id, student_uid, bus_id');
-  if (error) console.warn('[cleanupTrip] Flag cleanup failed:', error.code);
+export async function cleanupTrip({ driverId, busId, tripId, removedFlags }: {
+  driverId: string;
+  busId: string;
+  tripId: string;
+  removedFlags: RemovedTripFlag[];
+}) {
 
   // Remove only state owned by this trip so delayed cleanup preserves its successor.
   await evictAllBusRuntimeState(busId, driverId, tripId);
 
   // 3. Broadcast only the flags that were actually deleted.
-  if (deletedFlags && deletedFlags.length > 0) {
+  if (removedFlags.length > 0) {
     const broadcastPromises: Promise<any>[] = [];
 
-    for (const flag of deletedFlags) {
+    for (const flag of removedFlags) {
       broadcastPromises.push(
         emitEvent(`student_${flag.student_uid}`, 'waiting_flag_removed', {
           flagId: flag.id,
