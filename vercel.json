@@ -34,7 +34,7 @@
     },
     {
       "path": "/api/cron/config-activation",
-      "schedule": "*/5 * * * *"
+      "schedule": "15 0 * * *"
     },
     {
       "path": "/api/cron/retention-cleanup",
