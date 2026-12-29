@@ -1,285 +1,207 @@
-# 🚌 Assam down town University — Intelligent Transport Management System (ADTU ITMS)
+<div align="center">
+  <img src="./public/adtu-itms-logo.png" alt="AdtU ITMS Logo" width="112" height="112" />
 
-[![Next.js](https://img.shields.io/badge/Next.js-16.3.0_(Turbopack)-black?style=flat&logo=next.js)](https://nextjs.org/)
-[![React](https://img.shields.io/badge/React-19.2.8-blue?style=flat&logo=react)](https://react.dev/)
-[![Node.js](https://img.shields.io/badge/Node.js-26_LTS-green?style=flat&logo=node.js)](https://nodejs.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16_(Supabase_RLS)-336791?style=flat&logo=postgresql)](https://www.postgresql.org/)
-[![Redis](https://img.shields.io/badge/Redis-7.x_Pub%2FSub-DC382D?style=flat&logo=redis)](https://redis.io/)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3.3-38B2AC?style=flat&logo=tailwind-css)](https://tailwindcss.com/)
-[![Vitest](https://img.shields.io/badge/Tests-314%2F314_Passing_(100%25)-success?style=flat&logo=vitest)](https://vitest.dev/)
-[![Routes](https://img.shields.io/badge/Routes-224_Compiled-blueviolet?style=flat)]()
-[![Status](https://img.shields.io/badge/Release-Pre--Production_Verified-emerald?style=flat)]()
+  <h1>AdtU ITMS</h1>
+  <p><strong>Assam down town University — Intelligent Transport Management System</strong></p>
+  <p>Real-time campus bus tracking, digital QR boarding passes, fleet dispatch, payments, and an Android app built automatically with Capacitor &amp; GitHub Releases.</p>
 
-> **ADTU ITMS** is an institutional-grade, high-concurrency transit management and live telematics platform engineered specifically for **Assam down town University (Panikhaiti, Guwahati)**. It orchestrates morning and evening campus commutes for **2,000+ daily student commuters**, 25+ university buses, drivers, moderators, and administrators across the Guwahati and Kamrup metropolitan transit corridors.
-
----
-
-## 📋 Table of Contents
-
-1. [System Philosophy & Core Invariants](#-system-philosophy--core-invariants)
-2. [End-to-End User Portals by Role](#-end-to-end-user-portals-by-role)
-3. [Full-Stack Technical Architecture](#-full-stack-technical-architecture)
-4. [Frontend Performance & Adaptive Layout Engine](#-frontend-performance--adaptive-layout-engine)
-5. [Security, Cryptography & Concurrency Invariants](#-security-cryptography--concurrency-invariants)
-6. [Comprehensive Documentation Suite (`docs/00`–`docs/10`)](#-comprehensive-documentation-suite-docs00docs10)
-7. [Verification, Testing & Build Commands](#-verification-testing--build-commands)
-8. [Production Deployment & Environment Setup](#-production-deployment--environment-setup)
-
----
-
-## 🎯 System Philosophy & Core Invariants
-
-ADTU ITMS is built around four fundamental architectural pillars to eliminate the physical delays, student-driver disputes, morning anxiety, and manual fee reconciliation bottlenecks of university transit:
-
-1. **Trip-First Operational Spine (`active_trips`)**:
-   - A vehicle (`bus_id`), driver (`driver_id`), and route (`route_id`) may participate in at most **one active trip** at any instant (`INV-TRIP-001`).
-   - Active trips hold transactional locks in PostgreSQL and are synchronized via distributed Redis locks. Concurrency conflicts abort cleanly with `409 Conflict`.
-2. **Single Primary Storehouse (PostgreSQL 16 with RLS)**:
-   - **PostgreSQL 16 via Supabase** is the authoritative store for all system data: student profiles, driver rosters, bus fleets, route geometry, stop dwells, financial ledgers, and immutable audit trails.
-   - **Firebase Authentication** is restricted strictly to user identity authentication and JWT verification (zero external runtime database dependencies).
-3. **Real-Time Ephemeral Broadcast Cluster (WS1 + Redis 7)**:
-   - A dedicated Node.js 26 WebSocket cluster (`ws1` on port 3001) broadcasts sub-second GPS map telemetry ($v = \text{m/s} \times 3.6$) and waiting flags to connected student sockets with sub-50ms latency.
-   - Cross-node scaling is achieved via Redis 7 Pub/Sub with `originNodeId` deduplication to suppress local echo loops.
-4. **Deterministic, Deadlock-Free & Reversible Administration**:
-   - Seat allocations and mass student reassignments execute in atomic PostgreSQL stored procedures with deterministic lexical row-locking (`ORDER BY id ASC`), completely preventing database deadlocks.
-   - Every administrative batch action generates an audit trail with an instant, one-click **Rollback Engine**.
+  <p>
+    <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Next.js-16.5.1-000000?style=flat&logo=nextdotjs" alt="Next.js 16" /></a>
+    <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.2.8-61DAFB?style=flat&logo=react&logoColor=black" alt="React 19" /></a>
+    <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-6.0-3178C6?style=flat&logo=typescript&logoColor=white" alt="TypeScript" /></a>
+    <a href="https://tailwindcss.com/"><img src="https://img.shields.io/badge/Tailwind_CSS-4.3.3-06B6D4?style=flat&logo=tailwindcss&logoColor=white" alt="Tailwind CSS 4" /></a>
+    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22_LTS-339933?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 22" /></a>
+    <a href="https://capacitorjs.com/"><img src="https://img.shields.io/badge/Capacitor-8_(Android)-119EFF?style=flat&logo=capacitor&logoColor=white" alt="Capacitor 8 Android" /></a>
+  </p>
+  <p>
+    <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/PostgreSQL-16_(Supabase_RLS)-336791?style=flat&logo=postgresql&logoColor=white" alt="PostgreSQL Supabase" /></a>
+    <a href="https://redis.io/"><img src="https://img.shields.io/badge/Redis-7_(Pub%2FSub)-DC382D?style=flat&logo=redis&logoColor=white" alt="Redis 7" /></a>
+    <a href="https://firebase.google.com/"><img src="https://img.shields.io/badge/Firebase-Auth_%26_FCM-FFCA28?style=flat&logo=firebase&logoColor=black" alt="Firebase Auth & FCM" /></a>
+    <a href="https://sentry.io/"><img src="https://img.shields.io/badge/Sentry-Monitoring-362D59?style=flat&logo=sentry&logoColor=white" alt="Sentry" /></a>
+    <a href="https://vitest.dev/"><img src="https://img.shields.io/badge/Tests-846%2F846_Passing-16A34A?style=flat&logo=vitest&logoColor=white" alt="Vitest 846 Passing" /></a>
+    <a href="https://github.com/Dhiman07-cyber/AdtU_ITMS/actions"><img src="https://img.shields.io/badge/Pages_Built-233-6366F1?style=flat" alt="233 Routes Built" /></a>
+  </p>
+  <p>
+    <a href="https://adtu-itms.vercel.app"><strong>Live Web App</strong></a> ·
+    <a href="https://github.com/Dhiman07-cyber/AdtU_ITMS/releases/latest"><strong>Download Android APK (COOL ITMS)</strong></a> ·
+    <a href="./docs/README.md"><strong>Documentation Hub</strong></a>
+  </p>
+</div>
 
 ---
 
-## 👥 End-to-End User Portals by Role
+## Overview
 
-```
-                                 ADTU ITMS USER ROLES
- ┌───────────────────┐    ┌───────────────────┐    ┌───────────────────┐    ┌───────────────────┐
- │   🎓 STUDENT      │    │    🚗 DRIVER      │    │   🛡️ MODERATOR    │    │    👑 ADMIN       │
- ├───────────────────┤    ├───────────────────┤    ├───────────────────┤    ├───────────────────┤
- │ • 3-Stream Reg    │    │ • Single-Device   │    │ • 6-Category RBAC │    │ • 3-Tab Smart     │
- │ • Razorpay Pay    │    │   Session Lock    │    │ • Offline Receipt │    │   Allocation Hub  │
- │ • 128-bit QR Pass │    │ • GPS Telematics  │    │   Verification    │    │ • Deadlock-Free   │
- │ • Real-Time Map   │    │   (5s Ingestion)  │    │ • Reassignment    │    │   Batch Transfer  │
- │ • Waiting Flags   │    │ • Manifest Sync   │    │   Execution       │    │ • Rollback Engine │
- │ • Session Renewal │    │ • Flag Ack        │    │ • Scanner Station │    │ • Dynamic Calendar│
- └───────────────────┘    └───────────────────┘    └───────────────────┘    └───────────────────┘
-```
+**AdtU ITMS** is a full-stack university transit management and live bus tracking platform built for **Assam down town University (Panikhaiti, Guwahati)**. It connects **students**, **drivers**, **moderators**, and **administrators** in a single platform covering live GPS tracking, waiting-flag pickup coordination, digital QR boarding passes, fee payments, seat allocation, and fleet monitoring.
 
-### 🎓 Student Commuter Portal (`/student`)
-* **3 Application Streams**: Fresh registrations, upcoming session gated pre-registrations, and active pass renewals.
-* **Dual Payment Processing**: Server-verified online Razorpay checkout with webhook idempotency, or offline bank challan upload with moderation approval.
-* **Cryptographic Digital Bus Pass**: Version 2 (`v2:`) pass with a **128-bit HMAC-SHA256 signature**, tamper-proof offline boarding verification, and dynamic validity badges.
-* **Live Commute Tracking**: Real-time Leaflet vector map with smoothed GPS movement, accurate vehicle speed ($v = \text{m/s} \times 3.6$), live ETA, stop dwell indicators, and "Waiting at Stop" proximity pings.
-
-### 🚗 Driver / Pilot Portal (`/driver`)
-* **Single-Device Exclusive Session**: Server-side device session lease (<30s heartbeat) prevents multi-device account hijacking or rogue GPS spoofing.
-* **Trip Lifecycle Controls**: "Start Trip" acquires three-way mutual exclusion locks; broadcasts continuous telematics at 5-second intervals via `/api/location/update`.
-* **Passenger Manifest**: Live dashboard of assigned route stops, student boarding counts, and real-time waiting flags raised by commuters along the corridor.
-
-### 🛡️ Moderator Portal (`/moderator`)
-* **Granular RBAC Security Matrix**: 6 independent permission categories (`students`, `drivers`, `buses`, `routes`, `applications`, `payments`) enforced server-side.
-* **Offline Challan Verification**: Dual-stage verification verifying physical challan metadata against university bank deposits before activating transit entitlements.
-* **QR Boarding Scanner**: Camera-based scanner station with offline token verification, shift validation, and bus capacity matching.
-
-### 👑 Administrator Portal (`/admin`)
-* **Smart Allocation Hub (`/admin/smart-allocation`)**: Unified 3-tab allocation console (Bus-Route Assignment, Driver Rostering, Student Reassignment).
-* **Deadlock-Free Batch Reassignment**: Atomic stored procedure (`reassign_students_atomically`) locks source and destination buses deterministically (`ORDER BY id ASC`), validates capacity, and provides an instant 1-click **Rollback Engine**.
-* **Dynamic Academic Lifecycle**: Automatic graduation-year calculation (`deriveAcademicLifecycle`) eliminating hardcoded date bugs; automated soft-block and hard-block crons.
-* **Financial Ledger Oversight**: Server-authoritative fee adjustment logs, double-entry payment audit ledgers, and encrypted CSV/PDF transaction exports.
+- **Web App**: Next.js 16 (App Router + Turbopack) + React 19 + Tailwind CSS 4 deployed on Vercel.
+- **Mobile App (`COOL ITMS`)**: Capacitor 8 Android shell built automatically via GitHub Actions and published to **GitHub Releases**.
+- **Realtime Engine**: Dedicated Node.js WebSocket server (`server/`, port `3001`) backed by Redis 7 Pub/Sub.
+- **Database & Security**: PostgreSQL 16 (Supabase with Row-Level Security & atomic RPCs), Firebase Auth/FCM, Razorpay, Sentry, Prometheus & Grafana.
 
 ---
 
-## 🛠 Full-Stack Technical Architecture
+## Role-Based Portals
+
+| Portal | Route | Core Capabilities |
+|---|---|---|
+| **Student** | `/student` | Live bus map & ETA, raise waiting flags, digital QR bus pass, trip-start push alerts (FCM), online/offline renewals |
+| **Driver** | `/driver` | Single-device trip start/end, live GPS broadcasting, waiting queue with accept/reject/block (TTL), QR pass scanner |
+| **Moderator** | `/moderator` | Granular 6-category RBAC permissions (including `canManagePickupBlocks`), application review, offline payment verification, fleet map |
+| **Admin** | `/admin` | Smart seat/bus/route allocation with rollback, live fleet map with active trips & blocks tab, academic calendar, pricing, audit logs |
+
+---
+
+## High-Level Architecture
 
 ```text
-                                  SYSTEM TOPOLOGY
-                               ┌───────────────────┐
-                               │  Client Browsers  │
-                               │  & PWA Terminals  │
-                               └─────────┬─────────┘
-                                         │ HTTPS / WSS
-                                         ▼
-                               ┌───────────────────┐
-                               │    NGINX Proxy    │  Ports 80/443 (SSL, X-Real-IP)
-                               └────┬─────────┬────┘
-                 HTTP / API Routes  │         │  WebSocket Upgrade
-                                    ▼         ▼
-             ┌─────────────────────────┐   ┌─────────────────────────┐
-             │     Next.js 16 App      │   │   Node.js 26 Cluster    │
-             │   Router (Port 3000)    │   │     WS1 (Port 3001)     │
-             └──────────┬──────────────┘   └────────────┬────────────┘
-                        │                               │
-                        ├───────────────┬───────────────┤
-                        ▼                               ▼
-             ┌─────────────────────┐         ┌─────────────────────┐
-             │    Redis 7 Broker   │         │  PostgreSQL 16 DB   │
-             │ (Pub/Sub & Lua Guard│         │ (Supabase + ACID    │
-             │     Port 6379)      │         │     Port 5432)      │
-             └─────────────────────┘         └─────────────────────┘
+  Web Browsers & COOL ITMS Android App (Capacitor 8)
+                         │
+                   HTTPS / WSS
+                         ▼
+        ┌────────────────────────────────┐
+        │   Next.js 16 + React 19 App    │   Vercel / Docker (:3000)
+        │   API Routes · Proxy · SSR     │
+        └────────┬──────────────┬────────┘
+                 │              │
+                 ▼              ▼
+    ┌──────────────────┐   ┌────────────────────┐
+    │  WebSocket (ws1) │   │  PostgreSQL 16 DB  │
+    │  Node.js (:3001) │   │  Supabase + RLS    │
+    └────────┬─────────┘   └────────────────────┘
+             │
+             ▼
+    ┌──────────────────┐
+    │  Redis 7 (RAM)   │   Pub/Sub · Live GPS · Ephemeral Pickup Pins
+    └──────────────────┘
 ```
 
-| Architectural Tier | Technology | Purpose & Implementation Details |
+- **Privacy by design**: Student waiting-flag coordinates stay strictly in non-persistent Redis memory (`save=""`, `appendonly="no"`) and are never written to PostgreSQL.
+- **Core stack highlights**: Next.js 16 App Router, React 19, TypeScript, Tailwind CSS 4, MapLibre GL + PMTiles, Supabase PostgreSQL, Redis 7, Firebase Auth & FCM, Razorpay, Cloudinary, Sentry, Prometheus + Grafana.
+
+---
+
+## Documentation Hub
+
+The `README` is the entry point; deep architecture, security, database, and operational guides live in [`docs/`](./docs/README.md):
+
+| Section | Guide | What You'll Find |
 |---|---|---|
-| **Core Framework** | **Next.js 16.3.0** | App Router, Server Components, Server Actions, Turbopack compiler, Partial Prerendering. |
-| **Frontend UI** | **React 19.2.8** | Native compiler memoization, `useActionState`, `useOptimistic`, and contextual loading skeletons. |
-| **Styling & Design** | **Tailwind CSS 4.3.3** | Fluid typography, container queries (`@container`), dark mode glassmorphism, and responsive tokens. |
-| **Primary Database** | **PostgreSQL 16 (Supabase)** | Authoritative source of truth, Row-Level Security (RLS), atomic RPCs (`bus_increment_capacity`, `reassign_students_atomically`). |
-| **Realtime Telematics** | **Node.js 26 + `ws`** | High-throughput WebSocket server cluster (`ws1` port 3001), 5s pre-auth timeouts, and slow-consumer backpressure bounds. |
-| **Cache & Coordination** | **Redis 7.x** | Distributed Pub/Sub message relay, atomic Lua monotonic GPS timestamp guard, and cross-node role invalidation. |
-| **Edge & Proxy** | **NGINX + `src/proxy.ts`** | Anti-spoofing IP resolution (`X-Real-IP: $remote_addr`), TLS termination, and exact CSRF origin validation. |
-| **Identity & Auth** | **Firebase Admin SDK** | JWT token extraction and signature verification; user roles stored and authoritative in PostgreSQL. |
-| **Payment Gateway** | **Razorpay SDK** | Server-side order generation, timing-safe HMAC signature verification, and idempotent webhook processing. |
-| **Observability** | **Prometheus + Grafana** | Internal `:9090` metrics scraping (`itms_*` counters/histograms), Alertmanager triggers, and SRE dashboards. |
+| **Start Here** | [`docs/00 - Master Index & Reading Roadmap/`](./docs/00%20-%20Master%20Index%20%26%20Reading%20Roadmap/README.md) | Problem statement, capacity math, VPS cost engineering, full component justification |
+| **Trip & Live GPS** | [`docs/01-trip-lifecycle/`](./docs/01-trip-lifecycle/README.md) | Trip state machine, WebSocket cluster, GPS ingress, Redis guard, waiting flags |
+| **Payments & Passes** | [`docs/02-payments-and-subscriptions/`](./docs/02-payments-and-subscriptions/README.md) | Razorpay webhooks, ledger integrity, offline challans, QR boarding passes |
+| **Identity & RBAC** | [`docs/03-identity-and-access/`](./docs/03-identity-and-access/README.md) | Firebase Auth + PostgreSQL roles, moderator permissions matrix, device sessions |
+| **Students & Allocation** | [`docs/04-students-and-allocation/`](./docs/04-students-and-allocation/README.md) | Applications, smart seat allocation, reassignments, academic calendar & crons |
+| **Operations & Monitoring** | [`docs/05-operations-and-observability/`](./docs/05-operations-and-observability/README.md) | Prometheus metrics, Grafana dashboards, incident runbooks, fleet operations |
+| **Verification & Evidence** | [`docs/06-evidence-and-verification/`](./docs/06-evidence-and-verification/README.md) | System invariants ledger, test matrices, security decisions, reliability review |
+| **Admin Configuration** | [`docs/07-admin-system-configuration/`](./docs/07-admin-system-configuration/README.md) | Academic deadlines, fee revisions, system settings, maintenance mode |
+| **Performance & Security** | [`docs/08-performance-and-security/`](./docs/08-performance-and-security/README.md) | Route rendering audit, caching tiers, fail-closed security boundaries |
+| **Production Readiness** | [`docs/production-readiness/`](./docs/production-readiness/SYSTEM_ARCHITECTURE.md) | Executive summary, DB/Redis/security audits, API & route inventories |
 
 ---
 
-## ⚡ Frontend Performance & Adaptive Layout Engine
+## Android App (`COOL ITMS` — Capacitor 8)
 
-### 1. Root Landing Page LCP Overhaul
-* Converted the root `/` route from a blocking client component into a fast **Server Component**.
-* First Contentful Paint (FCP) and Largest Contentful Paint (LCP) dropped from **2.8s–4.2s down to 0.8s–1.2s (~70% improvement)**.
-* Role-based redirection is isolated to an asynchronous, non-blocking client island (`<AuthRedirector />`).
+No Android Studio is required. Every push to `main` runs [`.github/workflows/android-apk.yml`](./.github/workflows/android-apk.yml) to build and publish an installable APK to **GitHub Releases**:
 
-### 2. Deterministic 5-Stage Loading Architecture
-Eliminates unbounded loading spinners across all portals using a hard **3.5-second UX ceiling** via `usePageShellLoader`:
-$$\text{LOADER (max 3.5s)} \longrightarrow \text{PAGE SHELL} \longrightarrow \text{SKELETONS} \longrightarrow \text{REAL DATA} \longrightarrow \text{ERROR/RETRY}$$
-If cellular connections are slow, the application navigation shell and contextual skeletons (`TableLoader`, `CardLoader`, `MetricCardSkeleton`) render immediately, allowing users to interact while data streams in.
+1. Open [**Releases**](https://github.com/Dhiman07-cyber/AdtU_ITMS/releases/latest).
+2. Download **`COOL-ITMS-2026-latest.apk`** onto your Android phone.
+3. Open the file, allow *"Install from this source"*, launch **COOL ITMS**, and grant Location / Camera / Notification permissions when prompted.
 
-### 3. Continuous Fluid Responsive Layout Engine
-Replaces brittle device-specific media query bands with a continuous space-aware layout engine:
-* **Diff-Only CSS Custom Properties**: An `rAF`-throttled `ResizeObserver` updates `--itms-vw`, `--itms-vh`, and `--itms-layout-mode` on `document.documentElement` without triggering full React component tree re-renders.
-* **CSS Container Queries**: Header toolbars use `.itms-page-header-container` and `@container (max-width: 740px)` to cleanly stack action button clusters without orphan line wraps.
-* **Tested Across 12 Reference Viewports**: From 320px compact phones (iPhone SE) up to 3440px ultrawide displays.
+> Optional: Add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as GitHub repository secrets to automatically publish signed release APKs instead of debug-signed APKs.
 
 ---
 
-## 🔒 Security, Cryptography & Concurrency Invariants
-
-ADTU ITMS strictly adheres to the **Level 0 Global Production Engineering Rule** and the **Level 1 ITMS Constitution**:
-
-```text
-                               INVARIANT VERIFICATION SUMMARY
- ┌──────────────────────┬─────────────────────────────────────────────────────────┬────────┐
- │ Invariant ID         │ Core Architectural Rule                                 │ Status │
- ├──────────────────────┼─────────────────────────────────────────────────────────┼────────┤
- │ INV-AUTH-001 / 002   │ Authentication Boundary & Anti-IDOR Ownership Enforced │ PASS   │
- │ INV-AUTH-003 / WS-03 │ Redis role_invalidate Evicts Active Sockets (Code 4401) │ PASS   │
- │ INV-AUTH-004         │ Single Driver Device Session Exclusivity (<30s Lease)   │ PASS   │
- │ INV-AUTH-005         │ Edge Proxy Origin CSRF Exact Match (No Wildcards)       │ PASS   │
- │ INV-WS-001 / 002     │ Pure First-Message Handshake Auth; URL Tokens Banned    │ PASS   │
- │ INV-TRIP-001 / 003   │ 3-Way Active Trip Lock & Atomic RPC Termination         │ PASS   │
- │ INV-GPS-002 / 005    │ Atomic Lua Timestamp Monotonicity & Fail-Closed Ingress │ PASS   │
- │ INV-PAY-001 / 002    │ Razorpay HMAC Verification & Webhook CAS Idempotency    │ PASS   │
- │ INV-CAP-001 / 003    │ Row-Level Lock Capacity Checks & Deadlock-Free Transfers│ PASS   │
- │ INV-DB-001 / 003     │ Schema Drift Reconciled & SECURITY DEFINER Hardened    │ PASS   │
- └──────────────────────┴─────────────────────────────────────────────────────────┴────────┘
-```
-
-* **128-Bit Digital Pass Signatures**: Digital bus passes use the Version 2 (`v2:`) contract with a 16-byte (128-bit) truncated HMAC-SHA256 signature, providing $2^{128}$ collision resistance against pass tampering.
-* **Deadlock Prevention Mathematical Proof**: Bidirectional reassignments lock source and target buses deterministically (`ORDER BY id ASC`), eliminating wait-for dependency cycles.
-* **Production GPS Fail-Closed Ingress**: If Redis is partitioned or unavailable in production, GPS ingestion strictly fails closed (`redis_unavailable`) rather than degrading into split-brain in-memory broadcasting.
-
----
-
-## 📚 Comprehensive Documentation Suite (`docs/00`–`docs/10`)
-
-The repository features an exhaustive 11-folder documentation suite providing complete Low-Level Design (LLD) justifications and empirical evidence:
-
-| Directory | Master Title & Description | Key Reading |
-|---|---|---|
-| [**`docs/00`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/00%20-%20Master%20Index%20&%20Reading%20Roadmap/) | **Master Index, LLD & VPS Engineering** | Real-world problem statement, 2,000-commuter capacity math, cloud bottleneck audit vs Hetzner VPS (₹1,250/mo), and oral defense manual. |
-| [**`docs/01`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/01-trip-lifecycle/) | **Trip Lifecycle & Telematics Pipeline** | End-to-end dataflow, Redis Pub/Sub envelopes, WebSocket cluster wire protocol, and PostgreSQL RPC state machine. |
-| [**`docs/02`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/02-payments-and-subscriptions/) | **Payments & Financial Subscriptions** | Razorpay checkout, integer paise ledger, immutable triggers (`protect_completed_payments`), and renewal crons. |
-| [**`docs/03`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/03-identity-and-access/) | **Identity & Role-Based Access Control** | Dual auth architecture, Edge proxy trie router, and granular 6-category moderator permission matrix. |
-| [**`docs/04`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/04-students-and-allocation/) | **Students, Capacity & Route Allocation** | 3 registration streams, dynamic QR pass contract, atomic seat counters, and deadlock-free student reassignment. |
-| [**`docs/05`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/05-operations-and-observability/) | **Operations, Runbooks & Observability** | Prometheus scraping, custom `itms_*` metrics, Grafana dashboards, and emergency incident runbooks. |
-| [**`docs/06`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/06-evidence-and-verification/) | **System Evidence & Verification Matrices** | Invariant ledger, Golden Battery (G01–G29), Next.js 16 performance benchmarks, and forensic findings tracker. |
-| [**`docs/07`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/07-gps-and-location-integrity/) | **GPS & Location Integrity Forensics** | Source-to-screen telemetry pipeline certification, MapLibre route alignment, and easing curve dynamics. |
-| [**`docs/08`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/08-admin-system-configuration/) | **Admin System Configuration & Automation** | Programmatic academic calendar derivation, server-authoritative pricing engine, and immutable audit logs. |
-| [**`docs/09`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/09-system-verification/) | **Canonical Verification & Failure Matrix** | System specification, multi-node failure simulation matrix, and disaster recovery procedures. |
-| [**`docs/10`**](file:///c:/Users/ADMIN/Desktop/Projects/ITMS/docs/10-performance-and-security/) | **Performance & Security Architecture** | 224 route rendering audit, dead-weight pruning (Lenis/Motion), 6-tier caching topology, Core Web Vitals (0.8s LCP), and fail-closed security. |
-
----
-
-## 🧪 Verification, Testing & Build Commands
-
-Every invariant and performance claim is proven by automated regression suites:
+## Quick Start & Commands
 
 ```bash
-# 1. Typecheck: Zero diagnostic errors
+# Install dependencies
+npm install
+
+# Start local Redis + WebSocket server (Docker)
+npm run docker:infra
+
+# Start Next.js dev server
+npm run dev:next
+
+# Verify types, lint, tests, and production build
 npx tsc --noEmit
-
-# 2. Linter: Zero syntax or security lint errors
+npx tsc --noEmit --project server/tsconfig.json
 npm run lint
-
-# 3. Automated Vitest Battery: 48 test files, 314 tests passed (100%)
 npm run test:run
-
-# 4. Standalone WebSocket Server Guard Suite:
-npx vitest run server/privileged-guard.test.ts server/websocket-server.test.ts
-
-# 5. Production Next.js Turbopack Build: 224 routes compiled cleanly
 npm run build
+
+# Sync Capacitor Android shell after config changes
+npm run cap:sync
 ```
 
 ---
 
-## 🚀 Production Deployment & Environment Setup
+## Environment Configuration
 
-### Environment Configuration (`.env`)
+Create a `.env` file in the project root (never commit `.env` or private keys):
 
 ```env
-# Application Environment
-NODE_ENV=production
-PORT=3000
-
-# Standalone WebSocket Server Cluster
+# App & WebSocket
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+NEXT_PUBLIC_WS_URL=ws://localhost:3001
 WS_PORT=3001
-WS_PRIVILEGED_TOKEN=your-64-character-cryptographically-secure-token-here
+WS_PRIVILEGED_TOKEN=replace-with-strong-random-secret
 
-# Redis Broker (Cluster Coordination & GPS Guard)
-REDIS_URL=redis://:your-redis-password@localhost:6379
+# Redis (non-persistent RAM-only instance shared by WS Pub/Sub & pickup pins)
+REDIS_URL=redis://127.0.0.1:6379
+PICKUP_REDIS_URL=redis://127.0.0.1:6379
 
-# Supabase PostgreSQL Database (Authoritative Primary Store)
+# Supabase (PostgreSQL 16)
 NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
-SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
-SUPABASE_DB_URL=postgresql://postgres:password@localhost:5432/postgres
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+SUPABASE_DB_URL=postgresql://postgres:password@host:5432/postgres
 
-# Firebase Authentication (ID Token Verification Only)
-NEXT_PUBLIC_FIREBASE_API_KEY=your-firebase-api-key
+# Firebase Auth & FCM
+NEXT_PUBLIC_FIREBASE_API_KEY=your-api-key
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
 NEXT_PUBLIC_FIREBASE_PROJECT_ID=your-project-id
-FIREBASE_CLIENT_EMAIL=firebase-adminsdk@your-project-id.iam.gserviceaccount.com
+NEXT_PUBLIC_FIREBASE_APP_ID=your-app-id
+NEXT_PUBLIC_FIREBASE_VAPID_KEY=your-vapid-key
+FIREBASE_CLIENT_EMAIL=firebase-adminsdk@your-project.iam.gserviceaccount.com
 FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 
-# Razorpay Payment Gateway
-RAZORPAY_KEY_ID=rzp_live_your_key_id
-RAZORPAY_KEY_SECRET=your_razorpay_secret
-RAZORPAY_WEBHOOK_SECRET=your_webhook_secret
+# Razorpay & Cloudinary
+RAZORPAY_KEY_ID=rzp_test_...
+RAZORPAY_KEY_SECRET=...
+RAZORPAY_WEBHOOK_SECRET=...
+NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME=...
+CLOUDINARY_API_KEY=...
+CLOUDINARY_API_SECRET=...
 
-# Cryptography (Digital Bus Passes & Signed Receipts)
-DOCUMENT_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----\n"
-DOCUMENT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n"
-TOKEN_SIGNING_SECRET=your-32-byte-hex-secret-for-hmac-sha256
+# Sentry Monitoring (optional locally, recommended in production)
+NEXT_PUBLIC_SENTRY_DSN=
+SENTRY_DSN=
+SENTRY_AUTH_TOKEN=
 
-# Administrative & Scheduled Crons
+# Capacitor (optional override; defaults to https://adtu-itms.vercel.app)
+CAPACITOR_SERVER_URL=https://adtu-itms.vercel.app
+
+# Security, Email & Crons
 ADMIN_EMAIL=transport-admin@adtu.edu.in
-CRON_SECRET=your-high-entropy-cron-authorization-secret
-```
-
-### Docker Compose Multi-Service Production Launch
-
-```bash
-# Pull and start all co-located containers (Next.js, WS1, Redis, NGINX, Prometheus, Grafana)
-docker compose -f docker-compose.prod.yml up -d --build
-
-# Inspect running container health status
-docker compose -f docker-compose.prod.yml ps
-
-# Follow live telematics ingestion and WebSocket logs
-docker compose -f docker-compose.prod.yml logs -f itms-ws1
+CRON_SECRET=replace-with-strong-random-secret
+ENCRYPTION_SECRET_KEY=replace-with-32-byte-secret
+SIGNING_SECRET_KEY=replace-with-32-byte-secret
+RECEIPT_SIGNING_SECRET=replace-with-32-byte-secret
 ```
 
 ---
 
-**Institutional Platform**: Assam down town University Intelligent Transport Management System (ADTU ITMS)  
-**Corridors Served**: Guwahati & Kamrup Transit Routes (Panikhaiti, Jalukbari, Khanapara, Beltola, Chandmari, Noonmati)  
-**Engineering Standard**: Level 0 Global Production Engineering Standard & Level 1 ITMS Constitution  
-**License**: Institutional Proprietary
+## Contributing
+
+1. Create a feature branch from `main` (`git switch -c feat/your-change`).
+2. Keep changes focused and preserve existing RLS, auth, and trip-lock invariants.
+3. Run `npx tsc --noEmit`, `npm run lint`, and `npm run test:run` before opening a pull request.
+4. All PRs to `main` are automatically validated by [CI](./.github/workflows/ci.yml) (TypeScript, ESLint, Vitest, Gitleaks secret scan, and npm audit).
+
+---
+
+<div align="center">
+  Built for <strong>Assam down town University (Panikhaiti, Guwahati)</strong> · Institutional Proprietary
+</div>
