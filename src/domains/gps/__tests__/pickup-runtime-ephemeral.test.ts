@@ -33,7 +33,7 @@ function parseRespCommand(buf: Buffer): { args: string[]; rest: Buffer } | null 
     args.push(buf.subarray(start, end).toString('utf8'));
     offset = end + 2;
   }
-  return { args, rest: buf.subarray(offset) };
+  return { args, rest: Buffer.from(buf.subarray(offset)) };
 }
 
 function startMockRedis(handler: (args: string[]) => string): Promise<{ url: string; close: () => Promise<void> }> {
@@ -42,9 +42,9 @@ function startMockRedis(handler: (args: string[]) => string): Promise<{ url: str
     const server = net.createServer((socket) => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
-      let buf = Buffer.alloc(0);
+      let buf: Buffer = Buffer.alloc(0);
       socket.on('data', (chunk) => {
-        buf = Buffer.concat([buf, chunk]);
+        buf = Buffer.concat([buf, typeof chunk === 'string' ? Buffer.from(chunk) : chunk]);
         while (true) {
           const parsed = parseRespCommand(buf);
           if (!parsed) return;
