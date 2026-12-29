@@ -171,7 +171,7 @@ export default function StudentRenewalPage() {
     setLoadingFee(true);
     setFeeError(false);
     try {
-      const response = await fetch(`/api/settings/bus-fees?cycleStartYear=${cycleStartYear}&purpose=renewal`);
+      const response = await fetch(`/api/settings/bus-fees?cycleStartYear=${cycleStartYear}&purpose=renewal`, { cache: 'no-store' });
       if (response.ok) {
         const result = await response.json();
         if (result.success && typeof result.amount === 'number' && result.amount > 0) {
@@ -469,11 +469,11 @@ export default function StudentRenewalPage() {
     baseFee > 0
   );
   const isRenewalDataLoading = loadingStudent || loadingFee || (!deadlineConfig && !deadlineConfigError);
-  const isRenewalDataError = Boolean(deadlineConfigError || feeError || (!isRenewalDataLoading && !isRenewalDataValid));
+  const isRenewalDataError = Boolean(!isRenewalDataLoading && !retryingRenewalData && (deadlineConfigError || feeError || !isRenewalDataValid));
 
   return (
     <ErrorBoundary>
-    <div className="relative flex-1 min-h-screen bg-[#FFF6F3] dark:bg-[#0a0f1f] text-slate-800 dark:text-white transition-colors duration-200">
+    <div className="relative flex-1 w-full max-w-full min-w-0 overflow-x-clip min-h-screen bg-[#FFF6F3] dark:bg-[#0a0f1f] text-slate-800 dark:text-white transition-colors duration-200">
       {/* Static ambient gradient — zero blur filter, zero per-frame animation */}
       <div
         className="fixed inset-0 pointer-events-none -z-10"
@@ -482,26 +482,26 @@ export default function StudentRenewalPage() {
             'radial-gradient(600px circle at 15% 10%, rgba(251,113,133,0.10), transparent 60%), radial-gradient(600px circle at 85% 25%, rgba(251,191,36,0.08), transparent 60%)',
         }}
       />
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-20">
+      <div className="w-full max-w-7xl mx-auto min-w-0 px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-20">
         {/* Main Content Grid */}
         {loadingStudent ? (
-          <div className="grid lg:grid-cols-[340px_1fr] gap-6 lg:gap-8 items-start animate-pulse">
-            <Card className="h-96 bg-white dark:bg-gray-900 rounded-[2rem] border border-gray-200 dark:border-white/10 p-6 flex flex-col items-center justify-center space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-6 lg:gap-8 items-start animate-pulse min-w-0">
+            <Card className="w-full min-w-0 h-96 bg-white dark:bg-gray-900 rounded-[2rem] border border-gray-200 dark:border-white/10 p-6 flex flex-col items-center justify-center space-y-4">
               <div className="w-20 h-20 rounded-full bg-slate-200 dark:bg-white/10" />
               <div className="w-32 h-6 rounded bg-slate-200 dark:bg-white/10" />
               <div className="w-24 h-4 rounded bg-slate-100 dark:bg-white/5" />
             </Card>
-            <Card className="h-96 bg-white dark:bg-gray-900 rounded-[2rem] border border-gray-200 dark:border-white/10 p-6 space-y-4">
+            <Card className="w-full min-w-0 h-96 bg-white dark:bg-gray-900 rounded-[2rem] border border-gray-200 dark:border-white/10 p-6 space-y-4">
               <div className="w-48 h-6 rounded bg-slate-200 dark:bg-white/10" />
               <div className="w-full h-20 rounded bg-slate-100 dark:bg-white/5" />
               <div className="w-full h-20 rounded bg-slate-100 dark:bg-white/5" />
             </Card>
           </div>
         ) : (
-        <div className="grid lg:grid-cols-[340px_1fr] gap-6 lg:gap-8 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-6 lg:gap-8 items-start min-w-0">
 
           {/* Left Column - Redesigned Student Identity Sidebar matching Bus Pass */}
-          <div className="h-full flex flex-col">
+          <div className="w-full min-w-0 h-full flex flex-col">
             <Card className="flex-1 border border-rose-100/70 dark:border-white/10 shadow-xl overflow-hidden bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-[2rem] flex flex-col relative">
               <CardContent className="relative p-0 flex flex-col">
                 {/* Hero Section */}
@@ -669,7 +669,7 @@ export default function StudentRenewalPage() {
           </div>
 
           {/* Right Column - Renewal Content */}
-          <div className="gap-6 sm:gap-8 h-full flex flex-col">
+          <div className="w-full min-w-0 gap-6 sm:gap-8 h-full flex flex-col">
             {/* Redesigned Tab Selector - Integrated with page background */}
             <div className="flex p-1 bg-slate-200/80 dark:bg-white/5 border border-slate-200 dark:border-white/5 rounded-2xl sm:rounded-[1.5rem] shadow-inner">
               <button
@@ -768,7 +768,7 @@ export default function StudentRenewalPage() {
                                 ))}
                               </SelectContent>
                             </Select>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-1">Choose between 1 and 4 years. Fee is calculated from the current bus fee.</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-1">Select a 1 to 4-year renewal; your total updates automatically.</p>
                           </div>
 
                           {/* Summary Grid - Unified Cohesive Card */}
@@ -777,8 +777,70 @@ export default function StudentRenewalPage() {
                               2. Review Summary
                             </Label>
 
-                            {isRenewalDataValid ? (
-                              <div className="space-y-3 animate-in fade-in slide-in-from-bottom-2 duration-500">
+                            {(isRenewalDataLoading || retryingRenewalData) ? (
+                              <div
+                                className="space-y-3"
+                                role="status"
+                                aria-live="polite"
+                                aria-label="Loading renewal summary"
+                              >
+                                <div className="rounded-2xl bg-white/90 dark:bg-white/[0.03] border border-slate-200/90 dark:border-white/10 shadow-xs overflow-hidden divide-y divide-slate-100 dark:divide-white/5">
+                                  {/* Duration Row Skeleton */}
+                                  <div className="flex items-center justify-between p-3.5 sm:p-4">
+                                    <div className="flex items-center gap-3 w-full">
+                                      <div className="p-2 sm:p-2.5 bg-blue-500/10 rounded-xl text-blue-600/40 dark:text-blue-400/40 animate-pulse">
+                                        <Clock className="h-4 w-4 sm:h-5 sm:w-5" />
+                                      </div>
+                                      <div className="space-y-1.5 flex-1">
+                                        <div className="h-2.5 w-24 rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
+                                        <div className="h-4 w-20 rounded bg-slate-200 dark:bg-white/15 animate-pulse" />
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Session Row Skeleton */}
+                                  <div className="flex items-center justify-between p-3.5 sm:p-4">
+                                    <div className="flex items-center gap-3 w-full">
+                                      <div className="p-2 sm:p-2.5 bg-blue-500/10 rounded-xl text-blue-600/40 dark:text-blue-400/40 animate-pulse">
+                                        <Calendar className="h-4 w-4 sm:h-5 sm:w-5" />
+                                      </div>
+                                      <div className="space-y-1.5 flex-1">
+                                        <div className="h-2.5 w-28 rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
+                                        <div className="h-4 w-28 rounded bg-slate-200 dark:bg-white/15 animate-pulse" />
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Validity Row Skeleton */}
+                                  <div className="flex items-center justify-between p-3.5 sm:p-4">
+                                    <div className="flex items-center gap-3 w-full">
+                                      <div className="p-2 sm:p-2.5 bg-blue-500/10 rounded-xl text-blue-600/40 dark:text-blue-400/40 animate-pulse">
+                                        <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5" />
+                                      </div>
+                                      <div className="space-y-1.5 flex-1">
+                                        <div className="h-2.5 w-20 rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
+                                        <div className="h-4 w-36 rounded bg-slate-200 dark:bg-white/15 animate-pulse" />
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Detached Applicable Renewal Fee Card Skeleton */}
+                                <div className="rounded-2xl p-4 sm:p-5 bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08] border border-emerald-500/25 flex items-center justify-between gap-4">
+                                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                                    <div className="p-2 sm:p-2.5 bg-emerald-600/60 text-white rounded-xl shadow-md shadow-emerald-500/10 shrink-0 animate-pulse">
+                                      <IndianRupee className="h-4 w-4 sm:h-5 sm:w-5" />
+                                    </div>
+                                    <div className="space-y-1.5 min-w-0 flex-1">
+                                      <div className="h-3 w-36 rounded bg-emerald-500/20 animate-pulse" />
+                                      <div className="h-2.5 w-44 max-w-full rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
+                                    </div>
+                                  </div>
+                                  <div className="h-7 w-24 rounded-lg bg-slate-200 dark:bg-white/15 animate-pulse shrink-0" />
+                                </div>
+                              </div>
+                            ) : isRenewalDataValid ? (
+                              <div className="space-y-3 animate-in fade-in duration-300 motion-reduce:animate-none">
                                 <div className="rounded-2xl bg-white/90 dark:bg-white/[0.03] border border-slate-200/90 dark:border-white/10 shadow-xs overflow-hidden divide-y divide-slate-100 dark:divide-white/5">
                                   {/* Duration Row */}
                                   <div className="flex items-center justify-between p-3.5 sm:p-4">
@@ -840,21 +902,8 @@ export default function StudentRenewalPage() {
                                   </span>
                                 </div>
                               </div>
-                            ) : retryingRenewalData ? (
-                              <div className="p-6 sm:p-8 rounded-xl sm:rounded-2xl border border-blue-200/80 dark:border-blue-500/20 bg-blue-50/40 dark:bg-blue-500/5 flex flex-col items-center justify-center text-center space-y-3 animate-pulse">
-                                <div className="p-2.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-full">
-                                  <Loader2 className="h-5 w-5 sm:h-6 sm:w-6 animate-spin" />
-                                </div>
-                                <div className="space-y-1.5 w-full max-w-xs flex flex-col items-center">
-                                  <div className="h-4 w-44 rounded-md bg-blue-200/70 dark:bg-blue-400/20" />
-                                  <div className="h-3 w-64 rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                </div>
-                                <p className="text-xs font-medium text-blue-700/80 dark:text-blue-300/80">
-                                  Checking renewal service status...
-                                </p>
-                              </div>
                             ) : isRenewalDataError ? (
-                              <div className="p-6 sm:p-8 rounded-xl sm:rounded-2xl border border-blue-200/80 dark:border-blue-500/20 bg-blue-50/60 dark:bg-blue-500/5 flex flex-col items-center justify-center text-center space-y-3">
+                              <div className="p-6 sm:p-8 rounded-xl sm:rounded-2xl border border-blue-200/80 dark:border-blue-500/20 bg-blue-50/60 dark:bg-blue-500/5 flex flex-col items-center justify-center text-center space-y-3 animate-in fade-in duration-300 motion-reduce:animate-none">
                                 <div className="p-2.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-full">
                                   <Clock className="h-5 w-5 sm:h-6 sm:w-6" />
                                 </div>
@@ -882,12 +931,7 @@ export default function StudentRenewalPage() {
                                   {retryingRenewalData ? 'Refreshing...' : 'Refresh'}
                                 </Button>
                               </div>
-                            ) : (
-                              <div className="p-6 sm:p-12 rounded-xl sm:rounded-2xl border-2 border-dashed border-slate-200 dark:border-white/5 flex flex-col items-center justify-center text-center">
-                                <Loader2 className="h-5 w-5 sm:h-8 sm:w-8 animate-spin text-blue-500 mb-2 sm:mb-3 opacity-50" />
-                                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Calculating session details...</p>
-                              </div>
-                            )}
+                            ) : null}
                           </div>
 
                           {/* Proceed Button */}

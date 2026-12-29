@@ -12,6 +12,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAppName } from "@/hooks/useAppName";
+import { useAppVersion } from "@/hooks/useAppVersion";
 import { useAuth } from "@/contexts/auth-context";
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useTransportEntitlement } from "@/hooks/useTransportEntitlement";
@@ -76,6 +77,7 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
   const router = useRouter();
   const pathname = usePathname();
   const appName = useAppName();
+  const appVersion = useAppVersion();
   const { unreadCount } = useNotifications();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isMenuMounted, setIsMenuMounted] = useState(false);
@@ -448,7 +450,7 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
                     {userData?.email || currentUser?.email}
                   </p>
                   <div className="flex pt-0.5">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-300 uppercase tracking-widest">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-300 capitalize">
                       {userData?.role || "Member"}
                     </span>
                   </div>
@@ -530,9 +532,13 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
               {/* Branding Footer */}
               <div className="mt-0.5 flex items-center justify-center gap-2 text-slate-500 dark:text-gray-500">
                 <Bus className="h-3.5 w-3.5 text-rose-500 dark:text-blue-500/80" />
-                <span className="text-[11px] font-bold uppercase tracking-[0.2em]">{appName}</span>
-                <span className="text-slate-400 dark:text-gray-700">•</span>
-                <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-600 font-mono">v2.4.0</span>
+                <span className="text-[11px] font-medium tracking-wider">{appName}</span>
+                {appVersion && (
+                  <>
+                    <span className="text-slate-400 dark:text-gray-700">•</span>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-600 font-mono">{appVersion}</span>
+                  </>
+                )}
               </div>
             </div>
           </div>

@@ -764,7 +764,7 @@ export default function SystemRenewalConfigPage() {
                 if (!systemResponse.ok) throw new Error('Failed to save system configuration');
                 setOriginalSystemConfig({ ...systemConfig });
                 if (typeof window !== 'undefined') {
-                    window.dispatchEvent(new CustomEvent('system-config-updated', { detail: { appName: updatedSystemConfig.appName } }));
+                    window.dispatchEvent(new CustomEvent('system-config-updated', { detail: { appName: updatedSystemConfig.appName, version: updatedSystemConfig.version } }));
                 }
             }
 

@@ -24,6 +24,7 @@ const FCMTokenManager = dynamic(
 const FloatingPermissionBanner = dynamic(() => import('@/components/FloatingPermissionBanner'), { ssr: false });
 const MapRuntimeBootstrap = dynamic(() => import('@/components/maps/MapRuntimeBootstrap'), { ssr: false });
 const OfflineBanner = dynamic(() => import('@/components/OfflineBanner'), { ssr: false });
+const CapacitorBackButtonHandler = dynamic(() => import('@/components/CapacitorBackButtonHandler'), { ssr: false });
 
 interface SidebarContextType {
   collapsed: boolean;
@@ -178,6 +179,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <>
+      <CapacitorBackButtonHandler />
       {Boolean(currentUser) && <MapRuntimeBootstrap />}
       <TooltipProvider delayDuration={0}>
         <SidebarContext.Provider value={{

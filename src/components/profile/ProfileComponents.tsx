@@ -162,26 +162,24 @@ export function ProfileHeaderCard({
             {name}
           </h1>
 
-          {/* Info Boxes: Employee ID & Shift */}
+          {/* Info Boxes: Employee ID & Shift (centered) */}
           <div className="grid grid-cols-2 gap-3 w-full">
             {/* Employee ID Card */}
-            <div className="group/card relative overflow-hidden bg-gradient-to-br from-blue-50 to-blue-100/50 dark:from-blue-900/20 dark:to-blue-950/10 rounded-xl p-3 border border-blue-100 dark:border-blue-900/40">
-              <div className="flex items-center gap-2 mb-1.5">
-                <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></div>
-                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider">Employee ID</span>
-              </div>
-              <p className="text-sm font-bold text-gray-900 dark:text-gray-100 font-mono pl-3.5">
+            <div className="group/card relative overflow-hidden bg-gradient-to-br from-blue-50 to-blue-100/50 dark:from-blue-900/20 dark:to-blue-950/10 rounded-xl p-3 border border-blue-100 dark:border-blue-900/40 text-center">
+              <p className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 tracking-wide mb-1">
+                Employee ID
+              </p>
+              <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 font-mono truncate">
                 {employeeId || 'N/A'}
               </p>
             </div>
 
             {/* Shift Card */}
-            <div className="group/card relative overflow-hidden bg-gradient-to-br from-purple-50 to-purple-100/50 dark:from-purple-900/20 dark:to-purple-950/10 rounded-xl p-3 border border-purple-100 dark:border-purple-900/40">
-              <div className="flex items-center gap-2 mb-1.5">
-                <div className="w-1.5 h-1.5 bg-purple-500 rounded-full animate-pulse"></div>
-                <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider">Shift</span>
-              </div>
-              <p className="text-sm font-bold text-gray-900 dark:text-gray-100 pl-3.5 truncate">
+            <div className="group/card relative overflow-hidden bg-gradient-to-br from-teal-50 to-cyan-100/50 dark:from-teal-900/20 dark:to-cyan-950/10 rounded-xl p-3 border border-teal-100 dark:border-teal-900/40 text-center">
+              <p className="text-[10px] font-semibold text-teal-700 dark:text-teal-400 tracking-wide mb-1">
+                Shift
+              </p>
+              <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                 {shift || 'N/A'}
               </p>
             </div>

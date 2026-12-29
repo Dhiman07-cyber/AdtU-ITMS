@@ -67,7 +67,8 @@ export default function InlineQRDisplay({
   status,
 }: InlineQRDisplayProps) {
   const [copiedId, setCopiedId] = useState(false);
-  const [isFlipped, setIsFlipped] = useState(false);
+  const [flipAngle, setFlipAngle] = useState(0);
+  const isFlipped = Math.abs(flipAngle / 180) % 2 === 1;
   const [secureToken, setSecureToken] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrError, setQrError] = useState(false);
@@ -134,8 +135,14 @@ export default function InlineQRDisplay({
     };
   }, [isActive, studentUid, validUntil, qrRetryNonce]);
 
-  const handleFlip = () => {
-    setIsFlipped((prev) => !prev);
+  const handleFlip = (e?: React.MouseEvent<HTMLDivElement>) => {
+    if (e) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const clickedRightHalf = e.clientX - rect.left >= rect.width / 2;
+      setFlipAngle((prev) => (clickedRightHalf ? prev - 180 : prev + 180));
+      return;
+    }
+    setFlipAngle((prev) => prev - 180);
   };
 
   const displayEnrollmentId =
@@ -501,8 +508,8 @@ export default function InlineQRDisplay({
                 className="h-7 sm:h-8 w-auto object-contain shrink-0"
                 style={{ width: "auto", height: "30px" }}
               />
-              <div className="flex flex-col text-left border-l-2 border-blue-500/40 dark:border-blue-400/40 pl-2.5">
-                <span className="text-[9px] sm:text-[10px] text-blue-600 dark:text-blue-400 font-bold uppercase tracking-wider">
+              <div className="flex flex-col text-left border-l-2 border-rose-500/40 dark:border-blue-400/40 pl-2.5">
+                <span className="text-[9px] sm:text-[10px] text-rose-600 dark:text-blue-400 font-bold uppercase tracking-wider">
                   Digital Boarding Pass
                 </span>
                 <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white tracking-tight">
@@ -536,7 +543,7 @@ export default function InlineQRDisplay({
               <div
                 className="w-full h-full relative transition-transform duration-500 ease-in-out [transform-style:preserve-3d]"
                 style={{
-                  transform: isFlipped ? "rotateY(180deg)" : "rotateY(0deg)",
+                  transform: `rotateY(${flipAngle}deg)`,
                 }}
               >
                 {/* FRONT FACE: Crisp Student Photo & Clear Details */}
@@ -597,7 +604,7 @@ export default function InlineQRDisplay({
                   </div>
 
                   {/* Flip guidance with proper vertical breathing room */}
-                  <div className="mt-3 sm:mt-4 text-[11px] font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1.5 opacity-95">
+                  <div className="mt-3 sm:mt-4 text-[11px] font-bold text-rose-600 dark:text-blue-400 flex items-center gap-1.5 opacity-95">
                     <RotateCw className="h-3.5 w-3.5" />
                     <span>Tap card to view QR Code</span>
                   </div>
@@ -685,7 +692,7 @@ export default function InlineQRDisplay({
                     <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
                       Ready to Scan • Show code to staff
                     </p>
-                    <div className="mt-2.5 sm:mt-3 text-[11px] font-bold text-blue-600 dark:text-blue-400 flex items-center justify-center gap-1.5 opacity-95">
+                    <div className="mt-2.5 sm:mt-3 text-[11px] font-bold text-rose-600 dark:text-blue-400 flex items-center justify-center gap-1.5 opacity-95">
                       <RotateCw className="h-3.5 w-3.5" />
                       <span>Tap card to view Student ID</span>
                     </div>
@@ -695,28 +702,12 @@ export default function InlineQRDisplay({
             </div>
           </div>
 
-          {/* 3. Prominent Status & Validity Section */}
-          <div className="shrink-0 flex flex-col items-center pt-3 pb-1.5 border-t border-rose-100/80 dark:border-white/10 space-y-2.5">
-            {/* Big Prominent Active / Inactive Badge */}
-            <div
-              className={`inline-flex items-center gap-2.5 px-6 py-2 rounded-full font-black text-xs sm:text-sm tracking-wider shadow-sm transition-all ${
-                isActive
-                  ? "bg-emerald-500/15 border-2 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 shadow-emerald-500/10"
-                  : "bg-rose-500/15 border-2 border-rose-500/30 text-rose-700 dark:bg-red-500/15 dark:border-red-500/30 dark:text-red-400 shadow-rose-500/10"
-              }`}
-            >
-              <span
-                className={`w-2.5 h-2.5 rounded-full ${
-                  isActive ? "bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.7)]" : "bg-rose-500 dark:bg-red-500"
-                }`}
-              />
-              <span>{isActive ? "PASS ACTIVE" : "PASS INACTIVE"}</span>
-            </div>
-
+          {/* 3. Validity & Session Section */}
+          <div className="shrink-0 flex flex-col items-center pt-3 pb-1.5 border-t border-rose-100/80 dark:border-white/10">
             {/* Clear Valid Until & Session Details */}
             <div className="flex items-center justify-center gap-3 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 py-0.5">
               <span className="flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <Clock className="w-3.5 h-3.5 text-rose-600 dark:text-blue-400 shrink-0" />
                 <span className="text-slate-500 dark:text-slate-400">Valid:</span>
                 <span className="font-bold text-slate-900 dark:text-white">
                   {formattedValidUntil}
@@ -724,7 +715,7 @@ export default function InlineQRDisplay({
               </span>
               <span className="text-slate-300 dark:text-slate-600 font-bold">•</span>
               <span className="flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <Calendar className="w-3.5 h-3.5 text-rose-600 dark:text-blue-400 shrink-0" />
                 <span className="text-slate-500 dark:text-slate-400">Session:</span>
                 <span className="font-bold text-slate-900 dark:text-white">
                   {displaySession}

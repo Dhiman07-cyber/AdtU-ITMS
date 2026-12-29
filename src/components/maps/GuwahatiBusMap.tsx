@@ -130,43 +130,67 @@ export default function GuwahatiBusMap({
   };
 
   if (!journeyActive) {
+    if (statusUnknown) {
+      return (
+        <div className={cn(
+          "w-full h-full rounded-3xl flex items-center justify-center relative overflow-hidden border transition-colors",
+          mapTheme === "dark"
+            ? "bg-[#0c111d] border-white/10 text-white"
+            : "bg-white/90 border-rose-100/80 shadow-lg text-slate-800"
+        )}>
+          <div className="flex flex-col items-center gap-3 p-6 animate-pulse motion-reduce:animate-none">
+            <div className={cn(
+              "w-12 h-12 rounded-2xl border",
+              mapTheme === "dark"
+                ? "bg-white/[0.05] border-white/10"
+                : "bg-rose-50/90 border-rose-200/70"
+            )} />
+            <div className={cn("h-4 w-36 rounded-md", mapTheme === "dark" ? "bg-white/10" : "bg-slate-200/80")} />
+            <div className={cn("h-3 w-52 rounded-md", mapTheme === "dark" ? "bg-white/5" : "bg-slate-100")} />
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className={cn(
-        "w-full h-full rounded-3xl flex items-center justify-center relative overflow-hidden border group backdrop-blur-xl transition-colors",
+        "w-full h-full rounded-3xl flex items-center justify-center relative overflow-hidden border transition-colors",
         mapTheme === "dark"
-          ? "bg-[#0a0f1e] border-white/5 text-white"
-          : "bg-white/80 border-rose-100/70 shadow-lg text-slate-800"
+          ? "bg-[#0c111d] border-white/10 text-white"
+          : "bg-white/95 border-rose-100/80 shadow-lg text-slate-800"
       )}>
-        {/* Animated Background Gradients */}
-        <div className="absolute -top-[20%] -left-[10%] w-[60%] h-[60%] bg-blue-500/10 rounded-full blur-[120px] animate-pulse" />
-        <div className="absolute -bottom-[20%] -right-[10%] w-[60%] h-[60%] bg-indigo-500/10 rounded-full blur-[120px] animate-pulse" style={{ animationDelay: '2s' }} />
-
-        <div className="text-center p-6 relative z-10 max-w-sm mx-auto">
-          <div className="relative w-20 h-20 mx-auto mb-6">
-            {/* Outer spinning ring */}
-            <div className="absolute inset-0 rounded-full border-2 border-dashed border-blue-500/20 animate-[spin_10s_linear_infinite]" />
-            {/* Inner pulsing glow */}
-            <div className="absolute inset-4 rounded-full bg-blue-500/10 animate-pulse" />
-            {/* Icon container */}
-            <div className="absolute inset-3 rounded-[1.5rem] bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-xl shadow-blue-500/20 group-hover:scale-110 transition-transform duration-500">
-              <MapPin className="w-8 h-8 text-white" />
+        <div className="text-center p-6 relative z-10 max-w-xs mx-auto">
+          <div className="relative w-14 h-14 mx-auto mb-4 flex items-center justify-center">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "absolute inset-0 rounded-full animate-[ping_2.6s_cubic-bezier(0,0,0.2,1)_infinite] opacity-45 motion-reduce:animate-none",
+                mapTheme === "dark" ? "bg-sky-400/25" : "bg-rose-400/25"
+              )}
+            />
+            <span
+              aria-hidden="true"
+              className={cn(
+                "absolute inset-1 rounded-full animate-[ping_2.6s_cubic-bezier(0,0,0.2,1)_1.3s_infinite] opacity-35 motion-reduce:animate-none",
+                mapTheme === "dark" ? "bg-sky-400/20" : "bg-rose-400/20"
+              )}
+            />
+            <div className={cn(
+              "relative w-11 h-11 rounded-full flex items-center justify-center border shadow-sm",
+              mapTheme === "dark"
+                ? "bg-[#131b2e] border-sky-400/30 text-sky-400"
+                : "bg-white border-rose-200 text-rose-600"
+            )}>
+              <MapPin className="w-5 h-5" strokeWidth={2} />
             </div>
           </div>
 
-          <h3 className={cn("text-xl font-black mb-2 tracking-tight", mapTheme === "dark" ? "text-white" : "text-rose-950")}>
-            {statusUnknown ? 'Awaiting trip status' : 'No Active Journey'}
+          <h3 className={cn("text-lg font-bold mb-1.5 tracking-tight", mapTheme === "dark" ? "text-white" : "text-slate-900")}>
+            No Active Journey
           </h3>
           <p className={cn("text-xs font-medium leading-relaxed", mapTheme === "dark" ? "text-slate-400" : "text-slate-600")}>
-            {statusUnknown ? 'Checking with the transport service.' : 'Live tracking begins when your bus starts its trip.'}
+            Live tracking begins automatically when your bus starts its trip.
           </p>
-
-          <div className={cn(
-            "mt-6 inline-flex items-center gap-2 px-3 py-1.5 rounded-full border",
-            mapTheme === "dark" ? "bg-white/5 border-white/10" : "bg-rose-50 border-rose-200/60"
-          )}>
-            <div className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-            <span className={cn("text-[9px] font-black uppercase tracking-widest", mapTheme === "dark" ? "text-slate-400" : "text-slate-600")}>{statusUnknown ? 'Checking' : 'System inactive'}</span>
-          </div>
         </div>
       </div>
     );

@@ -47,8 +47,8 @@ export function ThemeToggle({ className, variant = "icon" }: ThemeToggleProps) {
             Appearance
           </span>
         </div>
-        <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-rose-100 dark:bg-white/10 text-rose-700 dark:text-white">
-          {isDark ? "Dark Theme" : "Light Theme"}
+        <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-rose-100 dark:bg-white/10 text-rose-700 dark:text-white">
+          {isDark ? "Dark theme" : "Light theme"}
         </span>
       </button>
     );

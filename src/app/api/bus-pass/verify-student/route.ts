@@ -107,12 +107,8 @@ export async function POST(request: NextRequest) {
             ? false
             : Boolean(tripShiftNorm && studentShift !== 'both' && studentShift !== tripShiftNorm);
 
-        let rejectionCode: 'NO_ACTIVE_TRIP' | 'TRIP_STALE' | 'SOFT_BLOCKED' | 'EXPIRED_PASS' | 'WRONG_BUS' | 'SHIFT_MISMATCH' | null = null;
-        if (!isDeskCheckpointMode && isTripStale) {
-            rejectionCode = 'TRIP_STALE';
-        } else if (!isDeskCheckpointMode && !activeTripId) {
-            rejectionCode = 'NO_ACTIVE_TRIP';
-        } else if (studentData.status === 'soft_blocked' || entitlementReason === 'past_soft_block') {
+        let rejectionCode: 'SOFT_BLOCKED' | 'EXPIRED_PASS' | 'WRONG_BUS' | 'SHIFT_MISMATCH' | null = null;
+        if (studentData.status === 'soft_blocked' || entitlementReason === 'past_soft_block') {
             rejectionCode = 'SOFT_BLOCKED';
         } else if (!accountValid) {
             rejectionCode = 'EXPIRED_PASS';
@@ -124,13 +120,7 @@ export async function POST(request: NextRequest) {
 
         let status = 'success';
         let message = 'Student verified';
-        if (rejectionCode === 'NO_ACTIVE_TRIP') {
-            status = 'no_active_trip';
-            message = 'Driver must have an active trip to verify boarding.';
-        } else if (rejectionCode === 'TRIP_STALE') {
-            status = 'trip_stale';
-            message = 'Active trip has expired or is stale. Restart trip before scanning.';
-        } else if (rejectionCode === 'SOFT_BLOCKED') {
+        if (rejectionCode === 'SOFT_BLOCKED') {
             status = 'soft_blocked';
             message = 'Service expired — access restricted until renewal.';
         } else if (rejectionCode === 'EXPIRED_PASS') {

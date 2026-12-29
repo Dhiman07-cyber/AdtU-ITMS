@@ -339,7 +339,7 @@ export default function StudentDashboard() {
         <div className="w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-16 sm:pt-20 pb-12 sm:pb-16 lg:pb-24 space-y-4 sm:space-y-6 relative z-10 min-w-0">
 
           {/* Header Section */}
-          <div className="w-full min-w-0 relative overflow-hidden rounded-2xl md:rounded-3xl bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-purple-600 dark:via-blue-600 dark:to-cyan-600 p-[1px] md:p-[2px] shadow-xl md:shadow-2xl">
+          <div className="w-full min-w-0 relative overflow-hidden rounded-2xl md:rounded-3xl bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-blue-600/70 dark:via-sky-500/50 dark:to-cyan-600/70 p-[1px] md:p-[2px] shadow-xl md:shadow-2xl">
             <div className="relative bg-white dark:bg-gray-900 rounded-2xl md:rounded-3xl p-3.5 sm:p-6 md:p-8 min-w-0 border border-rose-100/60 dark:border-transparent overflow-hidden">
               {/* Subtle Campus Theme Background */}
               <div className="absolute right-0 top-0 w-72 sm:w-96 md:w-[480px] h-full pointer-events-none opacity-45 dark:opacity-30 overflow-hidden [mask-image:linear-gradient(to_left,rgba(0,0,0,1)_0%,rgba(0,0,0,0.6)_45%,transparent_100%)]">
@@ -356,7 +356,7 @@ export default function StudentDashboard() {
               <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 md:gap-6 min-w-0">
                 <div className="space-y-3 md:space-y-4 w-full lg:w-auto">
                   <div className="flex items-start gap-3 md:gap-4">
-                    <div className="relative p-2 md:p-3 rounded-xl md:rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 dark:from-purple-500 dark:via-blue-600 dark:to-cyan-500 shadow-lg shadow-rose-500/20 dark:shadow-cyan-500/40 flex-shrink-0 mt-1 md:mt-0">
+                    <div className="relative p-2 md:p-3 rounded-xl md:rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 dark:from-blue-600 dark:to-sky-500 shadow-lg shadow-rose-500/20 dark:shadow-blue-500/25 flex-shrink-0 mt-1 md:mt-0">
                       <GraduationCap className="h-5 w-5 md:h-7 md:w-7 text-white relative z-10" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -382,7 +382,7 @@ export default function StudentDashboard() {
                       <Badge className={`px-2.5 py-1 md:px-4 md:py-1.5 text-xs md:text-sm font-semibold shadow-sm md:shadow-lg ${studentData?.status === 'active'
                         ? 'bg-gradient-to-r from-emerald-100 to-green-100 text-emerald-700 dark:from-green-900/40 dark:to-emerald-900/40 dark:text-green-400 border border-emerald-200 dark:border-green-800'
                         : studentData?.status === 'verified_upcoming'
-                        ? 'bg-gradient-to-r from-rose-100 to-amber-100 text-rose-700 dark:from-indigo-900/40 dark:to-purple-900/40 dark:text-indigo-300 border border-rose-200 dark:border-indigo-800'
+                        ? 'bg-gradient-to-r from-rose-100 to-amber-100 text-rose-700 dark:from-blue-900/40 dark:to-sky-900/40 dark:text-sky-300 border border-rose-200 dark:border-blue-800'
                         : studentData?.status === 'pending_seat_allocation'
                         ? 'bg-gradient-to-r from-amber-100 to-orange-100 text-amber-700 dark:from-amber-900/40 dark:to-orange-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                         : 'bg-gradient-to-r from-yellow-100 to-orange-100 text-yellow-700 dark:from-yellow-900/40 dark:to-orange-900/40 dark:text-yellow-400 border border-yellow-200 dark:border-yellow-800'
@@ -409,7 +409,7 @@ export default function StudentDashboard() {
                 {transportEntitled ? (
                   <div className="grid grid-cols-2 sm:flex sm:flex-row gap-2.5 sm:gap-3 w-full lg:w-auto mt-2 lg:mt-0 min-w-0">
                     <Link href="/student/track-bus" className="w-full sm:w-auto min-w-0">
-                      <Button className="w-full sm:w-auto group relative overflow-hidden bg-gradient-to-r from-rose-500 via-rose-600 to-rose-700 hover:from-rose-400 hover:to-rose-600 text-white font-semibold shadow-md shadow-rose-500/20 dark:bg-gradient-to-r dark:from-purple-500 dark:via-blue-600 dark:to-cyan-500 dark:hover:from-purple-600 dark:hover:via-blue-700 dark:hover:to-cyan-600 dark:shadow-none transform hover:-translate-y-0.5 transition-all duration-300 h-10 md:h-11 text-xs md:text-sm px-3 sm:px-4 rounded-xl cursor-pointer">
+                      <Button className="w-full sm:w-auto group relative overflow-hidden bg-gradient-to-r from-rose-500 via-rose-600 to-rose-700 hover:from-rose-400 hover:to-rose-600 text-white font-semibold shadow-md shadow-rose-500/20 dark:from-blue-600 dark:to-sky-600 dark:hover:from-blue-500 dark:hover:to-sky-500 dark:shadow-none transform hover:-translate-y-0.5 transition-all duration-300 h-10 md:h-11 text-xs md:text-sm px-3 sm:px-4 rounded-xl cursor-pointer">
                         <span className="hidden dark:block absolute inset-0 bg-gradient-to-r from-white/0 via-white/30 to-white/0 translate-x-[-200%] group-hover:translate-x-[200%] transition-transform duration-700" />
                         <span className="relative flex items-center justify-center truncate">
                           <Navigation className="h-3.5 w-3.5 md:h-4 md:w-4 mr-1.5 md:mr-2 shrink-0" />
@@ -429,7 +429,7 @@ export default function StudentDashboard() {
                   </div>
                 ) : studentData?.status === 'verified_upcoming' || studentData?.status === 'pending_seat_allocation' || studentData?.status === 'submitted' ? (
                   <Link href={`/apply/status/${studentData?.applicationId || studentData?.uid || ''}`} className="w-full lg:w-auto mt-2 lg:mt-0">
-                    <Button className="w-full sm:w-auto group relative overflow-hidden bg-gradient-to-r from-rose-500 via-rose-600 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-semibold shadow-lg dark:from-indigo-500 dark:via-purple-600 dark:to-blue-600 dark:hover:from-indigo-600 dark:hover:via-purple-700 dark:hover:to-blue-700 transform hover:-translate-y-0.5 transition-all duration-300 h-10 md:h-11 text-xs md:text-sm rounded-xl">
+                    <Button className="w-full sm:w-auto group relative overflow-hidden bg-gradient-to-r from-rose-500 via-rose-600 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-semibold shadow-lg dark:from-blue-600 dark:to-sky-600 dark:hover:from-blue-500 dark:hover:to-sky-500 transform hover:-translate-y-0.5 transition-all duration-300 h-10 md:h-11 text-xs md:text-sm rounded-xl">
                       <span className="relative flex items-center justify-center">
                         <Clock className="h-3.5 w-3.5 md:h-4 md:w-4 mr-1.5 md:mr-2" />
                         View Application Status

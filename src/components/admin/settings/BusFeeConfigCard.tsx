@@ -148,7 +148,7 @@ export default function BusFeeConfigCard() {
   const loadBusFees = useCallback(async (silent = false) => {
     if (!silent) setLoadingFees(true);
     try {
-      const response = await fetch(`/api/settings/bus-fees?cycleStartYear=${cycleStartYear}&purpose=${feePurpose}`, {
+      const response = await fetch(`/api/settings/bus-fees?cycleStartYear=${cycleStartYear}&purpose=${feePurpose}&exact=true`, {
         cache: 'no-store',
       });
       const data = await response.json();

@@ -2,6 +2,7 @@ import {
   cancelPendingBusFeeRevision,
   getBusFeeHistory,
   getBusFeeState,
+  getCurrentBusFee,
   updateBusFee,
 } from '@/lib/bus-fee-service';
 import { withSecurity } from '@/lib/security/api-security';
@@ -14,6 +15,7 @@ const querySchema = z.object({
   cycleStartYear: z.coerce.number().int().min(2000).max(2200).optional(),
   purpose: z.enum(['all', 'new_registration', 'renewal']).default('all'),
   history: z.coerce.boolean().default(false),
+  exact: z.coerce.boolean().default(false),
 });
 
 export async function GET(request: NextRequest) {
@@ -21,13 +23,14 @@ export async function GET(request: NextRequest) {
     cycleStartYear: request.nextUrl.searchParams.get('cycleStartYear') || undefined,
     purpose: request.nextUrl.searchParams.get('purpose') || 'all',
     history: request.nextUrl.searchParams.get('history') === 'true',
+    exact: request.nextUrl.searchParams.get('exact') === 'true',
   });
   if (!parsed.success) {
     return NextResponse.json({ message: 'The academic cycle or fee purpose is invalid.' }, { status: 400 });
   }
 
   try {
-    let { cycleStartYear, purpose, history } = parsed.data;
+    let { cycleStartYear, purpose, history, exact } = parsed.data;
     if (cycleStartYear === undefined) {
       const { resolveCurrentAcademicPolicyRevision } = await import('@/domains/calendar/services/academic-policy.service');
       const currentPolicy = await resolveCurrentAcademicPolicyRevision().catch(() => null);
@@ -44,22 +47,33 @@ export async function GET(request: NextRequest) {
     };
 
     const state = await getBusFeeState(cycleStartYear, purpose);
+    // Match resolve_bus_fee_revision semantics (exact purpose first, fallback to 'all')
+    // for consumer lookups so UI fees stay strictly consistent with checkout/renewal APIs.
+    // Admin editor requests exact=true so optimistic locking and overrides remain scope-isolated.
+    const effectiveActive = (!exact && purpose !== 'all' && !state.active)
+      ? await getCurrentBusFee(cycleStartYear, purpose).catch(() => null)
+      : state.active;
     const rawHistory = history ? await getBusFeeHistory(cycleStartYear, purpose) : undefined;
-    return NextResponse.json({
-      success: true,
-      cycleStartYear,
-      purpose,
-      amount: state.active?.amount ?? null,
-      fees: state.active?.amount ?? null,
-      activeRevision: state.active?.version ?? null,
-      activeRevisionId: state.active?.id ?? null,
-      activeEffectiveFrom: state.active?.updatedAt ?? null,
-      currentRevision: stripCreator(state.currentRevision as any),
-      pendingRevision: stripCreator(state.pending as any),
-      backups: Array.isArray(state.backups) ? state.backups.map((b: any) => stripCreator(b)) : state.backups,
-      minLeadTimeMinutes: state.minLeadTimeMinutes,
-      revisions: Array.isArray(rawHistory) ? rawHistory.map((r: any) => stripCreator(r)) : rawHistory,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        cycleStartYear,
+        purpose,
+        amount: effectiveActive?.amount ?? null,
+        fees: effectiveActive?.amount ?? null,
+        activeRevision: effectiveActive?.version ?? null,
+        activeRevisionId: effectiveActive?.id ?? null,
+        activeEffectiveFrom: effectiveActive?.updatedAt ?? null,
+        activePurpose: effectiveActive?.purpose ?? null,
+        exactActive: stripCreator(state.active as any),
+        currentRevision: stripCreator(state.currentRevision as any),
+        pendingRevision: stripCreator(state.pending as any),
+        backups: Array.isArray(state.backups) ? state.backups.map((b: any) => stripCreator(b)) : state.backups,
+        minLeadTimeMinutes: state.minLeadTimeMinutes,
+        revisions: Array.isArray(rawHistory) ? rawHistory.map((r: any) => stripCreator(r)) : rawHistory,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (error) {
     console.error('[bus-fees] Failed to read fee revisions:', error);
     return NextResponse.json({ message: 'Cycle-scoped bus fee revisions are temporarily unavailable.' }, { status: 503 });

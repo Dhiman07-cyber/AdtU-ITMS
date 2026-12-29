@@ -31,8 +31,10 @@ const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
 
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const isDev = process.env.NODE_ENV === 'development';
 
   useEffect(() => {
+    if (!isDev) return;
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
@@ -47,7 +49,7 @@ const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, [appName]);
+  }, [appName, isDev]);
 
   const handleDevInstall = async () => {
     if (typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches) {
@@ -213,15 +215,17 @@ const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
               <div className="text-slate-600 dark:text-[#9CA3AF] text-[10px] sm:text-xs">
                 © {new Date().getFullYear()} {appName}. Managed by the Administrative Team of AdtU. All Rights Reserved.
               </div>
-              <div>
-                <button
-                  type="button"
-                  onClick={handleDevInstall}
-                  className="text-[10px] sm:text-xs text-slate-500 hover:text-slate-900 dark:text-[#9CA3AF] dark:hover:text-white underline underline-offset-4 transition-colors cursor-pointer"
-                >
-                  Install {appName}
-                </button>
-              </div>
+              {isDev && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleDevInstall}
+                    className="text-[10px] sm:text-xs text-slate-500 hover:text-slate-900 dark:text-[#9CA3AF] dark:hover:text-white underline underline-offset-4 transition-colors cursor-pointer"
+                  >
+                    Install {appName}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>

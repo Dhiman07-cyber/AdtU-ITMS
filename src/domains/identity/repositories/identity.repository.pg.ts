@@ -275,12 +275,14 @@ export async function pgFindUserById(uid: string): Promise<IdentityUser | null> 
   } else if (user.role === 'driver') {
     const { data: driverProfile } = await db
       .from('driver_profiles')
-      .select('status, employee_id, phone, license_number, bus_id, assigned_bus_id, route_id, assigned_route_id, shift, trip_active, active_trip_id')
+      .select('status, full_name, profile_photo_url, employee_id, phone, license_number, bus_id, assigned_bus_id, route_id, assigned_route_id, shift, trip_active, active_trip_id')
       .eq('uid', uid)
       .maybeSingle();
 
     if (driverProfile) {
       user.status = driverProfile.status || 'active';
+      user.fullName = driverProfile.full_name || user.name;
+      user.profilePhotoUrl = driverProfile.profile_photo_url;
       user.employeeId = driverProfile.employee_id;
       user.phone = driverProfile.phone;
       user.licenseNumber = driverProfile.license_number;

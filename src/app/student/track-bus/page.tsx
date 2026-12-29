@@ -937,15 +937,11 @@ function TrackBusLive() {
           </div>
 
           {/* Skeleton 2: Live Map Viewport */}
-          <div className="relative rounded-3xl md:rounded-[2rem] overflow-hidden border border-rose-100/70 dark:border-white/10 bg-white/80 dark:bg-[#0c101d] h-[440px] md:h-[540px] shadow-2xl flex flex-col items-center justify-center p-6">
-            <div className="absolute inset-0 bg-gradient-to-b from-rose-500/5 dark:from-blue-600/5 via-transparent to-amber-500/5 dark:to-cyan-500/5" />
-            <div className="relative flex flex-col items-center gap-3">
-              <div className="w-16 h-16 rounded-full bg-rose-500/10 dark:bg-blue-500/10 border border-rose-200 dark:border-blue-500/20 flex items-center justify-center animate-pulse">
-                <Navigation className="h-7 w-7 text-rose-500 dark:text-blue-400" />
-              </div>
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-widest animate-pulse">
-                Loading Live Transit Map...
-              </span>
+          <div className="relative rounded-3xl md:rounded-[2rem] overflow-hidden border border-rose-100/70 dark:border-white/10 bg-white/80 dark:bg-[#0c111d] h-[440px] md:h-[540px] shadow-xl flex flex-col items-center justify-center p-6">
+            <div className="relative flex flex-col items-center gap-3 animate-pulse">
+              <div className="w-12 h-12 rounded-2xl bg-slate-200/70 dark:bg-white/[0.06] border border-slate-200/60 dark:border-white/10" />
+              <div className="h-4 w-36 rounded-md bg-slate-200/80 dark:bg-white/10" />
+              <div className="h-3 w-52 rounded-md bg-slate-100 dark:bg-white/5" />
             </div>
           </div>
 
@@ -988,11 +984,11 @@ function TrackBusLive() {
       <div className="flex-1 w-full max-w-full min-w-0 flex flex-col bg-[#FFF6F3] dark:bg-[#0a0f1f] text-slate-800 dark:text-white transition-colors duration-200">
         <div className="container mx-auto px-3.5 sm:px-6 pb-16 sm:pb-24 pt-16 sm:pt-20 space-y-5">
           {/* Optimized Header */}
-          <div className="group relative overflow-hidden rounded-3xl md:rounded-[2rem] p-[1px] bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-blue-500 dark:via-purple-500 dark:to-pink-500 shadow-xl">
-            <div className="absolute inset-0 bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-blue-500 dark:via-purple-500 dark:to-pink-500 opacity-60 group-hover:opacity-100 transition-opacity duration-300" />
+          <div className="group relative overflow-hidden rounded-3xl md:rounded-[2rem] p-[1px] bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-blue-500/65 dark:via-sky-400/45 dark:to-cyan-500/65 shadow-xl">
+            <div className="absolute inset-0 bg-gradient-to-r from-rose-400 via-amber-300 to-rose-500 dark:from-blue-500/65 dark:via-sky-400/45 dark:to-cyan-500/65 opacity-60 group-hover:opacity-100 transition-opacity duration-300" />
 
             {/* Card container */}
-            <div className="relative bg-white dark:bg-gray-900 rounded-3xl md:rounded-[2rem] p-4 md:p-5 border border-rose-100/60 dark:border-white/10 overflow-hidden">
+            <div className="relative bg-white dark:bg-[#0c111d] rounded-3xl md:rounded-[2rem] p-4 md:p-5 border border-rose-100/60 dark:border-white/5 overflow-hidden">
               {/* Subtle Campus Theme Background for Light Mode */}
               <div className="absolute right-0 top-0 w-72 sm:w-96 md:w-[480px] h-full pointer-events-none opacity-30 dark:hidden overflow-hidden [mask-image:linear-gradient(to_left,rgba(0,0,0,1)_0%,rgba(0,0,0,0.6)_45%,transparent_100%)]">
                 <Image
@@ -1008,15 +1004,15 @@ function TrackBusLive() {
                 <div className="space-y-3 w-full">
                   {/* Title Section */}
                   <div className="flex items-center gap-3 md:gap-4">
-                    <div className="relative p-2.5 md:p-3 rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 dark:from-blue-500 dark:to-pink-500 shadow-lg shadow-rose-500/20 shrink-0">
+                    <div className="relative p-2.5 md:p-3 rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 dark:from-blue-600 dark:to-sky-500 shadow-lg shadow-rose-500/20 dark:shadow-blue-500/25 shrink-0">
                       <Navigation className="h-5 md:h-6 w-5 md:w-6 text-white" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <h1 className="text-xl md:text-2xl lg:text-3xl font-extrabold bg-gradient-to-r from-rose-900 via-red-800 to-amber-700 dark:from-blue-400 dark:via-purple-400 dark:to-pink-400 bg-clip-text text-transparent leading-tight truncate">
+                      <h1 className="text-xl md:text-2xl lg:text-3xl font-extrabold bg-gradient-to-r from-rose-900 via-red-800 to-amber-700 dark:from-white dark:via-sky-100 dark:to-blue-300 bg-clip-text text-transparent leading-tight truncate">
                         Live Bus Tracker
                       </h1>
                       <p className="text-xs md:text-sm text-slate-500 dark:text-gray-400 mt-0.5 font-medium truncate">
-                        Real-time transit telemetry • Instant corridor tracking
+                        Live bus location and arrival updates
                       </p>
                     </div>
                   </div>
@@ -1028,7 +1024,7 @@ function TrackBusLive() {
                       : 'bg-gradient-to-r from-amber-100 to-orange-100 text-amber-700 dark:from-amber-900/40 dark:to-orange-900/40 dark:text-amber-400 border border-amber-200 dark:border-amber-800'
                       }`}>
                       <span className={`inline-block w-1.5 h-1.5 md:w-2 md:h-2 rounded-full mr-1.5 md:mr-2 ${tripActive ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-                      {tripActive === null ? 'Awaiting trip status' : tripActive ? 'Trip Active' : 'Trip Inactive'}
+                      {tripActive ? 'Trip Active' : 'Trip Inactive'}
                     </Badge>
 
                     {busData?.busNumber && (
@@ -1158,30 +1154,24 @@ function TrackBusLive() {
                     </div>
                   </div>
 
-                  {/* 4-Column Quick Stats Row matching Mockup 3 */}
-                  <div className="grid grid-cols-4 gap-1.5 md:gap-2 bg-[#FFF9F6] dark:bg-slate-800/40 rounded-2xl p-3 border border-rose-100/70 dark:border-white/5">
-                    <div className="text-center">
-                      <p className="text-[8px] md:text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">TRIP</p>
-                      <div className={`text-[11px] md:text-xs font-black ${tripActive ? 'text-emerald-500' : 'text-slate-400'}`}>
-                        {tripActive === null ? "UNKNOWN" : tripActive ? "ACTIVE" : "OFFLINE"}
+                  {/* 3-Column Quick Stats Row */}
+                  <div className="grid grid-cols-3 divide-x divide-rose-100/80 dark:divide-slate-700/60 bg-[#FFF9F6] dark:bg-slate-800/40 rounded-2xl p-3 border border-rose-100/70 dark:border-white/5">
+                    <div className="text-center px-2">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Trip</p>
+                      <div className={`text-xs font-bold ${tripActive ? 'text-emerald-500' : 'text-slate-500 dark:text-slate-400'}`}>
+                        {tripActive === null ? "Unknown" : tripActive ? "Active" : "Offline"}
                       </div>
                     </div>
-                    <div className="text-center border-l border-rose-100/80 dark:border-slate-700/60 pl-1">
-                      <p className="text-[8px] md:text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">ETA</p>
-                      <div className="text-[11px] md:text-xs font-black text-slate-800 dark:text-white truncate">
+                    <div className="text-center px-2">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">ETA</p>
+                      <div className="text-xs font-bold text-slate-800 dark:text-white truncate">
                         {tripActive && hasFreshFix && eta ? eta : "--"}
                       </div>
                     </div>
-                    <div className="text-center border-l border-rose-100/80 dark:border-slate-700/60 pl-1">
-                      <p className="text-[8px] md:text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">DISTANCE</p>
-                      <div className="text-[11px] md:text-xs font-black text-slate-800 dark:text-white truncate">
+                    <div className="text-center px-2">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Distance</p>
+                      <div className="text-xs font-bold text-slate-800 dark:text-white truncate">
                         {tripActive && hasFreshFix && distanceToBus !== null ? `${distanceToBus.toFixed(1)} km` : "--"}
-                      </div>
-                    </div>
-                    <div className="text-center border-l border-rose-100/80 dark:border-slate-700/60 pl-1">
-                      <p className="text-[7px] md:text-[8px] font-bold text-slate-400 uppercase tracking-wider mb-1 leading-none truncate">DRIVER ETA</p>
-                      <div className="text-[11px] md:text-xs font-black text-blue-600 dark:text-blue-400 truncate">
-                        {tripActive && hasFreshFix && eta ? `~ ${eta}` : "Unavailable"}
                       </div>
                     </div>
                   </div>
@@ -1295,51 +1285,69 @@ function TrackBusLive() {
 
                   {/* Collapsible How It Works Guide matching Mockup 3 */}
                   <div className="pt-2 border-t border-rose-100/60 dark:border-white/5">
-                    <div className="flex items-center justify-between pb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center text-[10px] font-bold shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowHowItWorks((prev) => !prev)}
+                      aria-expanded={showHowItWorks}
+                      aria-controls="how-it-works-panel"
+                      className="w-full flex items-center justify-between pb-2 cursor-pointer group"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center text-[10px] font-bold shrink-0">
                           i
-                        </div>
+                        </span>
                         <span className="text-xs font-bold text-slate-800 dark:text-white">How it Works</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowHowItWorks(!showHowItWorks)}
-                        className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 hover:dark:text-white flex items-center gap-1 font-semibold"
-                      >
-                        {showHowItWorks ? 'Hide' : 'Show'}
-                        {showHowItWorks ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
+                      </span>
+                      <span className="text-xs text-slate-500 group-hover:text-slate-800 dark:text-slate-400 dark:group-hover:text-white flex items-center gap-1 font-semibold transition-colors">
+                        <span>{showHowItWorks ? 'Hide' : 'Show'}</span>
+                        <ChevronUp
+                          className={`h-3.5 w-3.5 transition-transform duration-150 ease-out motion-reduce:transition-none ${
+                            showHowItWorks ? 'rotate-0' : 'rotate-180'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </button>
 
-                    {showHowItWorks && (
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1 animate-in fade-in duration-200">
-                        <div className="flex flex-col gap-1.5 p-2 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
-                          <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">1</div>
-                          <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
-                            Click &quot;Raise Waiting Flag&quot; when ready
-                          </p>
-                        </div>
-                        <div className="flex flex-col gap-1.5 p-2 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
-                          <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">2</div>
-                          <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
-                            Your driver will be notified instantly
-                          </p>
-                        </div>
-                        <div className="flex flex-col gap-1.5 p-2 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
-                          <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">3</div>
-                          <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
-                            Driver will come to your location
-                          </p>
-                        </div>
-                        <div className="flex flex-col gap-1.5 p-2 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
-                          <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">4</div>
-                          <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
-                            Flag expires automatically in 20 minutes
-                          </p>
+                    <div
+                      id="how-it-works-panel"
+                      aria-hidden={!showHowItWorks}
+                      style={{ contain: 'layout style' }}
+                      className={`grid transition-[grid-template-rows,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                        showHowItWorks
+                          ? 'grid-rows-[1fr] opacity-100'
+                          : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
+                          <div className="flex flex-col items-center text-center gap-1.5 p-2.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
+                            <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">1</div>
+                            <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
+                              Tap &quot;Raise Waiting Flag&quot; when ready
+                            </p>
+                          </div>
+                          <div className="flex flex-col items-center text-center gap-1.5 p-2.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
+                            <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">2</div>
+                            <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
+                              Your driver gets notified right away
+                            </p>
+                          </div>
+                          <div className="flex flex-col items-center text-center gap-1.5 p-2.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
+                            <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">3</div>
+                            <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
+                              Cancel anytime or wait for pickup
+                            </p>
+                          </div>
+                          <div className="flex flex-col items-center text-center gap-1.5 p-2.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-100 dark:border-white/5">
+                            <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">4</div>
+                            <p className="text-[10px] md:text-[11px] leading-tight text-slate-600 dark:text-slate-300 font-medium">
+                              Stays active until boarded or trip ends
+                            </p>
+                          </div>
                         </div>
                       </div>
-                    )}
+                    </div>
                   </div>
                 </div>
               </div>

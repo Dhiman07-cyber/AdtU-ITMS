@@ -95,16 +95,31 @@ export async function validateStudentScannerContext(
       );
     }
 
-    if (!activeTrip?.bus_id) {
-      return NextResponse.json(
-        { status: 'invalid', message: 'An active trip is required to scan student bus passes.' },
-        { status: 403 }
-      );
+    let authorizedBusId: string | null = activeTrip?.bus_id ?? null;
+
+    // Allow drivers to scan student passes even when no trip is active by
+    // falling back to their assigned bus in driver_profiles.
+    if (!authorizedBusId) {
+      const { data: driverProfile, error: profileErr } = await supabase
+        .from('driver_profiles')
+        .select('bus_id, assigned_bus_id')
+        .eq('uid', auth.uid)
+        .maybeSingle();
+
+      if (profileErr) {
+        console.error('[scanner-auth] Failed to query driver_profiles for assigned bus:', profileErr);
+        return NextResponse.json(
+          { status: 'invalid', message: 'Unable to verify assigned bus for scanner authorization.' },
+          { status: 503 }
+        );
+      }
+
+      authorizedBusId = driverProfile?.bus_id || driverProfile?.assigned_bus_id || null;
     }
 
-    if (normalizedInput && !scannerBusMatchesStudent(normalizedInput, activeTrip.bus_id)) {
+    if (normalizedInput && authorizedBusId && !scannerBusMatchesStudent(normalizedInput, authorizedBusId)) {
       return NextResponse.json(
-        { status: 'invalid', message: 'Scanner bus does not match your active trip.' },
+        { status: 'invalid', message: activeTrip?.bus_id ? 'Scanner bus does not match your active trip.' : 'Scanner bus does not match your assigned bus.' },
         { status: 403 }
       );
     }

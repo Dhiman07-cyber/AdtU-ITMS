@@ -180,7 +180,11 @@ export default function DriverProfilePage() {
                 role={profile.role}
                 email={profile.driverId || (profile as any).employeeId}
                 profilePhotoUrl={profile.profilePhotoUrl}
-                roleBadgeColor="bg-purple-600"
+                roleBadgeColor="bg-blue-600"
+                bannerClassName="bg-gradient-to-r from-blue-600 to-sky-600"
+                bannerOverlayClassName="bg-gradient-to-r from-blue-700/90 to-sky-700/90"
+                mobileGlowClassName="bg-blue-500/20"
+                mobileRoleBadgeClassName="bg-blue-600 hover:bg-blue-700"
                 quickStats={quickStats}
                 actions={headerActions}
                 employeeId={profile.driverId || (profile as any).employeeId}
@@ -193,9 +197,9 @@ export default function DriverProfilePage() {
 
               {/* Personal Information */}
               <Card className="group relative overflow-hidden border-0 shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.01] bg-white dark:bg-gray-900 pt-0 gap-0 mb-4 sm:mb-6">
-                {/* Vibrant Orange-Red Header - Full Top Space */}
-                <div className="bg-gradient-to-r from-orange-500 via-red-500 to-pink-500 relative">
-                  <div className="absolute inset-0 bg-gradient-to-r from-orange-600/90 via-red-600/90 to-pink-600/90" />
+                {/* Warm Orange-Amber Header */}
+                <div className="bg-gradient-to-r from-orange-500 to-amber-500 relative">
+                  <div className="absolute inset-0 bg-gradient-to-r from-orange-600/90 to-amber-600/90" />
                   <div className="relative p-4 sm:p-6 pt-6 sm:pt-8">
                     <div className="flex items-center gap-3 sm:gap-4 ml-4 sm:ml-6 lg:ml-8">
                       <div className="p-2 sm:p-3 rounded-xl bg-white/20 backdrop-blur-sm shadow-lg">
@@ -220,9 +224,9 @@ export default function DriverProfilePage() {
 
               {/* Driver Information */}
               <Card className="group relative overflow-hidden border-0 shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.01] bg-white dark:bg-gray-900 pt-0 gap-0 mb-4 sm:mb-6">
-                {/* Vibrant Purple Header - Full Top Space */}
-                <div className="bg-gradient-to-r from-purple-500 via-indigo-500 to-blue-500 relative">
-                  <div className="absolute inset-0 bg-gradient-to-r from-purple-600/90 via-indigo-600/90 to-blue-600/90" />
+                {/* Teal-Cyan Header */}
+                <div className="bg-gradient-to-r from-teal-500 to-cyan-600 relative">
+                  <div className="absolute inset-0 bg-gradient-to-r from-teal-600/90 to-cyan-700/90" />
                   <div className="relative p-4 sm:p-6 pt-6 sm:pt-8">
                     <div className="flex items-center gap-3 sm:gap-4 ml-4 sm:ml-6 lg:ml-8">
                       <div className="p-2 sm:p-3 rounded-xl bg-white/20 backdrop-blur-sm shadow-lg">
@@ -272,9 +276,9 @@ export default function DriverProfilePage() {
 
               {/* Quick Stats */}
               <Card className="group relative overflow-hidden border-0 shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.01] bg-white dark:bg-gray-900 pt-0 gap-0 mb-4 sm:mb-6">
-                {/* Vibrant Blue Header - Full Top Space */}
-                <div className="bg-gradient-to-r from-blue-500 via-cyan-500 to-indigo-500 relative">
-                  <div className="absolute inset-0 bg-gradient-to-r from-blue-600/90 via-cyan-600/90 to-indigo-600/90" />
+                {/* Blue-Sky Header */}
+                <div className="bg-gradient-to-r from-blue-500 to-sky-600 relative">
+                  <div className="absolute inset-0 bg-gradient-to-r from-blue-600/90 to-sky-700/90" />
                   <div className="relative p-4 sm:p-6 pt-6 sm:pt-8">
                     <div className="flex items-center gap-3 sm:gap-4 ml-4 sm:ml-6 lg:ml-8">
                       <div className="p-2 sm:p-3 rounded-xl bg-white/20 backdrop-blur-sm shadow-lg">
@@ -315,16 +319,16 @@ export default function DriverProfilePage() {
                         </div>
                       </div>
                     </div>
-                    <div className="p-3 sm:p-4 bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/30 dark:to-indigo-950/30 rounded-xl border border-purple-200 dark:border-purple-800 hover:shadow-md transition-shadow">
+                    <div className="p-3 sm:p-4 bg-gradient-to-r from-teal-50 to-cyan-50 dark:from-teal-950/30 dark:to-cyan-950/30 rounded-xl border border-teal-200 dark:border-teal-800 hover:shadow-md transition-shadow">
                       <div className="flex items-center gap-2 sm:gap-3">
-                        <div className="p-1.5 sm:p-2 rounded-lg bg-purple-100 dark:bg-purple-900/50">
-                          <Bus className="h-3 w-3 sm:h-4 sm:w-4 text-purple-600 dark:text-purple-400" />
+                        <div className="p-1.5 sm:p-2 rounded-lg bg-teal-100 dark:bg-teal-900/50">
+                          <Bus className="h-3 w-3 sm:h-4 sm:w-4 text-teal-600 dark:text-teal-400" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-bold text-purple-600 dark:text-purple-400 truncate text-[10px] sm:text-sm">
+                          <div className="text-xs sm:text-sm font-bold text-teal-600 dark:text-teal-400 truncate text-[10px] sm:text-sm">
                             {profile.busNumbers?.[0] || 'Not Assigned'}
                           </div>
-                          <div className="text-[10px] sm:text-xs text-purple-700 dark:text-purple-300">Bus Number</div>
+                          <div className="text-[10px] sm:text-xs text-teal-700 dark:text-teal-300">Bus Number</div>
                         </div>
                       </div>
                     </div>
