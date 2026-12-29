@@ -193,6 +193,19 @@ RECEIPT_SIGNING_SECRET=replace-with-32-byte-secret
 
 ---
 
+## Maintainers & Contributors
+
+Built together by:
+
+| Contributor | GitHub |
+|---|---|
+| **Dhiman Saikia** | [@Dhiman07-cyber](https://github.com/Dhiman07-cyber) |
+| **Nayandeep Goswami** | [@NayandG07](https://github.com/NayandG07) |
+
+Support the project via [PayPal](https://paypal.me/ndg8876).
+
+---
+
 ## Contributing
 
 1. Create a feature branch from `main` (`git switch -c feat/your-change`).

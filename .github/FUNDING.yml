@@ -1,0 +1,4 @@
+# GitHub Sponsorships / Funding configuration
+# Enables the "Sponsor" button on the repository page.
+custom:
+  - https://paypal.me/ndg8876
