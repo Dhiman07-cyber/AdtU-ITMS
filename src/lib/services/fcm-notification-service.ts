@@ -13,6 +13,14 @@ import type { TokenWithMeta } from '@/lib/services/fcm-token-service';
 export type TripEventType = 'TRIP_STARTED' | 'TRIP_ENDED';
 export type RouteTopicEventType = TripEventType | 'BUS_CHANGED';
 
+function resolveNotificationLink(pathOrUrl: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  const base = (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '');
+  if (!base) return pathOrUrl;
+  const normalizedPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return `${base}${normalizedPath}`;
+}
+
 export interface NotifyRouteResult {
   success: boolean;
   successCount: number;
@@ -151,7 +159,7 @@ export async function notifyRoute(params: {
         const body = isStart
           ? `Your bus for ${displayRouteName} has started its journey. Track it live now!`
           : `Your bus trip for ${displayRouteName} has ended.`;
-        const link = isStart ? '/student/track-bus' : '/student';
+        const link = resolveNotificationLink(isStart ? '/student/track-bus' : '/student');
 
         const tokenMetaMap = new Map<string, string>();
         for (const tm of tokensWithMeta) {
@@ -284,7 +292,7 @@ export async function notifyRouteTopic(params: {
       : isStart
         ? `Your bus for ${displayRouteName} has started its journey. Track it live now!`
         : `Your bus trip for ${displayRouteName} has ended.`;
-  const link = params.link || (isStart ? '/student/track-bus' : '/student');
+  const link = resolveNotificationLink(params.link || (isStart ? '/student/track-bus' : '/student'));
 
   const data: Record<string, string> = {
     type: eventType,
