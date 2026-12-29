@@ -11,18 +11,52 @@ on:
         required: true
         default: 'v1.0.0'
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 concurrency:
   group: cd-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Pre-Release Quality & Security Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Validate Release Tag Format
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG (expected vX.Y.Z)"
+            exit 1
+          fi
+      - name: Install Dependencies
+        run: npm ci --prefer-offline
+      - name: TypeScript Check (App & Server)
+        run: |
+          npx tsc --noEmit
+          npx tsc --noEmit --project server/tsconfig.json
+      - name: ESLint Check
+        run: npm run lint
+      - name: Run Vitest Suite
+        run: npm run test:run
+      - name: Production Dependency Audit
+        run: npm audit --omit=dev --audit-level=high
+
   release-build:
     name: Build & Package Release Artifacts
+    needs: [verify]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,11 +73,11 @@ jobs:
       - name: Generate Release Manifest
         run: npm run manifest
 
-      - name: Create GitHub Release Draft
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ITMS Production Release ${{ github.ref_name }}
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: ITMS Production Release ${{ inputs.release_tag || github.ref_name }}
           draft: false
           prerelease: false
           files: |
@@ -53,8 +87,11 @@ jobs:
 
   docker-publish:
     name: Build & Publish Container Images
-    needs: [release-build]
+    needs: [verify, release-build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 

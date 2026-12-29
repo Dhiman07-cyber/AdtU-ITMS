@@ -37,7 +37,14 @@ export async function GET(request: NextRequest) {
       cycleStartYear = currentPolicy.academic_cycle_start_year;
     }
 
+    const stripCreator = <T extends Record<string, any> | null | undefined>(item: T): T => {
+      if (!item || typeof item !== 'object') return item;
+      const { createdBy: _c, updatedBy: _u, ...rest } = item;
+      return rest as T;
+    };
+
     const state = await getBusFeeState(cycleStartYear, purpose);
+    const rawHistory = history ? await getBusFeeHistory(cycleStartYear, purpose) : undefined;
     return NextResponse.json({
       success: true,
       cycleStartYear,
@@ -47,11 +54,11 @@ export async function GET(request: NextRequest) {
       activeRevision: state.active?.version ?? null,
       activeRevisionId: state.active?.id ?? null,
       activeEffectiveFrom: state.active?.updatedAt ?? null,
-      currentRevision: state.currentRevision,
-      pendingRevision: state.pending,
-      backups: state.backups,
+      currentRevision: stripCreator(state.currentRevision as any),
+      pendingRevision: stripCreator(state.pending as any),
+      backups: Array.isArray(state.backups) ? state.backups.map((b: any) => stripCreator(b)) : state.backups,
       minLeadTimeMinutes: state.minLeadTimeMinutes,
-      revisions: history ? await getBusFeeHistory(cycleStartYear, purpose) : undefined,
+      revisions: Array.isArray(rawHistory) ? rawHistory.map((r: any) => stripCreator(r)) : rawHistory,
     });
   } catch (error) {
     console.error('[bus-fees] Failed to read fee revisions:', error);

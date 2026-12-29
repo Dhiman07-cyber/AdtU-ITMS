@@ -273,6 +273,16 @@ export async function GET(request: NextRequest) {
     const auth = await verifyApiAuth(request, ['admin', 'moderator']);
     if (!auth.authenticated) return auth.response;
 
+    // 1b. Enforce granular moderator permissions (buses.canView + mask driverPhone unless drivers.canView)
+    let canViewDriverPhone = true;
+    if (auth.role === 'moderator') {
+      const { getModeratorPermissions, requireModeratorPermission } = await import('@/lib/security/moderator-permissions');
+      const busDenied = await requireModeratorPermission(auth, 'buses', 'canView');
+      if (busDenied) return busDenied;
+      const perms = await getModeratorPermissions(auth.uid);
+      canViewDriverPhone = Boolean(perms.drivers?.canView);
+    }
+
     // 2. Rate limiting
     const rl = await applyRateLimit(
       createRateLimitId(auth.uid, 'fleet-live-status'),
@@ -283,7 +293,13 @@ export async function GET(request: NextRequest) {
     }
 
     const showAll = request.nextUrl.searchParams.get('all') === 'true';
-    const data = await getCoalescedFleetStatus(showAll);
+    const rawData = await getCoalescedFleetStatus(showAll);
+    const data = canViewDriverPhone
+      ? rawData
+      : {
+          ...rawData,
+          buses: rawData.buses.map((b) => ({ ...b, driverPhone: null })),
+        };
 
     return NextResponse.json(
       {

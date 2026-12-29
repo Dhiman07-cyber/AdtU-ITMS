@@ -7,7 +7,7 @@ import { getByUid } from '@/domains/student';
 import { createAuditEvent } from '@/domains/audit';
 import { getTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
 import { verifyApiAuth } from '@/lib/security/api-auth';
-import { checkRateLimit,createRateLimitId,RateLimits } from '@/lib/security/rate-limiter';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import {
 	resolveScannerBusId,
 	scannerBusMatchesStudent,
@@ -23,19 +23,20 @@ export async function POST(request: NextRequest) {
         if (!auth.authenticated) return auth.response;
 
         const rateLimitId = createRateLimitId(auth.uid, 'student-verify');
-        const rateCheck = checkRateLimit(
-            rateLimitId,
-            RateLimits.BUS_PASS_VERIFY.maxRequests,
-            RateLimits.BUS_PASS_VERIFY.windowMs
-        );
+        const rateCheck = await applyRateLimit(rateLimitId, RateLimits.BUS_PASS_VERIFY);
         if (!rateCheck.allowed) {
             return NextResponse.json(
                 { status: 'rate_limited', message: 'Too many scan requests. Please wait.' },
-                { status: 429 }
+                { status: 429, headers: rateCheck.headers }
             );
         }
 
-        const body = await request.json();
+        let body: Record<string, any>;
+        try {
+            body = await request.json();
+        } catch {
+            return NextResponse.json({ status: 'invalid', message: 'Invalid JSON request body' }, { status: 400 });
+        }
         const { studentUid, scannerBusId } = body;
 
         // Basic Client-side Validation (prevent noise)
@@ -49,9 +50,9 @@ export async function POST(request: NextRequest) {
         const scannerDenied = await validateStudentScannerContext(auth, scannerBusId);
         if (scannerDenied) return scannerDenied;
 
-        // F-SCN-02: Bind driver legacy UID verification to authoritative active trip, bus & shift
-        // while preserving admin/moderator desk checkpoint lookup and active-trip legacy ID cards.
-        const isDeskCheckpointMode = auth.role === 'admin' || auth.role === 'moderator';
+        // F-SCN-02 & M-4: Bind driver legacy UID verification to authoritative active trip, bus & shift
+        // and honor explicit scannerBusId when provided by admin/moderator.
+        const isDeskCheckpointMode = (auth.role === 'admin' || auth.role === 'moderator') && !scannerBusId;
         const resolvedScanner = await resolveScannerBusId(
             { uid: auth.uid, role: auth.role || 'driver' },
             typeof scannerBusId === 'string' ? scannerBusId : null
@@ -63,7 +64,12 @@ export async function POST(request: NextRequest) {
 
         let studentData: any = null;
         try {
-            studentData = await getByUid(studentUid.trim()) as Record<string, any> | null;
+            const candidateUid = studentUid.trim();
+            // Strict UID lookup only (prevents cross-bus enumeration by guessing sequential enrollment_ids)
+            const fetched = await getByUid(candidateUid) as Record<string, any> | null;
+            if (fetched && (fetched.uid === candidateUid || fetched.id === candidateUid)) {
+                studentData = fetched;
+            }
         } catch {
             return NextResponse.json({
                 status: 'invalid',
@@ -153,13 +159,16 @@ export async function POST(request: NextRequest) {
             metadata: { scannerBusId: effectiveScannerBusId, studentBusId: busId, activeTripId },
         }).catch(() => {});
 
+        // SECURITY: Drivers scanning a student from another bus must not receive cross-bus PII
+        const shouldRedactForDriver = auth.role === 'driver' && !busMatchesScanner;
+
         return NextResponse.json({
             status,
             message,
             isLegacyScan: true,
             warning: 'Static unencrypted QR code scanned — pass presented without dynamic cryptographic signature',
-            // PRIVACY-MINIMAL: Do not return phone, email, payment details, or admin notes.
-            studentData: {
+            // PRIVACY-MINIMAL: Do not return phone, email, payment details, admin notes, or cross-bus PII.
+            studentData: shouldRedactForDriver ? null : {
                 uid: studentUid.trim(),
                 fullName: studentData.fullName || studentData.name,
                 enrollmentId: studentData.enrollmentId || studentData.enrollmentId,

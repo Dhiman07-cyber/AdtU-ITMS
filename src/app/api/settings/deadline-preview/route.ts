@@ -1,6 +1,8 @@
-import { getStudentById, getStudentsByIds, getUserById } from '@/domains/identity';
+import { getStudentById, getStudentsByIds } from '@/domains/identity';
 import { getDeadlineConfig } from '@/lib/deadline-config-service';
-import { adminAuth } from '@/lib/firebase-admin';
+import { verifyApiAuth } from '@/lib/security/api-auth';
+import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import {
 	formatDateWithOrdinal,
 	generateDatePreview
@@ -33,25 +35,17 @@ import { NextRequest,NextResponse } from 'next/server';
  */
 export async function POST(req: NextRequest) {
     try {
-        // Verify admin authentication
-        const authHeader = req.headers.get('Authorization');
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
-            return NextResponse.json(
-                { message: 'Unauthorized' },
-                { status: 401 }
-            );
-        }
+        const auth = await verifyApiAuth(req, ['admin', 'moderator']);
+        if (!auth.authenticated) return auth.response;
 
-        const token = authHeader.split('Bearer ')[1];
-        const decodedToken = await adminAuth.verifyIdToken(token);
-        const uid = decodedToken.uid;
+        const permDenied = await requireModeratorPermission(auth, 'students', 'canView');
+        if (permDenied) return permDenied;
 
-        // Check if user is admin or moderator via PostgreSQL (canonical source of truth)
-        const user = await getUserById(uid);
-        if (!user || !['admin', 'moderator'].includes(user.role)) {
+        const rl = await applyRateLimit(createRateLimitId(auth.uid, 'deadline-preview:post'), RateLimits.READ);
+        if (!rl.allowed) {
             return NextResponse.json(
-                { message: 'Access denied. Admin or moderator only.' },
-                { status: 403 }
+                { message: 'Too many requests' },
+                { status: 429, headers: { ...rl.headers, 'Retry-After': String(Math.ceil(rl.resetIn / 1000)) } }
             );
         }
 
@@ -219,25 +213,17 @@ export async function POST(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
     try {
-        // Verify authentication
-        const authHeader = req.headers.get('Authorization');
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
-            return NextResponse.json(
-                { message: 'Unauthorized' },
-                { status: 401 }
-            );
-        }
+        const auth = await verifyApiAuth(req, ['admin', 'moderator']);
+        if (!auth.authenticated) return auth.response;
 
-        const token = authHeader.split('Bearer ')[1];
-        const decodedToken = await adminAuth.verifyIdToken(token);
-        const uid = decodedToken.uid;
+        const permDenied = await requireModeratorPermission(auth, 'students', 'canView');
+        if (permDenied) return permDenied;
 
-        // Check if user is admin or moderator via PostgreSQL (canonical source of truth)
-        const user = await getUserById(uid);
-        if (!user || !['admin', 'moderator'].includes(user.role)) {
+        const rl = await applyRateLimit(createRateLimitId(auth.uid, 'deadline-preview:get'), RateLimits.READ);
+        if (!rl.allowed) {
             return NextResponse.json(
-                { message: 'Access denied' },
-                { status: 403 }
+                { message: 'Too many requests' },
+                { status: 429, headers: { ...rl.headers, 'Retry-After': String(Math.ceil(rl.resetIn / 1000)) } }
             );
         }
 

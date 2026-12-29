@@ -6,196 +6,207 @@ import { Bell, MapPin, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+const PERM_HANDLED_KEY = "itms_perm_banner_handled";
+
+function getHandledStorageKey(uid?: string): string {
+  return uid ? `${PERM_HANDLED_KEY}_${uid}` : PERM_HANDLED_KEY;
+}
+
+function readHandled(uid?: string): boolean {
+  try {
+    if (uid) {
+      return localStorage.getItem(getHandledStorageKey(uid)) === "true";
+    }
+    return localStorage.getItem(PERM_HANDLED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function writeHandled(uid?: string): void {
+  try {
+    if (uid) {
+      localStorage.setItem(getHandledStorageKey(uid), "true");
+    } else {
+      localStorage.setItem(PERM_HANDLED_KEY, "true");
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
 export default function FloatingPermissionBanner() {
   const pathname = usePathname();
   const { userData, currentUser, loading: authLoading } = useAuth();
 
-  const [notificationState, setNotificationState] = useState<NotificationPermission | 'unsupported'>('granted');
-  const [geoState, setGeoState] = useState<PermissionState | 'unsupported'>('granted');
-  const [dismissed, setDismissed] = useState<boolean>(false);
+  const [notificationState, setNotificationState] = useState<NotificationPermission | "unsupported">("granted");
+  const [geoState, setGeoState] = useState<PermissionState | "unsupported">("granted");
+  const [handled, setHandled] = useState<boolean>(true);
+  const [checked, setChecked] = useState<boolean>(false);
   const [requesting, setRequesting] = useState(false);
-  const [showBlockedGuide, setShowBlockedGuide] = useState(false);
 
-  // Check current permission statuses
   const checkStatus = useCallback(async () => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === "undefined") return;
 
-    // Check Notifications
-    if ('Notification' in window) {
+    if ("Notification" in window) {
       setNotificationState(Notification.permission);
     } else {
-      setNotificationState('unsupported');
+      setNotificationState("unsupported");
     }
 
-    // Check Geolocation
-    if ('permissions' in navigator && navigator.permissions.query) {
+    if ("permissions" in navigator && navigator.permissions.query) {
       try {
-        const geoPermission = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+        const geoPermission = await navigator.permissions.query({
+          name: "geolocation" as PermissionName,
+        });
         setGeoState(geoPermission.state);
         geoPermission.onchange = () => {
           setGeoState(geoPermission.state);
         };
       } catch {
-        setGeoState('prompt');
+        setGeoState("prompt");
       }
-    } else if ('geolocation' in navigator) {
-      setGeoState('prompt');
+    } else if ("geolocation" in navigator) {
+      setGeoState("prompt");
     } else {
-      setGeoState('unsupported');
+      setGeoState("unsupported");
     }
+
+    setChecked(true);
   }, []);
 
   useEffect(() => {
-    checkStatus();
-  }, [checkStatus]);
+    if (authLoading || !currentUser?.uid) return;
+    const alreadyHandled = readHandled(currentUser.uid);
+    setHandled(alreadyHandled);
+    if (!alreadyHandled) {
+      checkStatus();
+    } else {
+      setChecked(true);
+    }
+  }, [authLoading, currentUser?.uid, checkStatus]);
 
   // Don't render on public landing / login / legal pages
-  const isPublicPage = pathname === '/' || pathname === '/login' || pathname?.startsWith('/(marketing)');
+  const isPublicPage =
+    pathname === "/" || pathname === "/login" || pathname?.startsWith("/(marketing)");
   if (isPublicPage) return null;
 
   // Strict role check: ONLY show for authenticated students and drivers.
-  // Admins, moderators, unauthenticated users, or pending auth loading must NEVER see this banner.
   if (authLoading || !currentUser || !userData) return null;
-  if (userData.role !== 'student' && userData.role !== 'driver') return null;
+  if (userData.role !== "student" && userData.role !== "driver") return null;
+  if (!checked || handled) return null;
 
-  // Check if both notifications and geolocation are already granted (or unsupported by device)
-  const isNotificationSatisfied =
-    notificationState === 'granted' || notificationState === 'unsupported';
-  const isGeoSatisfied =
-    geoState === 'granted' || geoState === 'unsupported';
+  const isDriver = userData.role === "driver";
 
-  // If all permissions are already granted, never show the banner
-  if (isGeoSatisfied && (isNotificationSatisfied || notificationState === 'denied')) return null;
+  // Role-relevant checks:
+  // - Drivers need Location only (they do not receive student FCM notifications).
+  // - Students need Notifications (for trip start/end alerts) and optionally Location.
+  const needsNotification = !isDriver && notificationState === "default";
+  const needsLocation = geoState === "prompt";
 
-  // If user has already dismissed or handled this prompt, never show it again (native mobile app behavior)
-  if (dismissed) return null;
-
-  const isBlocked = notificationState === 'denied' || geoState === 'denied';
+  // Only prompt when at least one relevant permission has not been decided yet.
+  if (!needsNotification && !needsLocation) {
+    return null;
+  }
 
   const handleDismiss = () => {
-    setDismissed(true);
+    writeHandled(currentUser.uid);
+    setHandled(true);
   };
 
-  const handleAllowPermissions = async () => {
+  const handleAllow = async () => {
     setRequesting(true);
-    setShowBlockedGuide(false);
-
     try {
-      // 1. Trigger Native Notification Permission Prompt
-      if ('Notification' in window && Notification.permission === 'default') {
+      // 1. Students: request Notification permission once
+      if (needsNotification && "Notification" in window && Notification.permission === "default") {
         try {
-          await Notification.requestPermission();
+          const result = await Notification.requestPermission();
+          if (result === "granted") {
+            window.dispatchEvent(new Event("itms:notification-permission-updated"));
+          }
         } catch (e) {
-          console.warn('Native notification request error:', e);
+          console.warn("Notification permission request error:", e);
         }
       }
 
-      // 2. Trigger Native Device Geolocation Prompt
-      if ('geolocation' in navigator) {
+      // 2. Request Geolocation permission once
+      if (needsLocation && "geolocation" in navigator) {
         await new Promise<void>((resolve) => {
           navigator.geolocation.getCurrentPosition(
             () => resolve(),
-            (err) => {
-              if (err.code === err.PERMISSION_DENIED) {
-                setShowBlockedGuide(true);
-              }
-              resolve();
-            },
-            { enableHighAccuracy: true, timeout: 8000 }
+            () => resolve(),
+            { enableHighAccuracy: false, timeout: 8000 }
           );
         });
       }
 
-      // Re-evaluate permissions after native prompts complete
-      await checkStatus();
-
-      // Mark as handled in localStorage like a mobile app (ask once, don't harass)
-      try {
-        localStorage.setItem('itms_perm_banner_handled', 'true');
-        if (currentUser?.uid) {
-          localStorage.setItem(`itms_perm_banner_handled_${currentUser.uid}`, 'true');
-        }
-      } catch {
-        /* ignore */
-      }
-      setDismissed(true);
+      writeHandled(currentUser.uid);
+      setHandled(true);
     } finally {
       setRequesting(false);
     }
   };
 
-  const role = userData.role;
-
-  // Role-specific natural English phrasing
-  const roleCopy = {
-    driver: {
-      title: "Live Trip & Passenger Sync",
-      description: "For smooth communication between you and your passengers, please allow location sharing and notifications so your live trip updates stay synchronized.",
-    },
-    student: {
-      title: "Live Pilot & Bus Updates",
-      description: "For smooth communication between you and your pilot, it's recommended to allow location and notifications to receive live bus alerts and tracking.",
-    },
-  };
-
-  const currentCopy = role === 'driver' ? roleCopy.driver : roleCopy.student;
+  const title = isDriver ? "Allow location access" : "Enable bus alerts & location";
+  const description = isDriver
+    ? "Used to share your live bus location during trips."
+    : needsNotification && needsLocation
+      ? "Get notified when your bus starts and track nearby stops."
+      : needsNotification
+        ? "Get notified when your bus starts or ends a trip."
+        : "Used to show your distance from nearby bus stops.";
 
   return (
     <div
       id="floating-permission-banner"
-      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs pointer-events-auto animate-in fade-in duration-200"
+      role="region"
+      aria-label="App permissions"
+      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-full sm:max-w-sm z-[9990] pointer-events-auto"
       suppressHydrationWarning
     >
-      <div className="relative w-full max-w-sm overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 text-slate-900 dark:text-white">
-        <div className="flex flex-col items-center text-center">
-          {/* Icon Badge Above */}
-          <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900/50 mb-4">
-            {role === 'driver' ? (
-              <MapPin className="h-6 w-6" />
-            ) : (
-              <Bell className="h-6 w-6" />
-            )}
+      <div className="relative rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-lg p-4 text-slate-900 dark:text-zinc-100">
+        <button
+          type="button"
+          onClick={handleDismiss}
+          className="absolute top-3 right-3 p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+          aria-label="Dismiss permission prompt"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="flex items-start gap-3 pr-6">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+            {isDriver ? <MapPin className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
           </div>
-
-          {/* Body Content Below */}
-          <h3 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
-            {currentCopy.title}
-          </h3>
-
-          <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-xs">
-            {currentCopy.description}
-          </p>
-
-          {/* Actions */}
-          <div className="mt-5 flex flex-col gap-2 w-full">
-            <Button
-              size="sm"
-              onClick={handleAllowPermissions}
-              disabled={requesting}
-              className="w-full h-9 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm rounded-xl"
-            >
-              {requesting ? "Requesting..." : "Allow Permissions"}
-            </Button>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={handleDismiss}
-              className="w-full h-9 px-4 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 dark:bg-rose-950/40 dark:hover:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800/50 rounded-xl"
-            >
-              Later
-            </Button>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold leading-snug">{title}</h3>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+              {description}
+            </p>
           </div>
         </div>
 
-          {/* Close / Dismiss Cross */}
-          <button
+        <div className="mt-3 flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
             onClick={handleDismiss}
-            className="absolute top-2.5 right-2.5 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-zinc-200 dark:hover:bg-zinc-800/80 transition-colors"
-            aria-label="Dismiss permission prompt"
+            disabled={requesting}
+            className="h-8 px-3 text-xs text-slate-600 dark:text-zinc-300"
           >
-            <X className="h-4 w-4" />
-          </button>
+            Not now
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleAllow}
+            disabled={requesting}
+            className="h-8 px-3.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white"
+          >
+            {requesting ? "Requesting..." : "Allow"}
+          </Button>
+        </div>
       </div>
     </div>
   );

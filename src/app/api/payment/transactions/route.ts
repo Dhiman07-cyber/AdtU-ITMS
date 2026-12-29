@@ -3,6 +3,7 @@ import { getUserByEmail, getUserById, getUsersByEmails, getUsersByIds } from '@/
 import { getByUid as getStudentByUid } from '@/domains/student';
 import { getAllPayments, getPaymentsByStudent } from '@/lib/payment/payment.service';
 import { withSecurity } from '@/lib/security/api-security';
+import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { NextResponse } from 'next/server';
 
@@ -16,9 +17,33 @@ export const GET = withSecurity(
       const studentId = searchParams.get('studentId');
       const studentUid = searchParams.get('studentUid');
       const year = searchParams.get('year');
-      const page = parseInt(searchParams.get('page') || '1');
-      const limit = parseInt(searchParams.get('limit') || '50');
-      const paymentMethod = (searchParams.get('paymentMethod') || searchParams.get('method')) as 'Online' | 'Offline' | null;
+      const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+      const rawLimit = Number.parseInt(searchParams.get('limit') || '50', 10);
+      const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.min(rawPage, 10_000) : 1;
+      const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
+
+      const rawMethod = searchParams.get('paymentMethod') || searchParams.get('method');
+      let paymentMethod: 'Online' | 'Offline' | null = null;
+      if (rawMethod && rawMethod.toLowerCase() !== 'all') {
+        const lower = rawMethod.toLowerCase();
+        if (lower === 'online') paymentMethod = 'Online';
+        else if (lower === 'offline') paymentMethod = 'Offline';
+        else {
+          return NextResponse.json(
+            { error: `Invalid payment method '${rawMethod}'. Allowed: Online, Offline` },
+            { status: 400 }
+          );
+        }
+      }
+
+      let parsedYear: number | undefined;
+      if (year) {
+        const y = Number.parseInt(year, 10);
+        if (!Number.isInteger(y) || y < 2000 || y > 2200) {
+          return NextResponse.json({ error: 'Invalid year parameter' }, { status: 400 });
+        }
+        parsedYear = y;
+      }
       const statusParam = searchParams.get('status');
       const VALID_STATUS_MAP: Record<string, string> = {
         completed: 'Completed',
@@ -241,11 +266,15 @@ export const GET = withSecurity(
         });
       }
 
-      // For admin/moderator, allow viewing all transactions with filters
+      // For admin/moderator, allow viewing all transactions with filters (moderator requires payments.canViewTransactions)
       if (['admin', 'moderator'].includes(userRole)) {
+        if (userRole === 'moderator') {
+          const denied = await requireModeratorPermission(auth, 'payments', 'canViewTransactions');
+          if (denied) return denied;
+        }
         const result = await getAllPayments(
           {
-            year: year ? parseInt(year) : undefined,
+            year: parsedYear,
             studentId: studentId || undefined,
             studentUid: studentUid || undefined,
             method: paymentMethod || undefined,

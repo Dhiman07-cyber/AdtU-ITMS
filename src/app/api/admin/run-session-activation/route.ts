@@ -1,68 +1,56 @@
 import { createAuditEvent } from '@/domains/audit';
-import { adminAuth } from '@/lib/firebase-admin';
-import { resolveUserRole } from '@/lib/security/role-cache';
+import { withSecurity } from '@/lib/security/api-security';
+import { RateLimits } from '@/lib/security/rate-limiter';
 import {
-	activateSingleApplication,
-	activateUpcomingSessionApplications,
+  activateSingleApplication,
+  activateUpcomingSessionApplications,
 } from '@/lib/services/session-activation.service';
-import { NextRequest,NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const RunSessionActivationSchema = z.object({
+  applicationId: z.string().trim().min(1).max(128).optional(),
+}).optional();
 
 /**
  * Admin manual trigger for the canonical session-activation service.
- *
- * This is NOT a second implementation of activation. It calls
- * activateUpcomingSessionApplications() — identical to the daily cron. Exists
- * purely so an admin can immediately activate eligible upcoming applications
- * after a deploy/outage delay or when they have confirmed the new session has
- * begun.
- *
- * Admin-only. The same idempotency, failure-isolation, and capacity guarantees
- * as the cron apply.
+ * M5 FIX: Uses withSecurity (proper 401 on invalid/expired JWT, CSRF origin check, rate limit).
  */
-export async function POST(request: NextRequest) {
-  try {
-    const token = request.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const decoded = await adminAuth.verifyIdToken(token);
-    const userRole = await resolveUserRole(decoded.uid);
-    if (userRole.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
-    }
-
-    // Optional: single-application retry. Used by the Applications page when an
-    // admin clicks "Retry" on a pending_seat_allocation row.
-    let applicationId: string | undefined;
+export const POST = withSecurity(
+  async (_request, { auth, body }) => {
     try {
-      const body = await request.json();
-      if (body && typeof body.applicationId === 'string' && body.applicationId.trim()) {
-        applicationId = body.applicationId.trim();
-      }
-    } catch {
-      // No body — fall through to bulk activation.
+      const parsed = (body || {}) as { applicationId?: string };
+      const applicationId = typeof parsed.applicationId === 'string' && parsed.applicationId.trim()
+        ? parsed.applicationId.trim()
+        : undefined;
+
+      const summary = applicationId
+        ? await activateSingleApplication(applicationId, 'admin')
+        : await activateUpcomingSessionApplications({ trigger: 'admin' });
+
+      void createAuditEvent({
+        action: 'admin_session_activation_triggered',
+        actor_id: auth.uid,
+        actor_name: auth.name || auth.email || 'Admin',
+        actor_role: 'admin',
+        target_id: applicationId || 'admin:run-session-activation',
+        target_type: 'admin_action',
+        target_name: applicationId || 'Bulk Session Activation',
+        category: 'system',
+        summary: 'Admin triggered session activation',
+        severity: 'medium',
+        metadata: { reason: 'manual_trigger', ...summary },
+      });
+
+      return NextResponse.json({ success: true, summary });
+    } catch (error: any) {
+      console.error('❌ Manual session activation error:', error);
+      return NextResponse.json({ error: 'Session activation failed' }, { status: 500 });
     }
-
-    const summary = applicationId
-      ? await activateSingleApplication(applicationId, 'admin')
-      : await activateUpcomingSessionApplications({ trigger: 'admin' });
-
-    void createAuditEvent({
-      action: 'admin_session_activation_triggered',
-      actor_id: decoded.uid,
-      actor_name: userRole.name || 'Admin',
-      actor_role: 'admin',
-      target_id: 'admin:run-session-activation',
-      target_type: 'admin_action',
-      target_name: '',
-      category: 'system',
-      summary: 'Admin triggered session activation',
-      severity: 'medium',
-      metadata: { reason: 'manual_trigger', ...summary },
-    });
-
-    return NextResponse.json({ success: true, summary });
-  } catch (error: any) {
-    console.error('❌ Manual session activation error:', error);
-    return NextResponse.json({ error: 'Session activation failed' }, { status: 500 });
+  },
+  {
+    requiredRoles: ['admin'],
+    schema: RunSessionActivationSchema,
+    rateLimit: RateLimits.CREATE,
   }
-}
+);

@@ -23,6 +23,7 @@ const FCMTokenManager = dynamic(
 );
 const FloatingPermissionBanner = dynamic(() => import('@/components/FloatingPermissionBanner'), { ssr: false });
 const MapRuntimeBootstrap = dynamic(() => import('@/components/maps/MapRuntimeBootstrap'), { ssr: false });
+const OfflineBanner = dynamic(() => import('@/components/OfflineBanner'), { ssr: false });
 
 interface SidebarContextType {
   collapsed: boolean;
@@ -187,6 +188,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         }}>
           <ResponsiveLayoutRoot>
             <div className="app-shell tabular-nums" suppressHydrationWarning>
+            <OfflineBanner />
             {showGlobalNavbar && (
               <div id="app-navbar" className={(isAdminArea || isModeratorArea) ? "md:hidden" : undefined} suppressHydrationWarning>
                 <Navbar

@@ -1,5 +1,6 @@
 import { getByUid } from '@/domains/student';
 import { withSecurity } from '@/lib/security/api-security';
+import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { PaymentHistoryQuerySchema } from '@/lib/security/validation-schemas';
 import { PaymentRecord,paymentsSupabaseService } from '@/lib/services/payments-supabase';
@@ -11,7 +12,7 @@ import { NextResponse } from 'next/server';
  * Fetches paginated payment history for a student.
  */
 export const GET = withSecurity(
-    async (request, { auth, body }) => {
+    async (request, { auth, body, requestId }) => {
         // withSecurity for GET puts searchParams in 'body' after validation
         const { uid, limit, offset } = body as any;
         const requesterUid = auth.uid;
@@ -19,12 +20,16 @@ export const GET = withSecurity(
 
         let targetStudentUid = uid || requesterUid;
 
-        // 1. Authorization: Students can only fetch THEIR OWN history
+        // 1. Authorization: Students can only fetch THEIR OWN history; moderators need payments.canViewTransactions
         if (requesterRole === 'student' && targetStudentUid !== requesterUid) {
             return NextResponse.json(
                 { error: 'Forbidden: You can only view your own payment history' },
                 { status: 403 }
             );
+        }
+        if (requesterRole === 'moderator') {
+            const denied = await requireModeratorPermission(auth, 'payments', 'canViewTransactions', requestId);
+            if (denied) return denied;
         }
 
         // 2. Fetch payment history and student info in parallel — independent queries.

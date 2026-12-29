@@ -349,7 +349,7 @@ export function isNotificationVisibleToUser(
       break;
 
     case 'route_based':
-      if (userRole === 'student' && userRouteId && target.routeIds?.includes(userRouteId)) {
+      if ((userRole === 'student' || userRole === 'driver') && userRouteId && target.routeIds?.includes(userRouteId)) {
         return { visible: true };
       }
       break;

@@ -221,6 +221,15 @@ function notificationToPgRow(input: CreateNotificationInput): Record<string, any
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
+const SAFE_UID_PATTERN = /^[A-Za-z0-9_:@.-]{1,128}$/;
+
+function assertSafeFilterUid(uid: string): string {
+  if (!uid || !SAFE_UID_PATTERN.test(uid)) {
+    throw new Error('Invalid user identifier');
+  }
+  return uid;
+}
+
 /**
  * Find notifications for a user (recipient or sender).
  * Matches the Firestore query pattern:
@@ -231,12 +240,13 @@ export async function pgFindNotificationsByUser(
   uid: string,
   limit: number = 50
 ): Promise<NotificationRecord[]> {
+  const safeUid = assertSafeFilterUid(uid);
   const db = getSupabaseServer();
 
   const { data, error } = await db
     .from('notifications')
     .select(PG_NOTIFICATION_COLUMNS)
-    .or(`recipient_ids.cs.{${uid}},auto_injected_recipient_ids.cs.{${uid}},sender_user_id.eq.${uid},target->>type.eq.all_users,target->>type.eq.all_role,target->>type.eq.route_based,target->>type.eq.shift_based`)
+    .or(`recipient_ids.cs.{${safeUid}},auto_injected_recipient_ids.cs.{${safeUid}},sender_user_id.eq.${safeUid},target->>type.eq.all_users,target->>type.eq.all_role,target->>type.eq.route_based,target->>type.eq.shift_based`)
     .order('created_at', { ascending: false })
     .limit(limit);
 
@@ -300,22 +310,43 @@ export async function pgInsertNotification(
   const db = getSupabaseServer();
   const row = notificationToPgRow(input);
 
-  // Production-grade deduplication: Check if identical notification was created in last 15 seconds
-  const fifteenSecondsAgo = new Date(Date.now() - 15_000).toISOString();
+  // Production-grade deduplication:
+  // 1. Explicit client idempotencyKey (24h window) — protects against double-taps & flaky-network retries.
   const senderUserId = input.sender?.userId || 'system';
+  const idempotencyKey = typeof input.metadata?.idempotencyKey === 'string'
+    ? input.metadata.idempotencyKey.trim()
+    : '';
 
-  const { data: existing } = await db
-    .from('notifications')
-    .select('id')
-    .eq('title', input.title)
-    .eq('content', input.content)
-    .eq('sender_user_id', senderUserId)
-    .gte('created_at', fifteenSecondsAgo)
-    .maybeSingle();
+  if (idempotencyKey) {
+    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { data: existingByKey } = await db
+      .from('notifications')
+      .select('id')
+      .eq('sender_user_id', senderUserId)
+      .eq('metadata->>idempotencyKey', idempotencyKey)
+      .gte('created_at', oneDayAgo)
+      .maybeSingle();
 
-  if (existing?.id) {
-    console.log(`ℹ️ [pgInsertNotification] Deduplicated identical notification: ${existing.id}`);
-    return existing.id;
+    if (existingByKey?.id) {
+      console.log(`ℹ️ [pgInsertNotification] Deduplicated by idempotencyKey: ${existingByKey.id}`);
+      return existingByKey.id;
+    }
+  } else {
+    // 2. Fallback: identical title + content + sender within last 15 seconds.
+    const fifteenSecondsAgo = new Date(Date.now() - 15_000).toISOString();
+    const { data: existing } = await db
+      .from('notifications')
+      .select('id')
+      .eq('title', input.title)
+      .eq('content', input.content)
+      .eq('sender_user_id', senderUserId)
+      .gte('created_at', fifteenSecondsAgo)
+      .maybeSingle();
+
+    if (existing?.id) {
+      console.log(`ℹ️ [pgInsertNotification] Deduplicated identical notification: ${existing.id}`);
+      return existing.id;
+    }
   }
 
   const { data, error } = await db
@@ -421,12 +452,13 @@ export async function pgBulkDeleteNotifications(ids: string[]): Promise<number> 
  * than the previous two-statement approach.
  */
 export async function pgDeleteNotificationsByUser(userId: string): Promise<number> {
+  const safeUid = assertSafeFilterUid(userId);
   const db = getSupabaseServer();
 
   const { count } = await db
     .from('notifications')
     .delete()
-    .or(`recipient_ids.cs.{${userId}},sender_user_id.eq.${userId}`);
+    .or(`recipient_ids.cs.{${safeUid}},sender_user_id.eq.${safeUid}`);
 
   return count || 0;
 }

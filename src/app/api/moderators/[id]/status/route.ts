@@ -1,4 +1,6 @@
+import { createAuditEvent } from '@/domains/audit';
 import { getModeratorById, updateModerator } from '@/domains/identity';
+import { adminAuth } from '@/lib/firebase-admin';
 import { withSecurity } from '@/lib/security/api-security';
 import { invalidateModeratorPermissionCache } from '@/lib/security/moderator-permissions';
 import { invalidateCachedRole } from '@/lib/security/role-cache';
@@ -44,8 +46,28 @@ export const PATCH = withSecurity(
         updatedAt: new Date().toISOString(),
       });
 
+      if (status !== 'active') {
+        await adminAuth.revokeRefreshTokens(id).catch((err: any) => {
+          console.warn(`[moderators/status] revokeRefreshTokens warning for ${id}:`, err?.message);
+        });
+      }
+
       invalidateCachedRole(id);
       invalidateModeratorPermissionCache(id);
+
+      void createAuditEvent({
+        action: 'moderator_status_updated',
+        category: 'security',
+        severity: status === 'suspended' ? 'high' : 'medium',
+        summary: `Moderator ${existingMod.fullName || existingMod.name || id} status changed to ${status}`,
+        actor_id: auth.uid,
+        actor_name: auth.name || auth.email || 'Admin',
+        actor_role: 'admin',
+        target_type: 'moderator',
+        target_id: id,
+        target_name: existingMod.fullName || existingMod.name || '',
+        metadata: { previousStatus: existingMod.status || null, newStatus: status },
+      });
 
       console.log(`Moderator ${id} status updated to ${status} by admin ${auth.uid}`);
 

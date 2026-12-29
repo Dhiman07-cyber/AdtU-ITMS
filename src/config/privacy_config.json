@@ -1,6 +1,6 @@
 {
     "title": "Privacy Policy",
-    "lastUpdated": "2025-12-28",
+    "lastUpdated": "2026-12-29",
     "sections": [
         {
             "id": "1",
@@ -30,7 +30,7 @@
         {
             "id": "6",
             "title": "6. Data Sharing and Disclosure",
-            "content": "We do not sell or commercially share user data.\n\nData may be shared only:\n\nWith authorized university departments for operational needs\n\nWith service providers (such as payment gateways or cloud services) strictly for service delivery\n\nWhen required by law, regulation, or judicial authority\n\nAll such sharing is governed by confidentiality and data protection obligations."
+            "content": "We do not sell or commercially share user data.\n\nData may be shared only:\n\nWith authorized university departments for operational needs\n\nWith vetted infrastructure sub-processors strictly for service delivery: Google Firebase Authentication (sign-in & push delivery), Supabase PostgreSQL (encrypted relational data storage), Razorpay (PCI-DSS payment gateway), Cloudinary (profile/receipt image storage), Vercel / Render (application hosting), and Sentry (anonymized error diagnostics)\n\nWhen required by law, regulation, or judicial authority\n\nAll such sharing is governed by confidentiality and data protection obligations."
         },
         {
             "id": "7",
@@ -44,13 +44,13 @@
         },
         {
             "id": "9",
-            "title": "9. Cookies and Tracking",
-            "content": "The Service may use essential cookies or local storage mechanisms to:\n\nMaintain session state\nImprove system usability\nEnhance security\n\nNo third-party advertising or behavioral tracking cookies are used."
+            "title": "9. Cookies, Storage, and Telemetry",
+            "content": "The Service uses essential browser storage (IndexedDB / localStorage) strictly to maintain authenticated session state, theme preferences, and offline-resilient transit views.\n\nWe use privacy-minimized operational diagnostics (error crash tracking with PII scrubbing and no session-replay recording). Optional analytics (such as page-level metrics) are deferred and remain disabled by default for anonymous visitors, users whose age has not been verified, users under 18, and browsers sending Do-Not-Track or Global Privacy Control signals. We do not use third-party advertising networks or behavioral profiling."
         },
         {
             "id": "10",
-            "title": "10. Children’s Privacy",
-            "content": "The Service is intended for university-affiliated users only. It is not designed for individuals below the age required for higher education enrollment. No knowingly collected data from minors is retained."
+            "title": "10. Children’s Privacy & DPDP Act Compliance",
+            "content": "The Service is intended for enrolled students and authorized staff of Assam down town University. Applicants under the age of 18 (such as first-year undergraduate students) must supply parent/guardian contact details and complete a parental/guardian consent self-declaration prior to submitting a fresh transport application.\n\nImportant notice: An in-app self-declaration checkbox is a technical safeguard recorded with a timestamp for administrative review and is NOT independently verified parental consent on its own. Where verifiable parental consent is required under India’s Digital Personal Data Protection (DPDP) Act, 2023 and applicable rules, the university must perform independent parent/guardian verification (and obtain legal counsel sign-off) prior to relying on this consent. We do not conduct behavioral monitoring, session replay recording, or targeted advertising on minors. Parents or legal guardians may review, correct, or request deletion of a minor's transport profile through the university Transport or IT Cell."
         },
         {
             "id": "11",

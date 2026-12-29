@@ -25,18 +25,32 @@ import crypto from 'crypto';
 let devReceiptSecret: string | undefined;
 
 function getReceiptSecret(): string {
-    const secret = process.env.RECEIPT_SIGNING_SECRET || process.env.ENCRYPTION_SECRET_KEY;
+    const secret = process.env.RECEIPT_SIGNING_SECRET;
     if (secret) return secret;
 
-    if (process.env.NODE_ENV === 'production') {
-        throw new Error('FATAL: RECEIPT_SIGNING_SECRET or ENCRYPTION_SECRET_KEY must be set in production');
+    const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || !!process.env.VITEST;
+    if (!isDevOrTest) {
+        throw new Error('FATAL: RECEIPT_SIGNING_SECRET must be set outside development/test');
     }
+
+    // Development/test only fallback
+    if (process.env.ENCRYPTION_SECRET_KEY) return process.env.ENCRYPTION_SECRET_KEY;
 
     if (!devReceiptSecret) {
         console.warn('⚠️ Receipt signing secret not configured — using ephemeral key (dev only)');
         devReceiptSecret = crypto.randomBytes(32).toString('hex');
     }
     return devReceiptSecret;
+}
+
+function getReceiptVerificationSecrets(): string[] {
+    const secrets = [getReceiptSecret()];
+    const prev = (process.env.RECEIPT_PREVIOUS_SECRET_KEYS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    secrets.push(...prev);
+    return secrets;
 }
 const RECEIPT_EXPIRY_DAYS = 365 * 5; // Receipts valid for 5 years
 
@@ -180,14 +194,15 @@ export function verifyReceiptSignature(token: string): ReceiptPayload | null {
         if (isCompact) {
             // COMPACT FORMAT: { r, u, a, t, e, v, s }
             const { s: signature, ...payload } = signedPayload;
+            const serialized = JSON.stringify(payload);
 
-            // Recreate signature to verify
-            const hmac = crypto.createHmac('sha256', getReceiptSecret());
-            hmac.update(JSON.stringify(payload));
-            const expectedSig = hmac.digest('hex').substring(0, 32);
+            // Verify against active + rotated secrets in constant time
+            const verified = getReceiptVerificationSecrets().some((secret) => {
+                const expectedSig = crypto.createHmac('sha256', secret).update(serialized).digest('hex').substring(0, 32);
+                return safeEqualString(signature, expectedSig);
+            });
 
-            // Constant-time comparison
-            if (!safeEqualString(signature, expectedSig)) {
+            if (!verified) {
                 console.warn('Receipt token: Signature mismatch - possible tampering');
                 return null;
             }
@@ -214,12 +229,14 @@ export function verifyReceiptSignature(token: string): ReceiptPayload | null {
         } else {
             // LEGACY FORMAT: Full payload with 'sig'
             const { sig, ...payload } = signedPayload;
+            const serialized = JSON.stringify(payload);
 
-            const hmac = crypto.createHmac('sha256', getReceiptSecret());
-            hmac.update(JSON.stringify(payload));
-            const expectedSig = hmac.digest('hex').substring(0, 16);
+            const verified = getReceiptVerificationSecrets().some((secret) => {
+                const expectedSig = crypto.createHmac('sha256', secret).update(serialized).digest('hex').substring(0, 16);
+                return safeEqualString(sig, expectedSig);
+            });
 
-            if (!safeEqualString(sig, expectedSig)) {
+            if (!verified) {
                 console.warn('Receipt token: Signature mismatch - possible tampering');
                 return null;
             }
@@ -256,16 +273,18 @@ export function quickValidateReceiptToken(token: string): boolean {
 
         if (isCompact) {
             const { s: signature, ...payload } = decoded;
-            const hmac = crypto.createHmac('sha256', getReceiptSecret());
-            hmac.update(JSON.stringify(payload));
-            const expectedSig = hmac.digest('hex').substring(0, 32);
-            return safeEqualString(signature, expectedSig);
+            const serialized = JSON.stringify(payload);
+            return getReceiptVerificationSecrets().some((secret) => {
+                const expectedSig = crypto.createHmac('sha256', secret).update(serialized).digest('hex').substring(0, 32);
+                return safeEqualString(signature, expectedSig);
+            });
         } else {
             const { sig, ...payload } = decoded;
-            const hmac = crypto.createHmac('sha256', getReceiptSecret());
-            hmac.update(JSON.stringify(payload));
-            const expectedSig = hmac.digest('hex').substring(0, 16);
-            return safeEqualString(sig, expectedSig);
+            const serialized = JSON.stringify(payload);
+            return getReceiptVerificationSecrets().some((secret) => {
+                const expectedSig = crypto.createHmac('sha256', secret).update(serialized).digest('hex').substring(0, 16);
+                return safeEqualString(sig, expectedSig);
+            });
         }
     } catch {
         return false;
@@ -312,17 +331,14 @@ export function generateInvisibleWatermark(
  */
 export function verifyInvisibleWatermark(watermark: InvisibleWatermark): boolean {
     try {
-        // Recreate issuer signature
-        const expectedSignature = crypto
-            .createHmac('sha256', getReceiptSecret())
-            .update(`ADTU:ITMS:${watermark.receiptId}:${watermark.studentUid}`)
-            .digest('hex')
-            .substring(0, 32);
-
-        return crypto.timingSafeEqual(
-            Buffer.from(watermark.issuerSignature),
-            Buffer.from(expectedSignature)
-        );
+        return getReceiptVerificationSecrets().some((secret) => {
+            const expectedSignature = crypto
+                .createHmac('sha256', secret)
+                .update(`ADTU:ITMS:${watermark.receiptId}:${watermark.studentUid}`)
+                .digest('hex')
+                .substring(0, 32);
+            return safeEqualString(watermark.issuerSignature, expectedSignature);
+        });
     } catch {
         return false;
     }

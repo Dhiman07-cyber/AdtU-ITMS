@@ -5,6 +5,8 @@ import { logger } from './structured-logger';
 import { invalidateTokenAuthCache } from './authenticator';
 import { sessionManager } from './session-manager';
 import { connectionRegistry } from './connection-registry';
+import { connectionCleanupService } from './connection-cleanup-service';
+import { clearQueue } from './offline-queue';
 
 const relayInstanceId = crypto.randomUUID();
 const ROLE_INVALIDATE_CHANNEL = 'role_invalidate';
@@ -19,31 +21,34 @@ export async function initRedisBroadcastRelay(): Promise<void> {
 
     // Evict cached student presence to reflect reassignment or privilege change immediately
     import('./socket-router')
-      .then((m) => m.clearStudentPresenceCache(uid))
+      .then((m) => m.clearStudentPresenceCache(uid === '*' ? undefined : uid))
       .catch(() => {});
 
-    if (uid) {
+    if (uid && uid !== '*') {
+      sessionManager.revokeByUid(uid);
+      clearQueue(uid);
       const activeSessions = sessionManager.getByUid(uid);
       for (const session of activeSessions) {
         const conn = connectionRegistry.get(session.socketId);
+        // Full cleanup BEFORE closing so subscriptions are unsubscribed and reconnectToken is revoked
+        connectionCleanupService.cleanup(session.socketId, { allowReconnect: false });
         if (conn) {
           try {
             conn.ws.close(4401, 'Role revoked or permissions modified - please re-authenticate');
           } catch (err) {
             logger.warn('ws_close_on_revoke_error', { socketId: session.socketId, error: (err as Error).message });
           }
-          connectionRegistry.unregister(session.socketId);
         }
-        sessionManager.delete(session.socketId);
       }
       logger.info('ws_active_sessions_revoked', { uid, count: activeSessions.length });
     } else {
-      for (const [socketId, conn] of connectionRegistry.getAll().entries()) {
+      sessionManager.revokeByUid('*');
+      for (const [socketId, conn] of Array.from(connectionRegistry.getAll().entries())) {
+        clearQueue(conn.session.uid);
+        connectionCleanupService.cleanup(socketId, { allowReconnect: false });
         try {
           conn.ws.close(4401, 'Global permissions modified - please re-authenticate');
         } catch { /* ignore */ }
-        connectionRegistry.unregister(socketId);
-        sessionManager.delete(socketId);
       }
       logger.info('ws_all_sessions_revoked');
     }
@@ -58,30 +63,36 @@ export async function initRedisBroadcastRelay(): Promise<void> {
       .catch(() => {});
 
     if (uid && uid !== '*') {
+      invalidateTokenAuthCache(uid);
+      sessionManager.revokeByUid(uid);
+      clearQueue(uid);
       const activeSessions = sessionManager.getByUid(uid);
       for (const session of activeSessions) {
         const conn = connectionRegistry.get(session.socketId);
+        connectionCleanupService.cleanup(session.socketId, { allowReconnect: false });
         if (conn) {
           try {
             conn.ws.close(4402, 'Student assignment or transport entitlement updated - reconnecting');
           } catch (err) {
             logger.warn('ws_close_on_reassign_error', { socketId: session.socketId, error: (err as Error).message });
           }
-          connectionRegistry.unregister(session.socketId);
         }
-        sessionManager.delete(session.socketId);
       }
       logger.info('ws_student_sessions_evicted', { uid, count: activeSessions.length });
     } else {
+      // Scope global student invalidation strictly to student sessions so admins,
+      // moderators, and drivers keep their reconnect snapshots and auth cache entries.
+      sessionManager.revokeByRole('student');
       let closedCount = 0;
-      for (const [socketId, conn] of connectionRegistry.getAll().entries()) {
+      for (const [socketId, conn] of Array.from(connectionRegistry.getAll().entries())) {
         const session = sessionManager.get(socketId);
         if (session && session.role === 'student') {
+          invalidateTokenAuthCache(session.uid);
+          clearQueue(session.uid);
+          connectionCleanupService.cleanup(socketId, { allowReconnect: false });
           try {
             conn.ws.close(4402, 'Student assignment or transport entitlement updated - reconnecting');
           } catch { /* ignore */ }
-          connectionRegistry.unregister(socketId);
-          sessionManager.delete(socketId);
           closedCount++;
         }
       }

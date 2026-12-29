@@ -1,8 +1,8 @@
 import * as Application from '@/domains/application';
-import { deleteAsset,extractPublicId } from '@/lib/cloudinary-server';
+import { deleteAsset, extractPublicId, isUserOwnedPublicId } from '@/lib/cloudinary-server';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
-import { RateLimits, checkRateLimit, createRateLimitId } from '@/lib/security/rate-limiter';
+import { RateLimits, applyRateLimit, createRateLimitId } from '@/lib/security/rate-limiter';
 import { NextRequest,NextResponse } from 'next/server';
 
 /**
@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     if (!auth.authenticated) return auth.response;
 
     const rateLimitId = createRateLimitId(auth.uid, 'renewal:reject');
-    const rateCheck = checkRateLimit(rateLimitId, RateLimits.UPDATE.maxRequests, RateLimits.UPDATE.windowMs);
+    const rateCheck = await applyRateLimit(rateLimitId, RateLimits.UPDATE);
     if (!rateCheck.allowed) {
       return NextResponse.json(
         { error: 'Too many requests. Please wait before rejecting again.' },
@@ -39,8 +39,18 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { requestId, reason } = body;
 
-    if (!requestId || !reason) {
-      return NextResponse.json({ error: 'Missing required fields: requestId, reason' }, { status: 400 });
+    if (
+      typeof requestId !== 'string' ||
+      !requestId.trim() ||
+      requestId.length > 100 ||
+      typeof reason !== 'string' ||
+      reason.trim().length < 3 ||
+      reason.length > 1000
+    ) {
+      return NextResponse.json(
+        { error: 'Valid requestId and rejection reason (3–1000 characters) are required' },
+        { status: 400 }
+      );
     }
 
     const permissionDenied = await requireModeratorPermission(
@@ -94,11 +104,13 @@ export async function POST(request: NextRequest) {
     // NOTE: Rejection email is already sent inside Application.reject().
     // Only Cloudinary cleanup remains as a route-level side effect.
 
-    // Delete assets ONLY after transaction commit succeeds
+    // Delete assets ONLY after transaction commit succeeds and ONLY if owned by the applicant (prevents cross-tenant Cloudinary deletion IDOR)
     if (receiptImageUrl) {
       try {
         const publicId = extractPublicId(receiptImageUrl);
-        if (publicId) await deleteAsset(publicId);
+        if (publicId && isUserOwnedPublicId(publicId, app.applicantUid)) {
+          await deleteAsset(publicId);
+        }
       } catch (cloudinaryError) {
         console.error('Error deleting payment proof from Cloudinary post-commit:', cloudinaryError);
       }

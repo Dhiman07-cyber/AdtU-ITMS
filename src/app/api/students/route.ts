@@ -34,6 +34,45 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
+    const isStaff = ['admin', 'moderator'].includes(auth.role);
+
+    // C-4 FIX: Strictly scope driver queries to their authoritative active trip bus or primary assigned bus.
+    let driverAllowedBusIds: string[] | null = null;
+    if (auth.role === 'driver') {
+      if (searchParams.get('stats') === 'true') {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      if (searchParams.get('enrollmentId') || searchParams.get('enrollmentIds')) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+
+      const db = getSupabaseServer();
+      const [{ data: activeTrip }, { getDriverById }] = await Promise.all([
+        db
+          .from('active_trips')
+          .select('bus_id')
+          .eq('driver_id', auth.uid)
+          .eq('status', 'active')
+          .gt('expires_at', new Date().toISOString())
+          .maybeSingle(),
+        import('@/domains/identity'),
+      ]);
+
+      const driverProfile = await getDriverById(auth.uid).catch(() => null);
+      const busSet = new Set<string>();
+      if (activeTrip?.bus_id) busSet.add(activeTrip.bus_id);
+      if (driverProfile?.busId) busSet.add(driverProfile.busId);
+      if ((driverProfile as any)?.assignedBusId) busSet.add((driverProfile as any).assignedBusId);
+      driverAllowedBusIds = Array.from(busSet).filter(Boolean);
+
+      if (driverAllowedBusIds.length === 0) {
+        const responseHeaders = new Headers(rl.headers || {});
+        if (searchParams.get('paginate') === 'true' || searchParams.get('format') === 'paginated') {
+          return NextResponse.json({ students: [], total: 0, hasMore: false, offset: 0, limit: DEFAULT_LIMIT }, { headers: responseHeaders });
+        }
+        return NextResponse.json([], { headers: responseHeaders });
+      }
+    }
 
     if (searchParams.get('stats') === 'true') {
       const db = getSupabaseServer();
@@ -62,16 +101,40 @@ export async function GET(request: NextRequest) {
     const enrollmentId = searchParams.get('enrollmentId');
     const rawEnrollmentIds = searchParams.get('enrollmentIds');
     const q = searchParams.get('search') || searchParams.get('q');
-    const limit = Math.min(parseInt(searchParams.get('limit') || String(DEFAULT_LIMIT), 10), MAX_LIMIT);
-    const offset = parseInt(searchParams.get('offset') || '0', 10);
+    const rawLimit = parseInt(searchParams.get('limit') || String(DEFAULT_LIMIT), 10);
+    const rawOffset = parseInt(searchParams.get('offset') || '0', 10);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_LIMIT) : DEFAULT_LIMIT;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 
     let studentRows: Record<string, any>[];
     let totalCount = 0;
 
     const STUDENT_FIELDS = 'uid, full_name, email, phone, alt_phone, enrollment_id, gender, dob, faculty, department, parent_name, parent_phone, bus_id, route_id, stop_name, status, shift, semester, profile_photo_url, session_start_year, session_end_year';
 
-    if (rawEnrollmentIds) {
-      const ids = rawEnrollmentIds.split(',').map((id: string) => id.trim()).filter(Boolean);
+    if (driverAllowedBusIds !== null) {
+      // Strictly bound to driver's authorized bus(es)
+      const targetBusIds = busId
+        ? driverAllowedBusIds.filter((b) => b === busId)
+        : driverAllowedBusIds;
+      if (targetBusIds.length === 0) {
+        return NextResponse.json({ error: 'Forbidden: bus not assigned to driver' }, { status: 403 });
+      }
+      studentRows = (await getStudentsByBusIds(targetBusIds)).filter((row: any) => !row.status || row.status === 'active');
+      if (q && q.trim()) {
+        // Non-PII in-memory filter on scoped bus roster only (never search email/phone)
+        const needle = q.trim().toLowerCase();
+        studentRows = studentRows.filter((row: any) =>
+          String(row.fullName || row.full_name || '').toLowerCase().includes(needle) ||
+          String(row.enrollmentId || row.enrollment_id || '').toLowerCase().includes(needle) ||
+          String(row.stop_name || '').toLowerCase().includes(needle)
+        );
+      }
+      totalCount = studentRows.length;
+      if (offset > 0 || limit < studentRows.length) {
+        studentRows = studentRows.slice(offset, offset + limit);
+      }
+    } else if (rawEnrollmentIds) {
+      const ids = rawEnrollmentIds.split(',').map((id: string) => id.trim()).filter(Boolean).slice(0, MAX_LIMIT);
       const db = getSupabaseServer();
       const { data, error, count } = await db
         .from('student_profiles')
@@ -99,22 +162,25 @@ export async function GET(request: NextRequest) {
         studentRows = studentRows.slice(offset, offset + limit);
       }
     } else if (q) {
-      // Server-side search via PostgreSQL ILIKE (Fix 122)
+      // H-2 FIX: Strip PostgREST .or() grammar characters to eliminate filter injection
       const db = getSupabaseServer();
+      const sanitized = q.trim().replace(/[%_,().\\]/g, '');
+      if (!sanitized) {
+        studentRows = [];
+        totalCount = 0;
+      } else {
+        const pattern = `%${sanitized}%`;
+        const { data, error, count } = await db
+          .from('student_profiles')
+          .select(STUDENT_FIELDS, { count: 'exact' })
+          .or(`full_name.ilike.${pattern},email.ilike.${pattern},enrollment_id.ilike.${pattern},phone.ilike.${pattern},bus_id.ilike.${pattern},route_id.ilike.${pattern},stop_name.ilike.${pattern},department.ilike.${pattern},faculty.ilike.${pattern}`)
+          .order('full_name', { ascending: true })
+          .range(offset, offset + limit - 1);
 
-      // Escape ILIKE wildcards to prevent abuse
-      const escaped = q.replace(/%/g, '\\%').replace(/_/g, '\\_');
-      const pattern = `%${escaped}%`;
-      const { data, error, count } = await db
-        .from('student_profiles')
-        .select(STUDENT_FIELDS, { count: 'exact' })
-        .or(`full_name.ilike.${pattern},email.ilike.${pattern},enrollment_id.ilike.${pattern},phone.ilike.${pattern},bus_id.ilike.${pattern},route_id.ilike.${pattern},stop_name.ilike.${pattern},department.ilike.${pattern},faculty.ilike.${pattern}`)
-        .order('full_name', { ascending: true })
-        .range(offset, offset + limit - 1);
-
-      if (error) throw error;
-      studentRows = data || [];
-      totalCount = count ?? studentRows.length;
+        if (error) throw error;
+        studentRows = data || [];
+        totalCount = count ?? studentRows.length;
+      }
     } else {
       const db = getSupabaseServer();
 
@@ -129,8 +195,6 @@ export async function GET(request: NextRequest) {
       studentRows = data || [];
       totalCount = count ?? studentRows.length;
     }
-
-    const isStaff = ['admin', 'moderator'].includes(auth.role);
 
     const students = studentRows.map((row: any) => ({
       id: row.uid || row.id,

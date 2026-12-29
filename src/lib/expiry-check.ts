@@ -62,11 +62,17 @@ export async function checkAndNotifyExpiringStudents(force: boolean = false): Pr
           policy.academicSessionStart.day,
           sessionEndYear
         );
-        const inReminderWindow = now >= lifecycle.reminder1 && now <= lifecycle.expiry;
-        if (!force && !inReminderWindow) continue;
-
         const currentCount = Number(student.expiry_reminder_count || 0);
         if (!Number.isInteger(currentCount) || currentCount < 0 || currentCount >= 3) continue;
+
+        if (!force) {
+          if (now > lifecycle.expiry) continue;
+          // Gate each reminder stage to its milestone date (still self-healing if cron misses a day)
+          // so daily cron runs do NOT exhaust all 3 reminders on consecutive days in April.
+          if (currentCount === 0 && now < lifecycle.reminder1) continue;
+          if (currentCount === 1 && now < lifecycle.reminder2) continue;
+          if (currentCount === 2 && now < lifecycle.finalReminder) continue;
+        }
 
         const expiryDate = student.valid_until ? new Date(student.valid_until) : lifecycle.expiry;
         if (Number.isNaN(expiryDate.getTime())) {

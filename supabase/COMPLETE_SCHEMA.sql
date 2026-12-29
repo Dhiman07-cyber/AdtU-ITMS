@@ -29,6 +29,7 @@ CREATE OR REPLACE FUNCTION public.is_valid_academic_policy_date(p_policy jsonb, 
  RETURNS boolean
  LANGUAGE plpgsql
  IMMUTABLE
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_month_text TEXT;
@@ -54,6 +55,7 @@ CREATE OR REPLACE FUNCTION public.is_valid_academic_policy_json(p_policy jsonb)
  RETURNS boolean
  LANGUAGE sql
  IMMUTABLE
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
   SELECT COALESCE(jsonb_typeof(p_policy) = 'object'
     AND public.is_valid_academic_policy_date(p_policy, 'academicSessionStart', 'month', 'day')
@@ -477,9 +479,12 @@ CREATE TABLE IF NOT EXISTS public."pickup_driver_blocks" (
   "reason" text NOT NULL,
   "updated_by" text NOT NULL,
   "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+  "expires_at" timestamp with time zone,
   CONSTRAINT "pickup_driver_blocks_reason_check" CHECK (((length(reason) >= 1) AND (length(reason) <= 500))),
   CONSTRAINT "pickup_driver_blocks_pkey" PRIMARY KEY (driver_uid, student_uid)
 );
+
+CREATE INDEX IF NOT EXISTS "idx_pickup_driver_blocks_updated_at" ON public."pickup_driver_blocks" (updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS public."pickup_runtime_cleanup" (
   "flag_id" uuid NOT NULL,
@@ -728,7 +733,7 @@ CREATE OR REPLACE FUNCTION public.accept_trip_live_location(p_trip_id uuid, p_bu
  RETURNS text
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     t public.active_trips;
@@ -762,7 +767,7 @@ CREATE OR REPLACE FUNCTION public.acquire_fcm_lock(p_trip_id text, p_bus_id text
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_trip_id uuid;
@@ -804,7 +809,7 @@ CREATE OR REPLACE FUNCTION public.acquire_registered_trip_lock(p_trip_id text, p
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     result jsonb;
@@ -860,7 +865,7 @@ CREATE OR REPLACE FUNCTION public.acquire_trip_lock(p_trip_id text, p_bus_id tex
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_now TIMESTAMPTZ := NOW();
@@ -987,7 +992,7 @@ CREATE OR REPLACE FUNCTION public.activate_session_batch(p_session_year integer)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_app            RECORD;
@@ -1054,7 +1059,7 @@ CREATE OR REPLACE FUNCTION public.advance_rebound_trip_generation()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     IF ROW(NEW.device_id, NEW.driver_id, NEW.bus_id)
@@ -1070,7 +1075,7 @@ CREATE OR REPLACE FUNCTION public.approve_application(p_application_id text, p_a
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_app JSONB;
 BEGIN
@@ -1086,7 +1091,7 @@ CREATE OR REPLACE FUNCTION public.approve_renewal_with_seat(p_application_id tex
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_normalized_shift TEXT;
@@ -1108,7 +1113,7 @@ BEGIN
     END IF;
 
     -- 2. Lock student profile row to preserve exact original state for rollback compensation
-    SELECT uid, status, valid_until, session_end_year, session_duration, soft_block, hard_block, seat_released_at, last_processed_application_id, bus_id, shift
+    SELECT uid, status, valid_until, session_end_year, session_duration, soft_block, hard_block, seat_released_at, last_processed_application_id, bus_id, route_id, shift
     INTO v_student
     FROM student_profiles
     WHERE uid = p_student_uid
@@ -1118,8 +1123,8 @@ BEGIN
         RETURN jsonb_build_object('success', false, 'error', 'Student profile not found: ' || p_student_uid);
     END IF;
 
-    -- 3. Lock bus row and check capacity atomically
-    SELECT id, capacity, morning_load, evening_load
+    -- 3. Lock bus row and check shift compatibility + capacity atomically
+    SELECT id, capacity, morning_load, evening_load, shift, route_id
     INTO v_bus
     FROM buses
     WHERE id = p_bus_id OR bus_number = p_bus_id
@@ -1128,6 +1133,14 @@ BEGIN
 
     IF NOT FOUND THEN
         RETURN jsonb_build_object('success', false, 'error', 'Bus ' || p_bus_id || ' not found');
+    END IF;
+
+    IF (LOWER(TRIM(COALESCE(v_bus.shift, 'both'))) = 'morning' AND v_normalized_shift IN ('evening', 'both'))
+       OR (LOWER(TRIM(COALESCE(v_bus.shift, 'both'))) = 'evening' AND v_normalized_shift IN ('morning', 'both')) THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'SHIFT_MISMATCH: Bus ' || v_bus.id || ' operates in ' || COALESCE(v_bus.shift, 'Both') || ' shift and cannot serve ' || p_shift || ' shift'
+        );
     END IF;
 
     -- FIX 16: Check whether the student already holds an unreleased active seat on the target bus and shift
@@ -1173,9 +1186,11 @@ BEGIN
         WHERE id = v_bus.id;
     END IF;
 
-    -- 6. Update student profile (re-activate, extend validity, clear seat_released_at)
+    -- 6. Update student profile (re-activate, sync override bus/route, extend validity, clear seat_released_at)
     UPDATE student_profiles SET
         status           = 'active',
+        bus_id           = v_bus.id,
+        route_id         = COALESCE(v_bus.route_id, route_id),
         valid_until      = p_valid_until,
         session_end_year = p_session_end_year,
         session_duration = p_session_duration,
@@ -1200,7 +1215,7 @@ BEGIN
         RETURN jsonb_build_object('success', false, 'error', 'Student profile not found or not updated: ' || p_student_uid);
     END IF;
 
-    -- 7. Finalize application → approved using the actual application schema
+    -- 7. Finalize application → approved using the actual application schema (JSONB-safe processing_result)
     UPDATE public.applications SET
         state                       = 'approved',
         approved_at                 = NOW(),
@@ -1209,7 +1224,7 @@ BEGIN
         processing_lock             = NULL,
         processing_started_at       = NULL,
         processing_lease_expires_at = NULL,
-        processing_result           = 'success',
+        processing_result           = to_jsonb('success'::text),
         processing_completed_at     = NOW(),
         updated_at                  = NOW()
     WHERE application_id = p_application_id;
@@ -1219,6 +1234,8 @@ BEGIN
         -- Rollback compensation: restore exact previous values
         UPDATE student_profiles SET
             status                        = v_student.status,
+            bus_id                        = v_student.bus_id,
+            route_id                      = v_student.route_id,
             valid_until                   = v_student.valid_until,
             session_end_year              = v_student.session_end_year,
             session_duration              = v_student.session_duration,
@@ -1258,7 +1275,7 @@ CREATE OR REPLACE FUNCTION public.assign_drivers_atomically(p_bus_updates jsonb,
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_bus_rec JSONB; v_driver_rec JSONB; v_is_reserved BOOLEAN;
@@ -1421,6 +1438,23 @@ BEGIN
         v_updated_drivers := array_append(v_updated_drivers, v_driver_rec->>'driver_uid');
     END LOOP;
 
+    -- Auto-reserve any driver displaced from a bus in p_bus_updates who was not explicitly reassigned
+    -- in p_driver_updates, so two drivers can never silently own the same bus simultaneously.
+    FOR v_bus_rec IN SELECT * FROM jsonb_array_elements(p_bus_updates) LOOP
+        v_driver_uid := NULLIF(v_bus_rec->>'new_driver_uid', '');
+        UPDATE public.driver_profiles AS dp
+        SET bus_id = NULL,
+            assigned_bus_id = NULL,
+            route_id = NULL,
+            assigned_route_id = NULL,
+            is_reserved = true,
+            status = 'reserved',
+            updated_at = NOW()
+        WHERE (dp.bus_id = v_bus_rec->>'bus_id' OR dp.assigned_bus_id = v_bus_rec->>'bus_id')
+          AND dp.uid IS DISTINCT FROM v_driver_uid
+          AND NOT (dp.uid = ANY(v_updated_drivers));
+    END LOOP;
+
     SELECT COALESCE(array_agg(DISTINCT item ORDER BY item), ARRAY[]::TEXT[])
     INTO v_updated_buses
     FROM unnest(v_updated_buses) AS item;
@@ -1433,10 +1467,20 @@ CREATE OR REPLACE FUNCTION public.assign_routes_atomically(p_bus_updates jsonb)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_bus_rec JSONB; v_current TEXT; v_updated_buses TEXT[] := '{}';
 BEGIN
+    -- Deterministic bus row locking (ORDER BY id ASC) prevents deadlocks under concurrent route edits.
+    PERFORM id FROM public.buses
+    WHERE id IN (
+        SELECT DISTINCT elem->>'bus_id'
+        FROM jsonb_array_elements(p_bus_updates) AS elem
+        WHERE NULLIF(elem->>'bus_id', '') IS NOT NULL
+    )
+    ORDER BY id ASC
+    FOR UPDATE;
+
     -- Active Trip Guard: check if any target bus is actively running a trip
     FOR v_bus_rec IN SELECT * FROM jsonb_array_elements(p_bus_updates) LOOP
         IF EXISTS (
@@ -1456,7 +1500,7 @@ BEGIN
     END LOOP;
 
     FOR v_bus_rec IN SELECT * FROM jsonb_array_elements(p_bus_updates) LOOP
-        SELECT route_id INTO v_current FROM buses WHERE id = v_bus_rec->>'bus_id' FOR UPDATE;
+        SELECT route_id INTO v_current FROM buses WHERE id = v_bus_rec->>'bus_id';
         IF NOT FOUND THEN
             RETURN jsonb_build_object('success', false, 'error', 'Bus ' || COALESCE(v_bus_rec->>'bus_label', v_bus_rec->>'bus_id') || ' has been deleted', 'status', 409);
         END IF;
@@ -1469,11 +1513,17 @@ BEGIN
         UPDATE buses SET route_id = v_bus_rec->>'new_route_id', route_name = v_bus_rec->>'new_route_name', updated_at = NOW()
         WHERE id = v_bus_rec->>'bus_id';
 
-        -- FIX 9: Synchronize student_profiles route_id with their bus's new route
+        -- Synchronize student_profiles and driver_profiles route_id with their bus's new route
         UPDATE student_profiles
         SET route_id = v_bus_rec->>'new_route_id',
             updated_at = NOW()
         WHERE bus_id = v_bus_rec->>'bus_id';
+
+        UPDATE driver_profiles
+        SET route_id = v_bus_rec->>'new_route_id',
+            assigned_route_id = v_bus_rec->>'new_route_id',
+            updated_at = NOW()
+        WHERE bus_id = v_bus_rec->>'bus_id' OR assigned_bus_id = v_bus_rec->>'bus_id';
 
         v_updated_buses := array_append(v_updated_buses, v_bus_rec->>'bus_id');
     END LOOP;
@@ -1486,7 +1536,7 @@ CREATE OR REPLACE FUNCTION public.begin_trip_notification_handoff(p_trip_id uuid
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE j public.trip_notification_jobs; claim jsonb;
 BEGIN
@@ -1509,7 +1559,7 @@ CREATE OR REPLACE FUNCTION public.bind_application_academic_policy(p_application
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_application public.applications%ROWTYPE;
@@ -1541,6 +1591,7 @@ END $function$;
 CREATE OR REPLACE FUNCTION public.bind_student_academic_policy_from_application()
  RETURNS trigger
  LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_app public.applications%ROWTYPE;
@@ -1595,7 +1646,7 @@ CREATE OR REPLACE FUNCTION public.bus_check_capacity(p_bus_id text, p_shift text
  RETURNS jsonb
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
   SELECT jsonb_build_object(
     'busId', b.id, 'capacity', b.capacity, 'morningLoad', b.morning_load,
@@ -1613,7 +1664,7 @@ CREATE OR REPLACE FUNCTION public.bus_decrement_capacity(p_bus_id text, p_shift 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_normalized TEXT := LOWER(TRIM(COALESCE(p_shift, 'Morning')));
@@ -1640,7 +1691,7 @@ CREATE OR REPLACE FUNCTION public.bus_increment_capacity(p_bus_id text, p_shift 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_normalized TEXT := LOWER(TRIM(COALESCE(p_shift, 'Morning')));
@@ -1683,7 +1734,7 @@ CREATE OR REPLACE FUNCTION public.cancel_pending_academic_policy_revision(p_revi
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -1712,8 +1763,7 @@ BEGIN
   END IF;
 
   IF EXISTS (SELECT 1 FROM public.student_profiles WHERE academic_policy_revision_id = p_revision_id) OR
-     EXISTS (SELECT 1 FROM public.applications WHERE academic_policy_revision_id = p_revision_id) OR
-     EXISTS (SELECT 1 FROM public.academic_policy_reconciliation_log WHERE policy_revision_id = p_revision_id) THEN
+     EXISTS (SELECT 1 FROM public.applications WHERE academic_policy_revision_id = p_revision_id) THEN
     RETURN jsonb_build_object('success', false, 'code', 'ACADEMIC_POLICY_REFERENCED');
   END IF;
 
@@ -1732,7 +1782,7 @@ CREATE OR REPLACE FUNCTION public.cancel_pending_bus_fee_revision(p_revision_id 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -1778,7 +1828,7 @@ CREATE OR REPLACE FUNCTION public.check_bus_lock(p_bus_id text)
  RETURNS jsonb
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_trip RECORD;
 BEGIN
@@ -1796,7 +1846,7 @@ CREATE OR REPLACE FUNCTION public.claim_application_for_activation(p_application
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_app JSONB;
@@ -1818,7 +1868,7 @@ CREATE OR REPLACE FUNCTION public.claim_due_academic_policy_notifications()
  RETURNS TABLE(id uuid, academic_cycle_start_year integer, revision integer, effective_from timestamp with time zone, policy jsonb, previous_policy jsonb, created_by text)
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -1861,7 +1911,7 @@ CREATE OR REPLACE FUNCTION public.claim_due_bus_fee_notifications(p_cycle_start_
  RETURNS TABLE(id uuid, academic_cycle_start_year integer, purpose text, revision integer, amount numeric, previous_amount numeric, effective_from timestamp with time zone, created_by text)
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -1908,7 +1958,7 @@ CREATE OR REPLACE FUNCTION public.claim_pickup_runtime_cleanup()
  RETURNS TABLE(flag_id uuid, bus_id text, lease uuid)
  LANGUAGE sql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     WITH pending AS (
         SELECT q.flag_id FROM public.pickup_runtime_cleanup q
@@ -1926,7 +1976,7 @@ CREATE OR REPLACE FUNCTION public.cleanup_abandoned_application_locks()
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_cleaned INTEGER;
 BEGIN
@@ -1948,7 +1998,7 @@ CREATE OR REPLACE FUNCTION public.cleanup_old_reassignment_logs()
  RETURNS integer
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   deleted_count INTEGER := 0;
@@ -1970,13 +2020,18 @@ CREATE OR REPLACE FUNCTION public.cleanup_old_trip_history(retention_days intege
  RETURNS integer
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   deleted_count INTEGER;
+  v_days INTEGER := GREATEST(30, COALESCE(retention_days, 365));
 BEGIN
-  DELETE FROM public.driver_trip_history
-  WHERE COALESCE(end_time, created_at) < NOW() - (retention_days || ' days')::INTERVAL;
+  WITH doomed AS (
+    SELECT ctid FROM public.driver_trip_history
+    WHERE COALESCE(end_time, created_at) < NOW() - make_interval(days => v_days)
+    LIMIT 2000
+  )
+  DELETE FROM public.driver_trip_history h USING doomed d WHERE h.ctid = d.ctid;
   GET DIAGNOSTICS deleted_count = ROW_COUNT;
   RETURN deleted_count;
 END;
@@ -1986,7 +2041,7 @@ CREATE OR REPLACE FUNCTION public.cleanup_stale_device_sessions()
  RETURNS integer
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   deleted_count INTEGER;
@@ -2004,7 +2059,7 @@ CREATE OR REPLACE FUNCTION public.confirm_pickup_runtime_cleanup(p_flag_id uuid,
  RETURNS boolean
  LANGUAGE sql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     WITH confirmed AS (
         DELETE FROM public.pickup_runtime_cleanup q
@@ -2018,7 +2073,7 @@ CREATE OR REPLACE FUNCTION public.create_academic_policy_draft(p_cycle_start_yea
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_revision INTEGER;
@@ -2051,7 +2106,7 @@ CREATE OR REPLACE FUNCTION public.create_application_draft_with_policy(p_applica
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_application public.applications%ROWTYPE;
@@ -2099,7 +2154,7 @@ CREATE OR REPLACE FUNCTION public.delete_route_cascade_v1(p_route_id text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_buses_cleaned    INTEGER := 0;
@@ -2129,12 +2184,33 @@ BEGIN
         );
     END IF;
 
+    -- H-6 FIX: Block route deletion while active seat-holding students remain assigned to this route or its buses
+    IF EXISTS (
+        SELECT 1 FROM public.student_profiles sp
+        WHERE sp.status = 'active'
+          AND sp.seat_released_at IS NULL
+          AND (
+              sp.route_id = p_route_id
+              OR sp.bus_id IN (SELECT b.id FROM public.buses b WHERE b.route_id = p_route_id)
+          )
+    ) THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'status', 409,
+            'error', 'Cannot delete route while active seat-holding students are assigned to it. Reassign students first.'
+        );
+    END IF;
+
     SELECT ARRAY_AGG(id) INTO v_affected_buses FROM public.buses WHERE route_id = p_route_id;
 
     UPDATE public.buses
     SET route_id = NULL, route_name = NULL, updated_at = NOW()
     WHERE route_id = p_route_id;
     GET DIAGNOSTICS v_buses_cleaned = ROW_COUNT;
+
+    UPDATE public.driver_profiles
+    SET route_id = NULL, assigned_route_id = NULL, updated_at = NOW()
+    WHERE route_id = p_route_id OR assigned_route_id = p_route_id;
 
     UPDATE public.student_profiles
     SET route_id = NULL, bus_id = NULL, stop_name = NULL, updated_at = NOW()
@@ -2182,7 +2258,7 @@ CREATE OR REPLACE FUNCTION public.delete_student_cascade_v1(p_student_uid text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_notifications_deleted  INTEGER := 0;
@@ -2283,7 +2359,7 @@ CREATE OR REPLACE FUNCTION public.end_registered_trip(p_trip_id text, p_bus_id t
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_bus text; t public.active_trips;
 BEGIN
@@ -2313,7 +2389,7 @@ CREATE OR REPLACE FUNCTION public.end_trip_atomically(p_trip_id text, p_bus_id t
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_trip          RECORD;
@@ -2416,7 +2492,7 @@ CREATE OR REPLACE FUNCTION public.enqueue_trip_notification()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_event text := TG_ARGV[0];
 BEGIN
@@ -2434,7 +2510,7 @@ CREATE OR REPLACE FUNCTION public.execute_reassignment_rollback(p_operation_id t
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_orig_status     TEXT;
@@ -2533,22 +2609,37 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- Perform rollback on student records
+    -- Perform rollback on student records (verify bus still supports restored shift)
     FOR v_change IN SELECT jsonb_array_elements(v_changes_array) LOOP
         v_collection := v_change->>'collection';
         v_doc_id := v_change->>'docId';
         v_before := v_change->'before';
 
         IF v_collection = 'students' THEN
-            SELECT route_id INTO v_target_route_id FROM buses WHERE id = COALESCE(v_before->>'busId', v_before->>'bus_id');
+            DECLARE
+                v_restore_bus_id TEXT := COALESCE(v_before->>'busId', v_before->>'bus_id');
+                v_restore_shift  TEXT := LOWER(TRIM(COALESCE(v_before->>'shift', '')));
+                v_bus_shift      TEXT;
+            BEGIN
+                SELECT route_id, shift INTO v_target_route_id, v_bus_shift FROM buses WHERE id = v_restore_bus_id;
+                IF NOT FOUND THEN
+                    RAISE EXCEPTION 'ROLLBACK_BUS_NOT_FOUND: Original bus % no longer exists', v_restore_bus_id;
+                END IF;
+                IF v_restore_shift IN ('morning', 'evening') AND (
+                    (LOWER(TRIM(COALESCE(v_bus_shift, 'both'))) = 'morning' AND v_restore_shift = 'evening')
+                    OR (LOWER(TRIM(COALESCE(v_bus_shift, 'both'))) = 'evening' AND v_restore_shift = 'morning')
+                ) THEN
+                    RAISE EXCEPTION 'SHIFT_MISMATCH: Bus % no longer operates in % shift for rollback', v_restore_bus_id, v_restore_shift;
+                END IF;
 
-            UPDATE public.student_profiles
-            SET bus_id = COALESCE(v_before->>'busId', v_before->>'bus_id'),
-                route_id = COALESCE(v_target_route_id, v_before->>'routeId', v_before->>'route_id', route_id),
-                shift = COALESCE(v_before->>'shift', shift),
-                stop_name = COALESCE(v_before->>'stopName', v_before->>'stop_name', stop_name),
-                updated_at = NOW()
-            WHERE uid = v_doc_id;
+                UPDATE public.student_profiles
+                SET bus_id = v_restore_bus_id,
+                    route_id = COALESCE(v_target_route_id, v_before->>'routeId', v_before->>'route_id', route_id),
+                    shift = COALESCE(v_before->>'shift', shift),
+                    stop_name = COALESCE(v_before->>'stopName', v_before->>'stop_name', stop_name),
+                    updated_at = NOW()
+                WHERE uid = v_doc_id;
+            END;
 
             GET DIAGNOSTICS v_row_updated = ROW_COUNT;
             IF v_row_updated > 0 THEN
@@ -2558,17 +2649,24 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- Recalculate capacity loads for all affected buses
+    -- Recalculate capacity loads and enforce capacity limits for all affected buses (prevents rollback overbooking)
     IF v_affected_buses IS NOT NULL AND array_length(v_affected_buses, 1) > 0 THEN
         FOREACH v_bus_id_item IN ARRAY (SELECT ARRAY_AGG(DISTINCT x) FROM unnest(v_affected_buses) AS x WHERE x IS NOT NULL AND x <> '') LOOP
             SELECT
-                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'morning' AND seat_released_at IS NULL AND status = 'active'),
-                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'evening' AND seat_released_at IS NULL AND status = 'active')
+                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'morning' AND seat_released_at IS NULL AND status IN ('active', 'soft_blocked', 'pending_deletion')),
+                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'evening' AND seat_released_at IS NULL AND status IN ('active', 'soft_blocked', 'pending_deletion'))
             INTO v_morning_load, v_evening_load
             FROM public.student_profiles
             WHERE bus_id = v_bus_id_item;
 
             SELECT capacity INTO v_bus_capacity FROM public.buses WHERE id = v_bus_id_item;
+
+            IF v_bus_capacity IS NOT NULL AND v_bus_capacity > 0 THEN
+                IF v_morning_load > v_bus_capacity OR v_evening_load > v_bus_capacity THEN
+                    RAISE EXCEPTION 'CAPACITY_EXCEEDED: Rollback aborted because bus % would exceed capacity (%/% morning, %/% evening)',
+                        v_bus_id_item, v_morning_load, v_bus_capacity, v_evening_load, v_bus_capacity;
+                END IF;
+            END IF;
 
             UPDATE public.buses
             SET morning_load = v_morning_load,
@@ -2603,7 +2701,7 @@ CREATE OR REPLACE FUNCTION public.expire_waiting_flag_batch()
  RETURNS TABLE(id uuid, bus_id text, student_uid text)
  LANGUAGE sql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     WITH eligible AS (
         SELECT f.id FROM public.waiting_flags f
@@ -2621,7 +2719,7 @@ CREATE OR REPLACE FUNCTION public.expire_waiting_flags()
  RETURNS integer
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_expired INTEGER;
@@ -2642,7 +2740,7 @@ CREATE OR REPLACE FUNCTION public.extend_registered_trip_lock(p_trip_id text, p_
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE t public.active_trips;
 BEGIN
@@ -2664,7 +2762,7 @@ CREATE OR REPLACE FUNCTION public.extend_trip_lock(p_trip_id text, p_driver_id t
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_trip RECORD;
@@ -2708,7 +2806,7 @@ CREATE OR REPLACE FUNCTION public.finalize_application_approval(p_application_id
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_app RECORD;
@@ -2757,7 +2855,7 @@ BEGIN
 
         UPDATE applications SET state = 'approved', approved_at = NOW(), approved_by = p_approver_uid,
             processing_lock = NULL, processing_started_at = NULL, processing_lease_expires_at = NULL,
-            processing_result = 'success', processing_completed_at = NOW()
+            processing_result = to_jsonb('success'::text), processing_completed_at = NOW()
         WHERE application_id = p_application_id AND processing_lock = p_approver_uid;
         GET DIAGNOSTICS v_updated = ROW_COUNT;
         IF v_updated != 1 THEN
@@ -2782,7 +2880,7 @@ CREATE OR REPLACE FUNCTION public.finalize_application_rejection(p_application_i
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_deleted INTEGER; v_exists BOOLEAN;
 BEGIN
@@ -2820,7 +2918,7 @@ CREATE OR REPLACE FUNCTION public.get_application_counts()
  RETURNS TABLE(pending_apps bigint, verification_apps bigint, renewal_apps bigint)
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT
         COUNT(*) FILTER (WHERE state IN ('draft', 'submitted'))                               AS pending_apps,
@@ -2834,7 +2932,7 @@ CREATE OR REPLACE FUNCTION public.get_archived_pickup_boarding(p_flag_id uuid, p
  RETURNS TABLE(flag_id uuid, trip_id uuid, recorded_at timestamp with time zone)
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT o.flag_id,o.trip_id,o.recorded_at FROM public.pickup_boarding_outcomes o
     JOIN public.driver_trip_history h ON h.trip_id=o.trip_id
@@ -2845,7 +2943,7 @@ CREATE OR REPLACE FUNCTION public.get_payment_analytics_aggregates()
  RETURNS TABLE(total_payments bigint, completed_payments bigint, pending_payments bigint, duplicate_refund_count bigint, unresolved_review_count bigint, refund_denied_count bigint, total_revenue numeric, online_payments bigint, offline_payments bigint)
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   IF EXISTS (
@@ -2880,7 +2978,7 @@ CREATE OR REPLACE FUNCTION public.get_reassignment_logs(p_limit integer DEFAULT 
  RETURNS TABLE(operation_id text, type text, actor_id text, actor_label text, logged_at timestamp with time zone, status text, records_count integer, details jsonb, bus_id text, driver_id text, route_id text, can_rollback boolean, total_count bigint)
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   RETURN QUERY
@@ -2921,7 +3019,7 @@ CREATE OR REPLACE FUNCTION public.get_stale_locks(p_threshold_seconds integer DE
  RETURNS TABLE(bus_id text, driver_id text, trip_id uuid, last_heartbeat timestamp with time zone, age_seconds double precision)
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   RETURN QUERY
@@ -2941,7 +3039,7 @@ CREATE OR REPLACE FUNCTION public.get_student_profile_counts()
  RETURNS TABLE(total_students bigint, active_students bigint, morning_students bigint, evening_students bigint, expired_students bigint)
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT
         COUNT(*)                                                        AS total_students,
@@ -2956,18 +3054,19 @@ CREATE OR REPLACE FUNCTION public.get_trip_notification_tokens(p_bus_id text, p_
  RETURNS TABLE(token text, platform text, "studentId" text, status text, "softBlock" timestamp with time zone, "validUntil" timestamp with time zone)
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT f.token,f.platform,s.uid,s.status,s.soft_block,s.valid_until
     FROM public.student_profiles s JOIN public.fcm_tokens f ON f.user_id=s.uid
     WHERE s.bus_id IN (p_bus_id, CASE WHEN left(p_bus_id,4)='bus_' THEN substring(p_bus_id FROM 5) ELSE 'bus_'||p_bus_id END)
-      AND (s.status='active' OR s.status IS NULL) AND f.valid=true
-      AND (s.shift=p_shift OR (p_shift='Both' AND s.shift IN ('Morning', 'Evening')))
+      AND (LOWER(TRIM(s.status))='active' OR s.status IS NULL) AND (f.valid IS NOT FALSE)
+      AND (LOWER(TRIM(s.shift))=LOWER(TRIM(p_shift)) OR (LOWER(TRIM(p_shift))='both' AND LOWER(TRIM(s.shift)) IN ('morning', 'evening')))
 $function$;
 
 CREATE OR REPLACE FUNCTION public.guard_academic_policy_revision_mutation()
  RETURNS trigger
  LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_allow TEXT := COALESCE(current_setting('itms.allow_policy_revision_maintenance', true), 'off');
@@ -3014,7 +3113,7 @@ CREATE OR REPLACE FUNCTION public.guard_active_bus_assignment()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     IF TG_OP = 'UPDATE' AND ROW(NEW.route_id, NEW.driver_uid, NEW.primary_driver_uid)
@@ -3034,6 +3133,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.guard_application_policy_binding()
  RETURNS trigger
  LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   IF TG_OP = 'UPDATE' AND OLD.academic_policy_revision_id IS NOT NULL AND (
@@ -3053,6 +3153,7 @@ END $function$;
 CREATE OR REPLACE FUNCTION public.guard_bus_fee_revision_immutable()
  RETURNS trigger
  LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_allow TEXT := COALESCE(current_setting('itms.allow_fee_revision_maintenance', true), 'off');
@@ -3088,7 +3189,7 @@ CREATE OR REPLACE FUNCTION public.guard_live_driver_assignment()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     IF ROW(NEW.bus_id, NEW.route_id, NEW.assigned_bus_id, NEW.assigned_route_id, NEW.is_reserved)
@@ -3107,7 +3208,7 @@ CREATE OR REPLACE FUNCTION public.identity_activate_student(p_uid text, p_email 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_already_existed BOOLEAN;
@@ -3230,7 +3331,7 @@ CREATE OR REPLACE FUNCTION public.identity_activate_student_with_capacity(p_bus_
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_normalized    TEXT := LOWER(TRIM(COALESCE(p_shift, 'Morning')));
@@ -3258,8 +3359,8 @@ BEGIN
     WHERE uid = p_uid
     FOR UPDATE;
 
-    -- ── 3. Lock bus row + capacity check (FOR UPDATE prevents concurrent race) ──
-    SELECT id, capacity, morning_load, evening_load
+    -- ── 3. Lock bus row + shift compatibility & capacity check (FOR UPDATE prevents concurrent race) ──
+    SELECT id, capacity, morning_load, evening_load, shift, route_id
     INTO v_bus
     FROM buses
     WHERE id = p_bus_id OR bus_number = p_bus_id
@@ -3268,6 +3369,14 @@ BEGIN
 
     IF NOT FOUND THEN
         RETURN jsonb_build_object('success', false, 'error', 'Bus ' || p_bus_id || ' not found');
+    END IF;
+
+    IF (LOWER(TRIM(COALESCE(v_bus.shift, 'both'))) = 'morning' AND v_normalized = 'evening')
+       OR (LOWER(TRIM(COALESCE(v_bus.shift, 'both'))) = 'evening' AND v_normalized = 'morning') THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'error', 'SHIFT_MISMATCH: Bus ' || v_bus.id || ' operates in ' || COALESCE(v_bus.shift, 'Both') || ' shift and cannot serve ' || p_shift || ' shift'
+        );
     END IF;
 
     v_target_load := CASE WHEN v_normalized = 'morning' THEN v_bus.morning_load ELSE v_bus.evening_load END;
@@ -3309,7 +3418,10 @@ BEGIN
     END IF;
 
     UPDATE student_profiles
-    SET seat_released_at = NULL, updated_at = NOW()
+    SET bus_id = v_bus.id,
+        route_id = COALESCE(v_bus.route_id, route_id),
+        seat_released_at = NULL,
+        updated_at = NOW()
     WHERE uid = p_uid;
 
     -- ── 5. Atomic Fresh Application & Staging Cleanup (Single-Transaction Invariant) ──
@@ -3340,7 +3452,7 @@ CREATE OR REPLACE FUNCTION public.increment_expiry_reminder_count(p_uid text)
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_last_sent TIMESTAMPTZ;
@@ -3378,7 +3490,7 @@ CREATE OR REPLACE FUNCTION public.is_faculty()
  RETURNS boolean
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT EXISTS (
         SELECT 1 FROM public.users
@@ -3390,7 +3502,7 @@ CREATE OR REPLACE FUNCTION public.lease_trip_notifications(p_trip_id uuid DEFAUL
  RETURNS SETOF trip_notification_jobs
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     IF p_trip_id IS NULL THEN
@@ -3419,7 +3531,7 @@ CREATE OR REPLACE FUNCTION public.mark_notification_read(p_notification_id text,
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_updated INTEGER;
@@ -3442,11 +3554,68 @@ BEGIN
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION public.mutate_driver_pickup_block(p_driver_uid text, p_student_uid text, p_action text, p_reason text)
+CREATE OR REPLACE FUNCTION public.mark_notifications_read(p_notification_ids text[], p_user_id text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+    v_updated INTEGER;
+BEGIN
+    -- Enforce caller identity unless invoked by service_role
+    IF auth.role() <> 'service_role' AND (auth.uid() IS NULL OR p_user_id <> auth.uid()::text) THEN
+        RAISE EXCEPTION 'Forbidden: cannot mark notifications read for another user' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_notification_ids IS NULL OR array_length(p_notification_ids, 1) IS NULL THEN
+        RETURN 0;
+    END IF;
+
+    UPDATE public.notifications
+    SET read_by_user_ids = array_append(COALESCE(read_by_user_ids, '{}'), p_user_id),
+        updated_at = NOW()
+    WHERE id = ANY(p_notification_ids)
+      AND NOT (COALESCE(read_by_user_ids, '{}') @> ARRAY[p_user_id]);
+
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    RETURN v_updated;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.release_bus_fee_notification_claim(p_revision_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+    PERFORM set_config('itms.allow_fee_revision_maintenance', 'on', true);
+    UPDATE public.bus_fee_revisions
+    SET notified_at = NULL
+    WHERE id = p_revision_id;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.release_academic_policy_notification_claim(p_revision_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+    PERFORM set_config('itms.allow_policy_revision_maintenance', 'on', true);
+    UPDATE public.academic_policy_revisions
+    SET notified_at = NULL
+    WHERE id = p_revision_id;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.mutate_driver_pickup_block(p_driver_uid text, p_student_uid text, p_action text, p_reason text, p_duration_hours integer DEFAULT 3)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     t public.active_trips;
@@ -3454,6 +3623,8 @@ DECLARE
     b public.pickup_driver_blocks;
     v_bus text;
     v_reason text;
+    v_hours integer := COALESCE(p_duration_hours, 3);
+    v_expires_at timestamptz;
     v_changed boolean;
     v_flags jsonb := '[]'::jsonb;
 BEGIN
@@ -3462,13 +3633,11 @@ BEGIN
     END IF;
 
     IF p_action = 'unblock' THEN
-        UPDATE public.pickup_driver_blocks SET active=false, updated_by=p_driver_uid, updated_at=clock_timestamp()
-        WHERE driver_uid=p_driver_uid AND student_uid=p_student_uid AND active;
+        UPDATE public.pickup_driver_blocks
+        SET active=false, expires_at=NULL, updated_by=p_driver_uid, updated_at=clock_timestamp()
+        WHERE driver_uid=p_driver_uid AND student_uid=p_student_uid AND active
+          AND (expires_at IS NULL OR expires_at > clock_timestamp());
         v_changed := FOUND;
-        IF v_changed THEN
-            INSERT INTO public.pickup_block_audit (driver_uid, student_uid, actor_uid, action, reason)
-            VALUES (p_driver_uid, p_student_uid, p_driver_uid, 'unblock', COALESCE(NULLIF(btrim(p_reason), ''), 'Driver unblocked student'));
-        END IF;
         RETURN jsonb_build_object('success', true, 'changed', v_changed);
     END IF;
 
@@ -3476,6 +3645,11 @@ BEGIN
     IF p_action IS DISTINCT FROM 'block' OR v_reason IS NULL OR length(v_reason) > 500 THEN
         RETURN jsonb_build_object('error', 'INVALID_ACTION');
     END IF;
+
+    IF v_hours NOT IN (3, 5, 24, 72, 120, 168) THEN
+        RETURN jsonb_build_object('error', 'INVALID_DURATION');
+    END IF;
+    v_expires_at := clock_timestamp() + make_interval(hours => v_hours);
 
     SELECT * INTO s FROM public.student_profiles WHERE uid=p_student_uid;
     IF NOT FOUND THEN RETURN jsonb_build_object('error', 'NOT_FOUND'); END IF;
@@ -3497,20 +3671,12 @@ BEGIN
         END IF;
     END IF;
 
-    INSERT INTO public.pickup_driver_blocks AS current_block (driver_uid, student_uid, active, reason, updated_by)
-    VALUES (p_driver_uid, p_student_uid, true, v_reason, p_driver_uid)
+    INSERT INTO public.pickup_driver_blocks AS current_block (driver_uid, student_uid, active, reason, updated_by, updated_at, expires_at)
+    VALUES (p_driver_uid, p_student_uid, true, v_reason, p_driver_uid, clock_timestamp(), v_expires_at)
     ON CONFLICT (driver_uid,student_uid) DO UPDATE
-    SET active=true, reason=EXCLUDED.reason, updated_by=p_driver_uid, updated_at=clock_timestamp()
-    WHERE NOT current_block.active OR current_block.reason IS DISTINCT FROM EXCLUDED.reason
+    SET active=true, reason=EXCLUDED.reason, updated_by=p_driver_uid, updated_at=clock_timestamp(), expires_at=EXCLUDED.expires_at
     RETURNING * INTO b;
     v_changed := FOUND;
-
-    IF v_changed THEN
-        INSERT INTO public.pickup_block_audit (driver_uid, student_uid, actor_uid, action, reason)
-        VALUES (p_driver_uid, p_student_uid, p_driver_uid, 'block', v_reason);
-    ELSE
-        SELECT * INTO b FROM public.pickup_driver_blocks WHERE driver_uid=p_driver_uid AND student_uid=p_student_uid;
-    END IF;
 
     IF t.trip_id IS NOT NULL THEN
         WITH moved AS (
@@ -3525,7 +3691,8 @@ BEGIN
 
     RETURN jsonb_build_object('success', true, 'changed', v_changed,
         'block', jsonb_build_object('driver_uid', b.driver_uid, 'student_uid', b.student_uid,
-            'studentName', COALESCE(s.full_name, s.uid), 'active', b.active, 'reason', b.reason, 'updated_at', b.updated_at),
+            'studentName', COALESCE(s.full_name, s.uid), 'active', b.active, 'reason', b.reason,
+            'updated_at', b.updated_at, 'expires_at', b.expires_at),
         'movedFlags', v_flags);
 END;
 $function$;
@@ -3534,7 +3701,7 @@ CREATE OR REPLACE FUNCTION public.patch_system_config_non_fee(p_patch jsonb, p_a
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   IF jsonb_typeof(p_patch) <> 'object' OR p_patch ? 'busFee' OR COALESCE(length(trim(p_actor)), 0) = 0 THEN
@@ -3553,7 +3720,7 @@ CREATE OR REPLACE FUNCTION public.process_payment_refund_atomic(p_payment_id tex
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_payment RECORD;
@@ -3757,7 +3924,10 @@ BEGIN
                     END IF;
                 END IF;
             ELSE
-                -- Student still holds another valid Completed pass (e.g. current session). Restore profile validity to that payment.
+                -- Student still holds another valid Completed pass (e.g. current session).
+                -- Restore profile validity, soft_block, and hard_block to that payment (never leaving
+                -- the refunded session's future soft_block/hard_block intact, and never reactivating
+                -- explicitly suspended/revoked/seat-released accounts).
                 SELECT valid_until, session_end_year INTO v_student_rec
                 FROM public.payments
                 WHERE student_uid = v_payment.student_uid
@@ -3771,7 +3941,106 @@ BEGIN
                     UPDATE public.student_profiles
                     SET valid_until = COALESCE(v_student_rec.valid_until, valid_until),
                         session_end_year = COALESCE(v_student_rec.session_end_year, session_end_year),
-                        status = 'active',
+                        -- Convert 0-indexed academic_policy_snapshot months (0=Jan..11=Dec) to SQL 1-indexed months (1..12)
+                        -- with exact Gregorian leap-year clamping and Jan 1 effectiveYear adjustment, matching
+                        -- computeBlockDatesFromValidUntil() / deriveAcademicLifecycle() in src/lib/utils/deadline-computation.ts.
+                        soft_block = CASE
+                            WHEN v_student_rec.valid_until IS NOT NULL THEN
+                                CASE
+                                    WHEN academic_policy_snapshot ? 'softBlock'
+                                         AND (academic_policy_snapshot->'softBlock'->>'month') ~ '^(0|[1-9]|1[01])$'
+                                         AND (academic_policy_snapshot->'softBlock'->>'day') ~ '^([1-9]|[12][0-9]|3[01])$'
+                                    THEN make_timestamptz(
+                                        EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT
+                                          + CASE
+                                              WHEN (academic_policy_snapshot->'softBlock'->>'month')::INT = 0
+                                                   AND (academic_policy_snapshot->'softBlock'->>'day')::INT = 1
+                                              THEN 1 ELSE 0
+                                            END,
+                                        (academic_policy_snapshot->'softBlock'->>'month')::INT + 1,
+                                        LEAST(
+                                            (academic_policy_snapshot->'softBlock'->>'day')::INT,
+                                            CASE
+                                                WHEN (academic_policy_snapshot->'softBlock'->>'month')::INT = 1 THEN
+                                                    CASE
+                                                        WHEN (
+                                                            (EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT % 4 = 0
+                                                             AND EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT % 100 <> 0)
+                                                            OR EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT % 400 = 0
+                                                        ) THEN 29 ELSE 28
+                                                    END
+                                                WHEN (academic_policy_snapshot->'softBlock'->>'month')::INT IN (3, 5, 8, 10) THEN 30
+                                                ELSE 31
+                                            END
+                                        ),
+                                        0, 0, 0, 'UTC'
+                                    )
+                                    ELSE v_student_rec.valid_until
+                                END
+                            ELSE soft_block
+                        END,
+                        hard_block = CASE
+                            WHEN v_student_rec.valid_until IS NOT NULL THEN
+                                CASE
+                                    WHEN academic_policy_snapshot ? 'hardDelete'
+                                         AND (academic_policy_snapshot->'hardDelete'->>'month') ~ '^(0|[1-9]|1[01])$'
+                                         AND (academic_policy_snapshot->'hardDelete'->>'day') ~ '^([1-9]|[12][0-9]|3[01])$'
+                                    THEN make_timestamptz(
+                                        EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT
+                                          + CASE
+                                              WHEN (academic_policy_snapshot->'softBlock'->>'month') ~ '^(0|[1-9]|1[01])$'
+                                                   AND (academic_policy_snapshot->'softBlock'->>'month')::INT = 0
+                                                   AND (academic_policy_snapshot->'softBlock'->>'day') ~ '^([1-9]|[12][0-9]|3[01])$'
+                                                   AND (academic_policy_snapshot->'softBlock'->>'day')::INT = 1
+                                              THEN 3 ELSE 2
+                                            END,
+                                        (academic_policy_snapshot->'hardDelete'->>'month')::INT + 1,
+                                        LEAST(
+                                            (academic_policy_snapshot->'hardDelete'->>'day')::INT,
+                                            CASE
+                                                WHEN (academic_policy_snapshot->'hardDelete'->>'month')::INT = 1 THEN
+                                                    CASE
+                                                        WHEN (
+                                                            ((EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT
+                                                              + CASE
+                                                                  WHEN (academic_policy_snapshot->'softBlock'->>'month') ~ '^(0|[1-9]|1[01])$'
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'month')::INT = 0
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'day') ~ '^([1-9]|[12][0-9]|3[01])$'
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'day')::INT = 1
+                                                                  THEN 3 ELSE 2
+                                                                END) % 4 = 0
+                                                             AND (EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT
+                                                              + CASE
+                                                                  WHEN (academic_policy_snapshot->'softBlock'->>'month') ~ '^(0|[1-9]|1[01])$'
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'month')::INT = 0
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'day') ~ '^([1-9]|[12][0-9]|3[01])$'
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'day')::INT = 1
+                                                                  THEN 3 ELSE 2
+                                                                END) % 100 <> 0)
+                                                            OR (EXTRACT(YEAR FROM v_student_rec.valid_until AT TIME ZONE 'UTC')::INT
+                                                              + CASE
+                                                                  WHEN (academic_policy_snapshot->'softBlock'->>'month') ~ '^(0|[1-9]|1[01])$'
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'month')::INT = 0
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'day') ~ '^([1-9]|[12][0-9]|3[01])$'
+                                                                       AND (academic_policy_snapshot->'softBlock'->>'day')::INT = 1
+                                                                  THEN 3 ELSE 2
+                                                                END) % 400 = 0
+                                                        ) THEN 29 ELSE 28
+                                                    END
+                                                WHEN (academic_policy_snapshot->'hardDelete'->>'month')::INT IN (3, 5, 8, 10) THEN 30
+                                                ELSE 31
+                                            END
+                                        ),
+                                        0, 0, 0, 'UTC'
+                                    )
+                                    ELSE v_student_rec.valid_until + INTERVAL '2 years'
+                                END
+                            ELSE hard_block
+                        END,
+                        status = CASE
+                            WHEN status IN ('suspended', 'revoked', 'inactive') OR seat_released_at IS NOT NULL THEN status
+                            ELSE 'active'
+                        END,
                         updated_at = v_now
                     WHERE uid = v_payment.student_uid;
                 END IF;
@@ -3803,7 +4072,7 @@ CREATE OR REPLACE FUNCTION public.processed_payments_acquire(p_payment_id text, 
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     INSERT INTO public.processed_payments (payment_id, order_id, processed_at, expires_at, amount, enrollment_id, user_id, source)
@@ -3818,7 +4087,7 @@ CREATE OR REPLACE FUNCTION public.processed_payments_cleanup()
  RETURNS integer
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE deleted_count INTEGER;
 BEGIN
@@ -3832,7 +4101,7 @@ CREATE OR REPLACE FUNCTION public.processed_payments_release(p_payment_id text)
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     DELETE FROM public.processed_payments WHERE payment_id = p_payment_id;
@@ -3843,7 +4112,7 @@ CREATE OR REPLACE FUNCTION public.promote_and_prune_academic_policies(p_cycle_st
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -3872,18 +4141,39 @@ BEGIN
   WHERE p.id = re.id
     AND re.rn > 3
     AND NOT EXISTS (SELECT 1 FROM public.student_profiles sp WHERE sp.academic_policy_revision_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM public.applications a WHERE a.academic_policy_revision_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM public.academic_policy_reconciliation_log l WHERE l.policy_revision_id = p.id);
+    AND NOT EXISTS (SELECT 1 FROM public.applications a WHERE a.academic_policy_revision_id = p.id);
 
   GET DIAGNOSTICS v_pruned = ROW_COUNT;
 
-  -- Keep legacy system_settings.deadline synced with the active policy for the current cycle only.
-  IF p_cycle_start_year = (
-    SELECT MAX(academic_cycle_start_year)
-    FROM public.academic_policy_revisions
-    WHERE status = 'published'
-      AND effective_from <= v_now
-      AND academic_cycle_start_year <= EXTRACT(YEAR FROM (v_now AT TIME ZONE 'Asia/Kolkata'))::INTEGER
+  -- Keep legacy system_settings.deadline synced with the active policy for the CURRENTLY ACTIVE cycle.
+  -- Match the cycle whose [sessionStart, nextSessionStart) window contains v_now (prevents Jan-Jun
+  -- from prematurely syncing to next year's cycle when it is published early).
+  IF p_cycle_start_year = COALESCE(
+    (
+      WITH latest_cycles AS (
+        SELECT DISTINCT ON (academic_cycle_start_year)
+               academic_cycle_start_year,
+               COALESCE((policy->'academicSessionStart'->>'month')::INTEGER, 6) AS start_month,
+               COALESCE((policy->'academicSessionStart'->>'day')::INTEGER, 1) AS start_day
+        FROM public.academic_policy_revisions
+        WHERE status = 'published'
+          AND effective_from <= v_now
+        ORDER BY academic_cycle_start_year, effective_from DESC, revision DESC
+      )
+      SELECT academic_cycle_start_year
+      FROM latest_cycles
+      WHERE v_now >= make_timestamptz(academic_cycle_start_year, start_month + 1, LEAST(start_day, 28), 0, 0, 0, 'UTC')
+        AND v_now < make_timestamptz(academic_cycle_start_year + 1, start_month + 1, LEAST(start_day, 28), 0, 0, 0, 'UTC')
+      ORDER BY academic_cycle_start_year DESC
+      LIMIT 1
+    ),
+    (
+      SELECT MAX(academic_cycle_start_year)
+      FROM public.academic_policy_revisions
+      WHERE status = 'published'
+        AND effective_from <= v_now
+        AND academic_cycle_start_year <= EXTRACT(YEAR FROM (v_now AT TIME ZONE 'Asia/Kolkata'))::INTEGER
+    )
   ) THEN
     SELECT * INTO v_active
     FROM public.academic_policy_revisions
@@ -3929,7 +4219,7 @@ CREATE OR REPLACE FUNCTION public.promote_and_prune_bus_fee_revisions(p_cycle_st
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -3982,7 +4272,7 @@ END $function$;
 CREATE OR REPLACE FUNCTION public.protect_completed_payments()
  RETURNS trigger
  LANGUAGE plpgsql
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     -- 1. DELETE PROTECTION: Forbid deleting any finalized, duplicate, unresolved, refunded, refund-denied, or rejected payment record
@@ -4003,6 +4293,14 @@ BEGIN
             NEW.payment_id IS DISTINCT FROM OLD.payment_id OR
             NEW.razorpay_payment_id IS DISTINCT FROM OLD.razorpay_payment_id OR
             NEW.razorpay_order_id IS DISTINCT FROM OLD.razorpay_order_id OR
+            NEW.offline_transaction_id IS DISTINCT FROM OLD.offline_transaction_id OR
+            NEW.order_id IS DISTINCT FROM OLD.order_id OR
+            NEW.receipt_id IS DISTINCT FROM OLD.receipt_id OR
+            NEW.duration_years IS DISTINCT FROM OLD.duration_years OR
+            NEW.valid_until IS DISTINCT FROM OLD.valid_until OR
+            NEW.transaction_date IS DISTINCT FROM OLD.transaction_date OR
+            NEW.application_id IS DISTINCT FROM OLD.application_id OR
+            (OLD.document_signature IS NOT NULL AND NEW.document_signature IS DISTINCT FROM OLD.document_signature) OR
             NEW.session_start_year IS DISTINCT FROM OLD.session_start_year OR
             NEW.session_end_year IS DISTINCT FROM OLD.session_end_year
         ) THEN
@@ -4134,7 +4432,7 @@ CREATE OR REPLACE FUNCTION public.publish_academic_policy_immediate(p_cycle_star
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -4232,7 +4530,7 @@ CREATE OR REPLACE FUNCTION public.publish_academic_policy_revision(p_revision_id
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_draft public.academic_policy_revisions%ROWTYPE;
@@ -4286,7 +4584,7 @@ CREATE OR REPLACE FUNCTION public.publish_bus_fee_revision(p_cycle_start_year in
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
@@ -4393,7 +4691,7 @@ CREATE OR REPLACE FUNCTION public.queue_pickup_runtime_cleanup()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     IF OLD.status IN ('raised','waiting','acknowledged') THEN
@@ -4410,7 +4708,7 @@ CREATE OR REPLACE FUNCTION public.reap_stale_trip_batch(p_heartbeat_timeout_seco
  RETURNS TABLE(cleaned_trip_id uuid, cleaned_bus_id text, cleaned_driver_id text, removed_flags jsonb, eligibility_delay_ms double precision)
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     candidate record;
@@ -4450,7 +4748,7 @@ CREATE OR REPLACE FUNCTION public.reap_stale_trips(p_heartbeat_timeout_seconds i
  RETURNS TABLE(cleaned_trip_id uuid, cleaned_bus_id text, cleaned_driver_id text, removed_flags jsonb)
  LANGUAGE sql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT x.cleaned_trip_id, x.cleaned_bus_id, x.cleaned_driver_id, x.removed_flags
     FROM public.reap_stale_trip_batch(p_heartbeat_timeout_seconds, NULL) x
@@ -4460,7 +4758,7 @@ CREATE OR REPLACE FUNCTION public.reassign_students_atomically(p_plans jsonb)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_plan           JSONB;
@@ -4490,10 +4788,9 @@ BEGIN
     ORDER BY uid ASC
     FOR UPDATE;
 
-    -- 2. Lock all affected buses in deterministic ascending id order second
-    SELECT ARRAY_AGG(id ORDER BY id ASC)
-    INTO v_affected_buses
-    FROM buses
+    -- 2. Lock all affected buses in deterministic ascending id order second (no FOR UPDATE with ARRAY_AGG)
+    PERFORM id
+    FROM public.buses
     WHERE id IN (
         SELECT DISTINCT COALESCE(plan->>'toBusId', plan->>'to_bus_id')
         FROM jsonb_array_elements(p_plans) AS plan
@@ -4509,7 +4806,27 @@ BEGIN
         )
         AND bus_id IS NOT NULL
     )
+    ORDER BY id ASC
     FOR UPDATE;
+
+    SELECT ARRAY_AGG(id ORDER BY id ASC)
+    INTO v_affected_buses
+    FROM public.buses
+    WHERE id IN (
+        SELECT DISTINCT COALESCE(plan->>'toBusId', plan->>'to_bus_id')
+        FROM jsonb_array_elements(p_plans) AS plan
+        WHERE COALESCE(plan->>'toBusId', plan->>'to_bus_id') IS NOT NULL
+          AND COALESCE(plan->>'toBusId', plan->>'to_bus_id') <> ''
+        UNION
+        SELECT DISTINCT bus_id
+        FROM public.student_profiles
+        WHERE uid IN (
+            SELECT DISTINCT COALESCE(elem->>'studentUid', elem->>'studentId', elem->>'student_id')
+            FROM jsonb_array_elements(p_plans) AS elem
+            WHERE COALESCE(elem->>'studentUid', elem->>'studentId', elem->>'student_id') IS NOT NULL
+        )
+        AND bus_id IS NOT NULL
+    );
 
     FOR v_plan IN SELECT * FROM jsonb_array_elements(p_plans) LOOP
         v_student_id  := COALESCE(v_plan->>'studentUid', v_plan->>'studentId', v_plan->>'student_id');
@@ -4518,7 +4835,7 @@ BEGIN
 
         IF v_student_id IS NULL OR v_student_id = '' THEN CONTINUE; END IF;
 
-        SELECT uid, shift, bus_id, stop_name, seat_released_at
+        SELECT uid, shift, bus_id, stop_name, seat_released_at, status
         INTO v_student
         FROM student_profiles
         WHERE uid = v_student_id
@@ -4530,12 +4847,26 @@ BEGIN
         IF v_old_shift NOT IN ('morning', 'evening') THEN v_old_shift := 'morning'; END IF;
 
         v_new_shift := LOWER(TRIM(COALESCE(v_plan->>'studentShift', v_plan->>'shift', v_student.shift, 'Morning')));
-        IF v_new_shift NOT IN ('morning', 'evening') THEN v_new_shift := 'morning'; END IF;
+        IF v_new_shift NOT IN ('morning', 'evening') THEN
+            RAISE EXCEPTION 'INVALID_SHIFT: Student % cannot be assigned unsupported shift %', v_student_id, COALESCE(v_plan->>'studentShift', v_plan->>'shift');
+        END IF;
 
         v_stop_name := COALESCE(v_plan->>'stopName', v_plan->>'stop_name', v_student.stop_name);
 
-        -- Lookup route_id of destination bus
-        SELECT route_id INTO v_target_route_id FROM buses WHERE id = v_to_bus_id;
+        -- Lookup route_id and shift of destination bus & validate bus-shift compatibility
+        DECLARE
+            v_target_bus_shift TEXT;
+        BEGIN
+            SELECT route_id, shift INTO v_target_route_id, v_target_bus_shift FROM buses WHERE id = v_to_bus_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'BUS_NOT_FOUND: Destination bus % does not exist', v_to_bus_id;
+            END IF;
+            IF (LOWER(TRIM(COALESCE(v_target_bus_shift, 'both'))) = 'morning' AND v_new_shift = 'evening')
+               OR (LOWER(TRIM(COALESCE(v_target_bus_shift, 'both'))) = 'evening' AND v_new_shift = 'morning') THEN
+                RAISE EXCEPTION 'SHIFT_MISMATCH: Destination bus % operates in % shift and cannot serve % shift',
+                    v_to_bus_id, COALESCE(v_target_bus_shift, 'Both'), v_new_shift;
+            END IF;
+        END;
 
         -- Update student assignment
         UPDATE student_profiles SET
@@ -4549,12 +4880,12 @@ BEGIN
         v_processed := v_processed + 1;
     END LOOP;
 
-    -- Recalculate loads for all locked buses
+    -- Recalculate loads for all locked buses (marker-aware seat ownership)
     IF v_affected_buses IS NOT NULL AND array_length(v_affected_buses, 1) > 0 THEN
         FOREACH v_bus_id_item IN ARRAY v_affected_buses LOOP
             SELECT
-                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'morning' AND seat_released_at IS NULL AND status = 'active'),
-                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'evening' AND seat_released_at IS NULL AND status = 'active')
+                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'morning' AND seat_released_at IS NULL AND status IN ('active', 'soft_blocked', 'pending_deletion')),
+                COUNT(*) FILTER (WHERE LOWER(TRIM(shift)) = 'evening' AND seat_released_at IS NULL AND status IN ('active', 'soft_blocked', 'pending_deletion'))
             INTO v_morning_load, v_evening_load
             FROM student_profiles
             WHERE bus_id = v_bus_id_item;
@@ -4585,7 +4916,7 @@ CREATE OR REPLACE FUNCTION public.reassign_students_atomically(p_plans jsonb, p_
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_plan           JSONB;
@@ -4677,9 +5008,23 @@ BEGIN
             RAISE EXCEPTION 'INVALID_SHIFT: student % has unsupported shift %', v_student_id, v_student.shift;
         END IF;
 
-        IF v_to_route_id IS NULL OR v_to_route_id = '' THEN
-            SELECT route_id INTO v_to_route_id FROM public.buses WHERE id = v_to_bus_id;
-        END IF;
+        DECLARE
+            v_target_bus_shift TEXT;
+            v_bus_route_id TEXT;
+        BEGIN
+            SELECT route_id, shift INTO v_bus_route_id, v_target_bus_shift FROM public.buses WHERE id = v_to_bus_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'BUS_NOT_FOUND: Destination bus % does not exist', v_to_bus_id;
+            END IF;
+            IF (LOWER(TRIM(COALESCE(v_target_bus_shift, 'both'))) = 'morning' AND v_shift = 'evening')
+               OR (LOWER(TRIM(COALESCE(v_target_bus_shift, 'both'))) = 'evening' AND v_shift = 'morning') THEN
+                RAISE EXCEPTION 'SHIFT_MISMATCH: Destination bus % operates in % shift and cannot serve % shift',
+                    v_to_bus_id, COALESCE(v_target_bus_shift, 'Both'), v_shift;
+            END IF;
+            IF v_to_route_id IS NULL OR v_to_route_id = '' THEN
+                v_to_route_id := v_bus_route_id;
+            END IF;
+        END;
 
         UPDATE public.student_profiles
         SET bus_id = v_to_bus_id,
@@ -4741,7 +5086,7 @@ CREATE OR REPLACE FUNCTION public.reconcile_application_academic_policy(p_applic
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_application public.applications%ROWTYPE;
@@ -4763,8 +5108,6 @@ BEGIN
   IF COALESCE(length(trim(p_actor)), 0) = 0 OR COALESCE(length(trim(p_reason)), 0) < 10 THEN
     RETURN jsonb_build_object('success', false, 'code', 'RECONCILIATION_AUDIT_REQUIRED');
   END IF;
-  INSERT INTO public.academic_policy_reconciliation_log (application_id, policy_revision_id, actor, reason)
-  VALUES (p_application_id, p_policy_revision_id, p_actor, trim(p_reason));
   UPDATE public.applications SET academic_policy_revision_id = v_policy.id,
     academic_policy_snapshot = v_policy.policy, academic_policy_bound_at = clock_timestamp(),
     updated_at = clock_timestamp()
@@ -4777,7 +5120,7 @@ CREATE OR REPLACE FUNCTION public.record_pickup_boarding()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     INSERT INTO public.pickup_boarding_outcomes (flag_id,trip_id,student_uid)
@@ -4795,7 +5138,7 @@ CREATE OR REPLACE FUNCTION public.register_driver_location_session(p_driver_uid 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE bound_device text; v_now timestamptz;
 BEGIN
@@ -4821,7 +5164,7 @@ CREATE OR REPLACE FUNCTION public.reject_application(p_application_id text, p_re
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_app JSONB;
 BEGIN
@@ -4837,7 +5180,7 @@ CREATE OR REPLACE FUNCTION public.release_application_activation_claim(p_applica
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     UPDATE public.applications
@@ -4855,7 +5198,7 @@ CREATE OR REPLACE FUNCTION public.release_application_lock(p_application_id text
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     UPDATE applications SET processing_lock = NULL, processing_started_at = NULL,
@@ -4869,7 +5212,7 @@ CREATE OR REPLACE FUNCTION public.release_trip_lock(p_trip_id text, p_bus_id tex
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_updated INTEGER := 0;
@@ -4917,7 +5260,7 @@ CREATE OR REPLACE FUNCTION public.remember_trip_generation()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     INSERT INTO public.bus_trip_generations (bus_id, trip_id, ownership_generation)
@@ -4932,7 +5275,7 @@ CREATE OR REPLACE FUNCTION public.resolve_academic_policy_revision(p_cycle_start
  RETURNS TABLE(id uuid, academic_cycle_start_year integer, revision integer, effective_from timestamp with time zone, effective_until timestamp with time zone, policy jsonb)
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
   SELECT r.id, r.academic_cycle_start_year, r.revision, r.effective_from,
          (SELECT MIN(next_revision.effective_from)
@@ -4953,7 +5296,7 @@ CREATE OR REPLACE FUNCTION public.resolve_bus_fee_revision(p_cycle_start_year in
  RETURNS TABLE(id uuid, academic_cycle_start_year integer, purpose text, revision integer, amount numeric, currency text, effective_from timestamp with time zone, created_by text)
  LANGUAGE sql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
   SELECT r.id, r.academic_cycle_start_year, r.purpose, r.revision, r.amount, r.currency, r.effective_from, r.created_by
   FROM public.bus_fee_revisions r
@@ -4968,7 +5311,7 @@ CREATE OR REPLACE FUNCTION public.resolve_dispatch_pickup_block(p_driver_uid tex
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_actor_role text;
@@ -4977,13 +5320,12 @@ BEGIN
     WHERE uid = p_actor AND role IN ('admin', 'moderator');
     IF NOT FOUND THEN RETURN jsonb_build_object('error', 'FORBIDDEN'); END IF;
 
-    UPDATE public.pickup_driver_blocks SET active = false, updated_by = p_actor, updated_at = clock_timestamp()
-    WHERE driver_uid = p_driver_uid AND student_uid = p_student_uid AND active;
+    UPDATE public.pickup_driver_blocks
+    SET active = false, expires_at = NULL, updated_by = p_actor, updated_at = clock_timestamp()
+    WHERE driver_uid = p_driver_uid AND student_uid = p_student_uid AND active
+      AND (expires_at IS NULL OR expires_at > clock_timestamp());
     IF NOT FOUND THEN RETURN jsonb_build_object('success', true, 'changed', false); END IF;
 
-    INSERT INTO public.pickup_block_audit (driver_uid, student_uid, actor_uid, action, reason)
-    VALUES (p_driver_uid, p_student_uid, p_actor, 'unblock',
-        '[' || v_actor_role || '] ' || left(COALESCE(p_reason, 'Unblocked via dispatch oversight'), 500));
     RETURN jsonb_build_object('success', true, 'changed', true);
 END;
 $function$;
@@ -4992,7 +5334,7 @@ CREATE OR REPLACE FUNCTION public.run_retention_cleanup_batch(p_batch_limit inte
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_limit INTEGER := GREATEST(1, LEAST(COALESCE(p_batch_limit, 500), 2000));
@@ -5029,34 +5371,34 @@ BEGIN
   DELETE FROM public.processed_operations t USING doomed d WHERE t.ctid = d.ctid;
   GET DIAGNOSTICS v_processed_ops = ROW_COUNT;
 
-  -- 3. waiting_flags (terminal/expired only, > 14 days)
+  -- 3. waiting_flags (terminal/expired only, > 14 days; matches waiting_flags_status_check)
   WITH doomed AS (
     SELECT id FROM public.waiting_flags
-    WHERE status IN ('expired', 'boarded', 'cancelled', 'missed', 'completed')
+    WHERE status IN ('expired', 'boarded', 'cancelled', 'removed')
       AND created_at < v_now - interval '14 days'
     LIMIT v_limit
   )
   DELETE FROM public.waiting_flags w USING doomed d WHERE w.id = d.id;
   GET DIAGNOSTICS v_waiting_flags = ROW_COUNT;
 
-  -- 4. trip_notification_jobs (terminal only, > 7 days — never pending/leased!)
+  -- 4. trip_notification_jobs (terminal only, > 7 days; matches trip_notification_jobs_status_check)
   WITH doomed AS (
     SELECT ctid FROM public.trip_notification_jobs
-    WHERE status IN ('completed', 'done', 'delivered', 'sent', 'failed', 'cancelled')
+    WHERE status IN ('finished', 'no_recipients', 'obsolete')
       AND created_at < v_now - interval '7 days'
     LIMIT v_limit
   )
   DELETE FROM public.trip_notification_jobs j USING doomed d WHERE j.ctid = d.ctid;
   GET DIAGNOSTICS v_notif_jobs = ROW_COUNT;
 
-  -- 5. fcm_tokens (invalid or inactive > 90 days)
+  -- 5. fcm_tokens (invalid or inactive > 90 days; join on PK `token`, not nullable `id`)
   WITH doomed AS (
-    SELECT id FROM public.fcm_tokens
+    SELECT token FROM public.fcm_tokens
     WHERE valid = false
        OR COALESCE(last_seen, updated_at, created_at) < v_now - interval '90 days'
     LIMIT v_limit
   )
-  DELETE FROM public.fcm_tokens f USING doomed d WHERE f.id = d.id;
+  DELETE FROM public.fcm_tokens f USING doomed d WHERE f.token = d.token;
   GET DIAGNOSTICS v_fcm_tokens = ROW_COUNT;
 
   -- 6. reassignment_logs (failed rollbacks > 30d; committed/rolled_back > 180d)
@@ -5079,40 +5421,21 @@ BEGIN
   DELETE FROM public.reassignment_logs r USING doomed d WHERE r.id = d.id;
   GET DIAGNOSTICS v_reassign_old = ROW_COUNT;
 
-  -- 7. audit_events (low/medium/info > 90d; all others > 365d)
-  WITH doomed AS (
-    SELECT id FROM public.audit_events
-    WHERE severity IN ('low', 'medium', 'info')
-      AND created_at < v_now - interval '90 days'
-    LIMIT v_limit
-  )
-  DELETE FROM public.audit_events a USING doomed d WHERE a.id = d.id;
-  GET DIAGNOSTICS v_audit_low = ROW_COUNT;
+  -- 7 & 8. IMMUTABLE PROOF TABLES PRESERVED (INVARIANT #2 & AUDIT IMMUTABILITY):
+  -- public.audit_events and public.stop_dwell_logs are NEVER deleted by automated retention cleanup.
+  v_audit_low := 0;
+  v_audit_old := 0;
+  v_stop_dwell := 0;
 
+  -- 9. pickup_driver_blocks (inactive or expired > 7 days)
   WITH doomed AS (
-    SELECT id FROM public.audit_events
-    WHERE created_at < v_now - interval '365 days'
+    SELECT driver_uid, student_uid FROM public.pickup_driver_blocks
+    WHERE (NOT active OR (expires_at IS NOT NULL AND expires_at <= v_now))
+      AND updated_at < v_now - interval '7 days'
     LIMIT v_limit
   )
-  DELETE FROM public.audit_events a USING doomed d WHERE a.id = d.id;
-  GET DIAGNOSTICS v_audit_old = ROW_COUNT;
-
-  -- 8. stop_dwell_logs (> 365 days — 1 full academic year of transit proof)
-  WITH doomed AS (
-    SELECT id FROM public.stop_dwell_logs
-    WHERE created_at < v_now - interval '365 days'
-    LIMIT v_limit
-  )
-  DELETE FROM public.stop_dwell_logs s USING doomed d WHERE s.id = d.id;
-  GET DIAGNOSTICS v_stop_dwell = ROW_COUNT;
-
-  -- 9. pickup_block_audit (> 180 days)
-  WITH doomed AS (
-    SELECT id FROM public.pickup_block_audit
-    WHERE created_at < v_now - interval '180 days'
-    LIMIT v_limit
-  )
-  DELETE FROM public.pickup_block_audit b USING doomed d WHERE b.id = d.id;
+  DELETE FROM public.pickup_driver_blocks b USING doomed d
+  WHERE b.driver_uid = d.driver_uid AND b.student_uid = d.student_uid;
   GET DIAGNOSTICS v_block_audit = ROW_COUNT;
 
   -- 10. pickup_boarding_outcomes (> 90 days)
@@ -5135,7 +5458,7 @@ BEGIN
     'audit_events_low_medium', v_audit_low,
     'audit_events_expired', v_audit_old,
     'stop_dwell_logs', v_stop_dwell,
-    'pickup_block_audit', v_block_audit,
+    'pickup_driver_blocks_expired', v_block_audit,
     'pickup_boarding_outcomes', v_boarding_outcomes
   );
 END $function$;
@@ -5144,7 +5467,7 @@ CREATE OR REPLACE FUNCTION public.soft_block_student_with_seat_release(p_student
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_student          RECORD;
@@ -5209,7 +5532,7 @@ CREATE OR REPLACE FUNCTION public.soft_block_student_with_seat_release(p_student
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_student          RECORD;
@@ -5279,7 +5602,7 @@ CREATE OR REPLACE FUNCTION public.transition_application_state(p_application_id 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_app RECORD;
@@ -5335,7 +5658,7 @@ CREATE OR REPLACE FUNCTION public.transition_application_state(p_application_id 
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_app RECORD;
@@ -5392,7 +5715,7 @@ CREATE OR REPLACE FUNCTION public.transition_pickup(p_flag_id uuid, p_actor text
  RETURNS jsonb
  LANGUAGE sql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
     SELECT public.transition_pickup(p_flag_id, p_actor, p_action, NULL::text);
 $function$;
@@ -5401,7 +5724,7 @@ CREATE OR REPLACE FUNCTION public.transition_pickup(p_flag_id uuid, p_actor text
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     f public.waiting_flags;
@@ -5458,7 +5781,7 @@ BEGIN
     IF NOT v_dispatch AND f.status = v_target THEN
         RETURN jsonb_build_object('success', true, 'changed', false, 'flag', to_jsonb(f));
     END IF;
-    IF COALESCE(f.expires_at, f.created_at + interval '15 minutes', '-infinity'::timestamptz) <= v_now THEN
+    IF COALESCE(f.expires_at, f.created_at + interval '4 hours', '-infinity'::timestamptz) <= v_now THEN
         RETURN jsonb_build_object('error', 'EXPIRED');
     END IF;
     IF f.status NOT IN ('raised', 'waiting', 'acknowledged') THEN
@@ -5487,7 +5810,7 @@ CREATE OR REPLACE FUNCTION public.transition_pickup_from_fix(p_flag_id uuid, p_a
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE t public.active_trips;
 BEGIN
@@ -5516,7 +5839,7 @@ CREATE OR REPLACE FUNCTION public.update_academic_policy_draft(p_revision_id uui
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_draft public.academic_policy_revisions%ROWTYPE;
@@ -5548,7 +5871,7 @@ CREATE OR REPLACE FUNCTION public.update_bus_configuration(p_bus_id text, p_chan
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     b public.buses;
@@ -5570,15 +5893,33 @@ BEGIN
     END IF;
 
     v_capacity := COALESCE((p_changes->>'capacity')::integer, b.capacity);
-    v_morning := COALESCE((p_changes->>'morningLoad')::integer, b.morning_load);
-    v_evening := COALESCE((p_changes->>'eveningLoad')::integer, b.evening_load);
+    -- H-5 FIX: Always compute authoritative shift loads strictly from student_profiles under lock;
+    -- never trust caller-supplied morningLoad/eveningLoad values.
+    SELECT
+        COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(shift, 'morning'))) IN ('morning', 'both')),
+        COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(shift, 'morning'))) IN ('evening', 'both'))
+    INTO v_morning, v_evening
+    FROM public.student_profiles
+    WHERE bus_id = b.id
+      AND seat_released_at IS NULL
+      AND status IN ('active', 'soft_blocked', 'pending_deletion');
+    v_morning := COALESCE(v_morning, 0);
+    v_evening := COALESCE(v_evening, 0);
     v_shift := COALESCE(NULLIF(p_changes->>'shift', ''), b.shift);
-    IF v_capacity <= 0 OR v_morning < 0 OR v_evening < 0 THEN
-        RETURN jsonb_build_object('error', 'Capacity and loads must be valid nonnegative values.', 'status', 400);
+    IF v_capacity <= 0 THEN
+        RETURN jsonb_build_object('error', 'Capacity must be a positive integer.', 'status', 400);
     END IF;
     IF v_morning > v_capacity OR v_evening > v_capacity THEN
         RETURN jsonb_build_object('error', 'A shift load exceeds the new bus capacity.', 'status', 409);
     END IF;
+    IF LOWER(TRIM(COALESCE(v_shift, ''))) NOT IN ('morning', 'evening', 'both') THEN
+        RETURN jsonb_build_object('error', 'Invalid bus shift. Must be Morning, Evening, or Both.', 'status', 400);
+    END IF;
+    v_shift := CASE
+        WHEN LOWER(TRIM(v_shift)) = 'morning' THEN 'Morning'
+        WHEN LOWER(TRIM(v_shift)) = 'evening' THEN 'Evening'
+        ELSE 'Both'
+    END;
     IF (v_shift = 'Morning' AND v_evening > 0) OR (v_shift = 'Evening' AND v_morning > 0) THEN
         RETURN jsonb_build_object('error', 'The selected shift conflicts with existing student load.', 'status', 400);
     END IF;
@@ -5602,6 +5943,8 @@ BEGIN
     IF v_route_changed THEN
         UPDATE public.student_profiles SET route_id = v_route_id, updated_at = clock_timestamp()
         WHERE bus_id = b.id;
+        UPDATE public.driver_profiles SET route_id = v_route_id, assigned_route_id = v_route_id, updated_at = clock_timestamp()
+        WHERE bus_id = b.id OR assigned_bus_id = b.id;
     END IF;
 
     RETURN jsonb_build_object('success', true, 'routeChanged', v_route_changed);
@@ -5616,7 +5959,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.update_payments_updated_at()
  RETURNS trigger
  LANGUAGE plpgsql
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   NEW.updated_at = NOW();
@@ -5627,7 +5970,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.update_reassignment_logs_updated_at()
  RETURNS trigger
  LANGUAGE plpgsql
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   NEW.updated_at = NOW();
@@ -5639,7 +5982,7 @@ CREATE OR REPLACE FUNCTION public.update_student_profile_atomic(p_uid text, p_pa
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_old public.student_profiles%ROWTYPE;
@@ -5664,12 +6007,28 @@ BEGIN
     IF v_capacity_changed THEN
         PERFORM id FROM public.buses WHERE id IN (v_old.bus_id, v_new.bus_id) ORDER BY id FOR UPDATE;
     END IF;
-    IF v_new.bus_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.buses WHERE id=v_new.bus_id) THEN
-        RAISE EXCEPTION 'Assigned bus not found';
-    END IF;
-    IF v_new.bus_id IS DISTINCT FROM v_old.bus_id THEN
-        SELECT route_id INTO v_new.route_id FROM public.buses WHERE id=v_new.bus_id;
-        p_patch := p_patch || jsonb_build_object('route_id',v_new.route_id);
+    IF v_new.bus_id IS NOT NULL THEN
+        DECLARE
+            v_bus_shift TEXT;
+            v_bus_route TEXT;
+            v_eff_shift TEXT := LOWER(TRIM(COALESCE(v_new.shift, 'morning')));
+        BEGIN
+            SELECT route_id, shift INTO v_bus_route, v_bus_shift FROM public.buses WHERE id = v_new.bus_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Assigned bus not found';
+            END IF;
+            IF (v_new.bus_id IS DISTINCT FROM v_old.bus_id OR v_new.shift IS DISTINCT FROM v_old.shift) AND (
+                (LOWER(TRIM(COALESCE(v_bus_shift, 'both'))) = 'morning' AND v_eff_shift = 'evening')
+                OR (LOWER(TRIM(COALESCE(v_bus_shift, 'both'))) = 'evening' AND v_eff_shift = 'morning')
+            ) THEN
+                RAISE EXCEPTION 'SHIFT_MISMATCH: Bus % operates in % shift and cannot serve % shift',
+                    v_new.bus_id, COALESCE(v_bus_shift, 'Both'), v_eff_shift;
+            END IF;
+            IF v_new.bus_id IS DISTINCT FROM v_old.bus_id THEN
+                v_new.route_id := v_bus_route;
+                p_patch := p_patch || jsonb_build_object('route_id', v_new.route_id);
+            END IF;
+        END;
     END IF;
     SELECT string_agg(format('%I = candidate.%I', key, key), ', ' ORDER BY key)
     INTO v_columns FROM jsonb_object_keys(p_patch) key
@@ -5696,7 +6055,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.update_updated_at_column()
  RETURNS trigger
  LANGUAGE plpgsql
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   NEW.updated_at = NOW();
@@ -5708,7 +6067,7 @@ CREATE OR REPLACE FUNCTION public.user_has_role(p_uid text, p_role text)
  RETURNS boolean
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
     -- F-DB-10: Prevent authenticated callers from enumerating arbitrary UIDs
@@ -5725,7 +6084,7 @@ CREATE OR REPLACE FUNCTION public.validate_application_for_approval(p_applicatio
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE v_app JSONB;
 BEGIN
@@ -5745,7 +6104,7 @@ CREATE OR REPLACE FUNCTION public.validate_application_for_rejection(p_applicati
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
     v_app JSONB;
@@ -5765,12 +6124,14 @@ $function$;
 CREATE OR REPLACE FUNCTION public.validate_dynamic_pickup()
  RETURNS trigger
  LANGUAGE plpgsql
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
-DECLARE v_driver text;
+DECLARE
+  v_driver text;
+  v_trip_expires_at timestamptz;
 BEGIN
   -- Serialize pickup creation against trip termination and other requests for this trip.
-  SELECT driver_id INTO v_driver FROM public.active_trips
+  SELECT driver_id, expires_at INTO v_driver, v_trip_expires_at FROM public.active_trips
    WHERE trip_id::text=NEW.trip_id AND bus_id=NEW.bus_id
      AND status='active' AND expires_at > clock_timestamp() FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='PT409', MESSAGE='Trip no longer active'; END IF;
@@ -5786,8 +6147,10 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE='PT429', MESSAGE='Wait 30 seconds before another pickup request';
   END IF;
   NEW.dispatch_review := EXISTS (SELECT 1 FROM public.pickup_driver_blocks
-    WHERE driver_uid=v_driver AND student_uid=NEW.student_uid AND active);
-  NEW.expires_at := LEAST(COALESCE(NEW.expires_at, clock_timestamp()+interval '15 minutes'), clock_timestamp()+interval '15 minutes');
+    WHERE driver_uid=v_driver AND student_uid=NEW.student_uid AND active
+      AND (expires_at IS NULL OR expires_at > clock_timestamp()));
+  -- Align waiting flag lifetime with the active trip instead of expiring after 15 minutes mid-trip.
+  NEW.expires_at := v_trip_expires_at;
   RETURN NEW;
 END;
 $function$;
@@ -5795,18 +6158,6 @@ $function$;
 SET check_function_bodies = true;
 
 -- ── 7. VIEWS (ALL security_invoker = true) ───────────────────────────────────
-
-CREATE OR REPLACE VIEW public."academic_policy_reconciliation_required" WITH (security_invoker = true) AS
-SELECT application_id,
-    applicant_uid,
-    state,
-    session_start_year,
-    session_end_year,
-    created_at,
-    submitted_at,
-    approved_at
-   FROM applications
-  WHERE (academic_policy_revision_id IS NULL);
 
 CREATE OR REPLACE VIEW public."bus_stop_counts_view" WITH (security_invoker = true) AS
 SELECT b.id AS bus_id,
@@ -5957,7 +6308,10 @@ CREATE INDEX IF NOT EXISTS idx_fcm_tokens_user_id ON public.fcm_tokens USING btr
 CREATE UNIQUE INDEX IF NOT EXISTS idx_fcm_tokens_user_token_hash ON public.fcm_tokens USING btree (user_id, token_hash);
 CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON public.notifications USING btree (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_recipient_ids ON public.notifications USING gin (recipient_ids);
+CREATE INDEX IF NOT EXISTS idx_notifications_auto_injected_recipient_ids ON public.notifications USING gin (auto_injected_recipient_ids);
 CREATE INDEX IF NOT EXISTS idx_notifications_sender_user_id ON public.notifications USING btree (sender_user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_sender_created ON public.notifications USING btree (sender_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_expires_at ON public.notifications USING btree (expires_at) WHERE (expires_at IS NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_payments_created_at ON public.payments USING btree (created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_one_completed_per_session ON public.payments USING btree (student_uid, session_start_year, session_end_year) WHERE (status = 'Completed'::text);
 CREATE INDEX IF NOT EXISTS idx_payments_order_id ON public.payments USING btree (order_id);
@@ -6003,7 +6357,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS pickup_one_active_student ON public.waiting_fl
 
 -- ── 10. ROW-LEVEL SECURITY ENABLEMENT ────────────────────────────────────────
 
-ALTER TABLE public."academic_policy_reconciliation_log" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."academic_policy_revisions" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."active_trips" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."admin_profiles" ENABLE ROW LEVEL SECURITY;
@@ -6019,7 +6372,6 @@ ALTER TABLE public."fcm_tokens" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."moderator_profiles" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."notifications" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."payments" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public."pickup_block_audit" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."pickup_boarding_outcomes" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."pickup_driver_blocks" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."pickup_runtime_cleanup" ENABLE ROW LEVEL SECURITY;
@@ -6115,7 +6467,6 @@ CREATE POLICY "service_role_bypass_student_profiles" ON public."student_profiles
 DROP POLICY IF EXISTS "student_profiles_select" ON public."student_profiles";
 CREATE POLICY "student_profiles_select" ON public."student_profiles" FOR SELECT TO authenticated USING (((uid = (auth.uid())::text) OR user_has_role((auth.uid())::text, 'moderator'::text) OR user_has_role((auth.uid())::text, 'admin'::text)));
 DROP POLICY IF EXISTS "system_settings_read_all" ON public."system_settings";
-CREATE POLICY "system_settings_read_all" ON public."system_settings" FOR SELECT TO anon,authenticated USING (true);
 DROP POLICY IF EXISTS "system_settings_service_role" ON public."system_settings";
 CREATE POLICY "system_settings_service_role" ON public."system_settings" FOR ALL TO service_role USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS "service_role_bypass_unauth_users" ON public."unauth_users";
@@ -6131,34 +6482,186 @@ CREATE POLICY "waiting_flags_select_authenticated" ON public."waiting_flags" FOR
    FROM active_trips t
   WHERE ((t.driver_id = (( SELECT auth.uid() AS uid))::text) AND (t.bus_id = waiting_flags.bus_id) AND ((t.trip_id)::text = waiting_flags.trip_id) AND (t.status = 'active'::text) AND (t.expires_at > now()))))) OR user_has_role((( SELECT auth.uid() AS uid))::text, 'admin'::text) OR user_has_role((( SELECT auth.uid() AS uid))::text, 'moderator'::text)));
 
--- ── 12. GRANTS ───────────────────────────────────────────────────────────────
+-- ── 12. GRANTS & SECURITY DEFINER LOCKDOWN (F-DB-01 / F-DB-02 / F-DB-07) ────
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
 
+-- F-DB-01: Default-deny EVERY SECURITY DEFINER function in public to service_role only
+DO $$
+DECLARE
+    fn_sig TEXT;
+BEGIN
+    FOR fn_sig IN
+        SELECT format('public.%I(%s)', p.proname, pg_get_function_identity_arguments(p.oid))
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.prosecdef = true
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', fn_sig);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', fn_sig);
+    END LOOP;
+END $$;
+
+-- Explicitly re-grant ONLY RLS helper functions required by authenticated SELECT policies (F-DB-02 / F-DB-10)
+GRANT EXECUTE ON FUNCTION public.is_faculty() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.user_has_role(TEXT, TEXT) TO authenticated, service_role;
+
 -- Lock down internal views & revision tables/RPCs from client roles
-REVOKE ALL ON public.academic_policy_reconciliation_required, public.bus_recovery_snapshots, public.current_trip_live_locations FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON public.academic_policy_reconciliation_required, public.bus_recovery_snapshots, public.current_trip_live_locations TO service_role;
+REVOKE ALL ON public.bus_recovery_snapshots, public.current_trip_live_locations FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.bus_recovery_snapshots, public.current_trip_live_locations TO service_role;
 REVOKE ALL ON public.bus_stop_counts_view FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.bus_stop_counts_view TO authenticated, service_role;
-GRANT SELECT ON public.buses, public.routes, public.student_profiles TO authenticated;
-REVOKE ALL ON public.academic_policy_revisions, public.bus_fee_revisions, public.academic_policy_reconciliation_log FROM PUBLIC, anon, authenticated;
+-- Lock down public.buses column grants (exclude driver_device_session, active_driver_id, active_trip_id, driver_uid, driver_name, primary_driver_uid)
+REVOKE ALL ON public.buses FROM PUBLIC, anon, authenticated;
+GRANT SELECT (id, bus_number, model, year, capacity, current_members, morning_load, evening_load, route_id, route_name, shift, status, created_at, updated_at) ON public.buses TO authenticated;
+GRANT SELECT ON public.routes, public.student_profiles TO authenticated;
+-- Legacy audit tables retained for existing production data compatibility and E2E audits (do NOT drop in prod)
+ALTER TABLE public."academic_policy_reconciliation_log" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."pickup_block_audit" ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.academic_policy_revisions, public.bus_fee_revisions, public.academic_policy_reconciliation_log, public.pickup_block_audit FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.run_retention_cleanup_batch(INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.run_retention_cleanup_batch(INTEGER) TO service_role;
+REVOKE EXECUTE ON FUNCTION public.get_payment_analytics_aggregates() FROM authenticated;
 REVOKE EXECUTE ON FUNCTION public.get_payment_analytics_aggregates() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_payment_analytics_aggregates() TO service_role;
-REVOKE EXECUTE ON FUNCTION public.promote_and_prune_bus_fee_revisions(INTEGER, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.publish_bus_fee_revision(INTEGER, TEXT, INTEGER, NUMERIC, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.cancel_pending_bus_fee_revision(UUID, INTEGER, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.claim_due_bus_fee_notifications(INTEGER, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.promote_and_prune_academic_policies(INTEGER) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.publish_academic_policy_immediate(INTEGER, INTEGER, TIMESTAMPTZ, JSONB, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.cancel_pending_academic_policy_revision(UUID, INTEGER, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.claim_due_academic_policy_notifications() FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.patch_system_config_non_fee(JSONB, TEXT) FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON public.system_settings TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.mark_notification_read(TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.mark_notification_read(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mark_notification_read(TEXT, TEXT) TO service_role;
+REVOKE ALL ON FUNCTION public.mark_notifications_read(TEXT[], TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mark_notifications_read(TEXT[], TEXT) TO service_role;
+-- All public settings reads go through server API routes (/api/settings/*) using service_role;
+-- revoking direct PostgREST access prevents anon from dumping internal cron markers & admin UIDs.
+REVOKE ALL ON public.system_settings FROM PUBLIC, anon, authenticated;
+
+-- ── 12b. IMMUTABLE PROOF TRIGGERS & AUTHORIZED AUDIT PII PSEUDONYMIZATION ────
+-- Follows the repository's existing transaction-local GUC pattern (itms.allow_policy_revision_maintenance /
+-- itms.allow_fee_revision_maintenance) rather than disabling triggers or changing session_replication_role.
+CREATE OR REPLACE FUNCTION public.guard_audit_events_immutable()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+    v_allow_pii TEXT := COALESCE(current_setting('itms.allow_audit_pii_pseudonymization', true), 'off');
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'audit_events records are strictly immutable (operation DELETE blocked)';
+    END IF;
+    -- Authorized PII pseudonymization ONLY (via public.pseudonymize_audit_events_pii):
+    -- Permits clearing actor_email, redacting actor_name to 'Pseudonymized', and stripping PII keys
+    -- from metadata while locking every forensic event identifier, timestamp, action, and target field.
+    IF TG_OP = 'UPDATE' AND v_allow_pii = 'on' THEN
+        IF NEW.id IS DISTINCT FROM OLD.id OR
+           NEW.action IS DISTINCT FROM OLD.action OR
+           NEW.category IS DISTINCT FROM OLD.category OR
+           NEW.severity IS DISTINCT FROM OLD.severity OR
+           NEW.summary IS DISTINCT FROM OLD.summary OR
+           NEW.actor_id IS DISTINCT FROM OLD.actor_id OR
+           NEW.actor_role IS DISTINCT FROM OLD.actor_role OR
+           NEW.target_type IS DISTINCT FROM OLD.target_type OR
+           NEW.target_id IS DISTINCT FROM OLD.target_id OR
+           NEW.target_name IS DISTINCT FROM OLD.target_name OR
+           NEW.created_at IS DISTINCT FROM OLD.created_at OR
+           NEW.actor_email IS NOT NULL OR
+           NEW.actor_name IS DISTINCT FROM 'Pseudonymized' THEN
+            RAISE EXCEPTION 'Authorized audit PII pseudonymization may only redact actor_email, actor_name, and metadata PII keys';
+        END IF;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'audit_events records are strictly immutable (operation % blocked)', TG_OP;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS trg_guard_audit_events_immutable ON public.audit_events;
+CREATE TRIGGER trg_guard_audit_events_immutable
+BEFORE UPDATE OR DELETE ON public.audit_events
+FOR EACH ROW EXECUTE FUNCTION public.guard_audit_events_immutable();
+
+-- Explicitly authorized service_role RPC for DPDP data minimization on aged audit_events PII
+-- without deleting forensic audit history or disabling immutability triggers.
+CREATE OR REPLACE FUNCTION public.pseudonymize_audit_events_pii(
+    p_older_than_days integer DEFAULT 365,
+    p_batch_limit integer DEFAULT 500
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+    v_days INTEGER := GREATEST(90, COALESCE(p_older_than_days, 365));
+    v_limit INTEGER := GREATEST(1, LEAST(COALESCE(p_batch_limit, 500), 2000));
+    v_count INTEGER := 0;
+BEGIN
+    PERFORM set_config('itms.allow_audit_pii_pseudonymization', 'on', true);
+    WITH target_rows AS (
+        SELECT id FROM public.audit_events
+        WHERE created_at < clock_timestamp() - make_interval(days => v_days)
+          AND (
+              actor_email IS NOT NULL
+              OR actor_name IS DISTINCT FROM 'Pseudonymized'
+              OR metadata ?| ARRAY['email', 'actor_email', 'phone', 'parent_phone', 'alt_phone', 'address', 'ip', 'ip_address', 'formData']
+          )
+        ORDER BY created_at ASC
+        LIMIT v_limit
+    )
+    UPDATE public.audit_events a
+    SET actor_email = NULL,
+        actor_name = 'Pseudonymized',
+        metadata = COALESCE(a.metadata, '{}'::jsonb)
+          - ARRAY['email', 'actor_email', 'phone', 'parent_phone', 'alt_phone', 'address', 'ip', 'ip_address', 'formData']
+          || jsonb_build_object('pii_pseudonymized_at', clock_timestamp())
+    FROM target_rows t
+    WHERE a.id = t.id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    PERFORM set_config('itms.allow_audit_pii_pseudonymization', 'off', true);
+    RETURN v_count;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.pseudonymize_audit_events_pii(integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.pseudonymize_audit_events_pii(integer, integer) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.guard_stop_dwell_logs_immutable()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'stop_dwell_logs records are immutable dispute proofs and cannot be deleted';
+    END IF;
+    -- On UPDATE: identity and arrival fields are strictly immutable; departed_at/dwell_seconds may only be finalized once
+    IF NEW.id IS DISTINCT FROM OLD.id OR
+       NEW.trip_id IS DISTINCT FROM OLD.trip_id OR
+       NEW.bus_id IS DISTINCT FROM OLD.bus_id OR
+       NEW.driver_id IS DISTINCT FROM OLD.driver_id OR
+       NEW.route_id IS DISTINCT FROM OLD.route_id OR
+       NEW.stop_id IS DISTINCT FROM OLD.stop_id OR
+       NEW.stop_name IS DISTINCT FROM OLD.stop_name OR
+       NEW.arrived_at IS DISTINCT FROM OLD.arrived_at OR
+       NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'Cannot mutate immutable stop_dwell_logs arrival or identity fields';
+    END IF;
+    -- Dwell duration accumulates forward while a stop stay is open and cannot decrease.
+    IF OLD.departed_at IS NULL AND NEW.dwell_seconds < OLD.dwell_seconds THEN
+        RAISE EXCEPTION 'stop_dwell_logs dwell_seconds must be monotonically non-decreasing while open';
+    END IF;
+    IF OLD.departed_at IS NOT NULL AND (
+       NEW.departed_at IS DISTINCT FROM OLD.departed_at OR
+       NEW.dwell_seconds IS DISTINCT FROM OLD.dwell_seconds
+    ) THEN
+        RAISE EXCEPTION 'Cannot alter finalized stop_dwell_logs departure timestamp or dwell_seconds';
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS trg_guard_stop_dwell_logs_immutable ON public.stop_dwell_logs;
+CREATE TRIGGER trg_guard_stop_dwell_logs_immutable
+BEFORE UPDATE OR DELETE ON public.stop_dwell_logs
+FOR EACH ROW EXECUTE FUNCTION public.guard_stop_dwell_logs_immutable();
 
 -- ── 13. MINIMAL REFERENCE SEEDS (IDEMPOTENT) ─────────────────────────────────
 INSERT INTO public.system_settings (key, value, updated_at, updated_by) VALUES

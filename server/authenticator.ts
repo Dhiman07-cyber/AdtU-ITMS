@@ -136,6 +136,27 @@ export async function authenticateSocket(request: IncomingMessage): Promise<Auth
       if (drvErr || !drvRow || (drvStatus !== 'active' && drvStatus !== 'reserved')) {
         return { authenticated: false, error: 'Driver account suspended or inactive' };
       }
+    } else if (role === 'student') {
+      // Enforce active student entitlement at WS handshake (blocks suspended/expired/soft-blocked reconnects)
+      const { data: stuRow, error: stuErr } = await supabase
+        .from('student_profiles')
+        .select('status, soft_block, valid_until')
+        .eq('uid', uid)
+        .maybeSingle();
+      if (stuErr || !stuRow) {
+        return { authenticated: false, error: 'Student profile unavailable' };
+      }
+      const stuStatus = String(stuRow.status || '').toLowerCase();
+      if (stuStatus !== 'active') {
+        return { authenticated: false, error: 'Student account suspended or inactive' };
+      }
+      const now = Date.now();
+      if (stuRow.soft_block && Date.parse(stuRow.soft_block) <= now) {
+        return { authenticated: false, error: 'Student transport pass is soft-blocked' };
+      }
+      if (!stuRow.soft_block && stuRow.valid_until && Date.parse(stuRow.valid_until) <= now) {
+        return { authenticated: false, error: 'Student transport pass has expired' };
+      }
     }
 
     const authResult: AuthResult = { authenticated: true, uid, role };

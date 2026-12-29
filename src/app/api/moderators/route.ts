@@ -39,46 +39,48 @@ export async function GET(request: NextRequest) {
     if (search && search.trim()) {
       const { getSupabaseServer } = await import('@/lib/supabase-server');
       const db = getSupabaseServer();
-      const escaped = search.trim().replace(/%/g, '\\%').replace(/_/g, '\\_');
-      const pattern = `%${escaped}%`;
-      const { data, error } = await db
-        .from('moderator_profiles')
-        .select('*')
-        .or(`full_name.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern},employee_id.ilike.${pattern},faculty.ilike.${pattern},team_name.ilike.${pattern}`)
-        .order('full_name', { ascending: true });
+      const sanitized = search.trim().replace(/[%_,().\\]/g, '');
+      if (sanitized) {
+        const pattern = `%${sanitized}%`;
+        const { data, error } = await db
+          .from('moderator_profiles')
+          .select('*')
+          .or(`full_name.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern},employee_id.ilike.${pattern},faculty.ilike.${pattern},team_name.ilike.${pattern}`)
+          .order('full_name', { ascending: true });
 
-      if (!error && data && data.length > 0) {
-        moderatorRows = data;
-      } else {
-        const term = search.trim().toLowerCase();
-        moderatorRows = moderatorRows.filter((row: any) =>
-          (row.fullName || row.name || '').toLowerCase().includes(term) ||
-          (row.email || '').toLowerCase().includes(term) ||
-          (row.phone || '').toLowerCase().includes(term) ||
-          (row.employeeId || '').toLowerCase().includes(term) ||
-          (row.faculty || '').toLowerCase().includes(term)
-        );
+        if (!error && data) {
+          moderatorRows = data;
+        } else {
+          const term = sanitized.toLowerCase();
+          moderatorRows = moderatorRows.filter((row: any) =>
+            (row.fullName || row.full_name || row.name || '').toLowerCase().includes(term) ||
+            (row.email || '').toLowerCase().includes(term) ||
+            (row.phone || '').toLowerCase().includes(term) ||
+            (row.employeeId || row.employee_id || '').toLowerCase().includes(term) ||
+            (row.faculty || '').toLowerCase().includes(term)
+          );
+        }
       }
     }
 
     const moderators: Moderator[] = moderatorRows.map((row: any) => ({
       id: row.uid,
-      name: row.fullName || row.name || '',
+      name: row.fullName || row.full_name || row.name || '',
       email: row.email || '',
       phone: row.phone || '',
-      alternatePhone: row.alternatePhone || '',
+      alternatePhone: row.alternatePhone || row.alt_phone || '',
       faculty: row.faculty || '',
-      assignedFaculty: row.assignedFaculty || row.faculty || '',
-      joinDate: row.joinDate || row.joiningDate || '',
-      joiningDate: row.joiningDate || row.joinDate || '',
-      profilePhotoUrl: row.profilePhotoUrl || '',
+      assignedFaculty: row.assignedFaculty || row.assigned_faculty || row.faculty || '',
+      joinDate: row.joinDate || row.joiningDate || row.joining_date || '',
+      joiningDate: row.joiningDate || row.joining_date || row.joinDate || '',
+      profilePhotoUrl: row.profilePhotoUrl || row.profile_photo_url || '',
       dob: row.dob || '',
-      aadharNumber: row.aadharNumber || '',
-      employeeId: row.employeeId || '',
+      aadharNumber: row.aadharNumber || row.aadhar_number || '',
+      employeeId: row.employeeId || row.employee_id || '',
       status: row.status || 'active',
       permissions: row.permissions || null,
-      permissionsUpdatedAt: row.permissionsUpdatedAt || null,
-      permissionsUpdatedBy: row.permissionsUpdatedBy || null,
+      permissionsUpdatedAt: row.permissionsUpdatedAt || row.permissions_updated_at || null,
+      permissionsUpdatedBy: row.permissionsUpdatedBy || row.permissions_updated_by || null,
     }));
 
     return NextResponse.json(moderators, { headers: rl.headers });

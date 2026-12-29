@@ -37,20 +37,41 @@ const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
+    const handleAppInstalled = () => {
+      setDeferredPrompt(null);
+      toast.success(`${appName} has been installed successfully.`);
+    };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, []);
+  }, [appName]);
 
   const handleDevInstall = async () => {
-    if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      await deferredPrompt.userChoice;
-      setDeferredPrompt(null);
+    if (typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches) {
+      toast.info(`${appName} is already installed on this device.`);
       return;
     }
-    toast.info('Dev installation prompt is not active in this browser session. Use your browser address bar or menu to install.');
+
+    if (deferredPrompt) {
+      try {
+        await deferredPrompt.prompt();
+        await deferredPrompt.userChoice;
+      } finally {
+        setDeferredPrompt(null);
+      }
+      return;
+    }
+
+    const isIOS = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
+    if (isIOS) {
+      toast.info(`To install ${appName}, tap the Share button in your browser and select "Add to Home Screen".`);
+      return;
+    }
+
+    toast.info(`To install ${appName}, open your browser menu and select "Install app" or "Add to Home screen".`);
   };
 
   const userRole = userData?.role || '';
@@ -198,7 +219,7 @@ const Footer = React.memo(function Footer({ className = '' }: FooterProps) {
                   onClick={handleDevInstall}
                   className="text-[10px] sm:text-xs text-slate-500 hover:text-slate-900 dark:text-[#9CA3AF] dark:hover:text-white underline underline-offset-4 transition-colors cursor-pointer"
                 >
-                  Dev ADTU ITMS installation
+                  Install {appName}
                 </button>
               </div>
             </div>

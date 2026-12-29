@@ -26,18 +26,18 @@ export async function GET(request: NextRequest) {
     // passing NaN to the DB query's LIMIT/OFFSET, which can cause a 500 or unbounded read.
     const rawLimit = parseInt(searchParams.get('limit') || String(DEFAULT_LIMIT), 10);
     const rawOffset = parseInt(searchParams.get('offset') || '0', 10);
-    const limit = Number.isNaN(rawLimit) ? DEFAULT_LIMIT : Math.min(rawLimit, MAX_LIMIT);
-    const offset = Number.isNaN(rawOffset) ? 0 : rawOffset;
+    const limit = Number.isNaN(rawLimit) ? DEFAULT_LIMIT : Math.max(1, Math.min(rawLimit, MAX_LIMIT));
+    const offset = Number.isNaN(rawOffset) ? 0 : Math.max(0, rawOffset);
 
     const search = searchParams.get('search') || searchParams.get('q');
 
     let applications: any[] = [];
 
-    if (search && search.trim()) {
+    const sanitizedSearch = search ? search.trim().replace(/[%_,().\\]/g, '') : '';
+    if (sanitizedSearch) {
       const { getSupabaseServer } = await import('@/lib/supabase-server');
       const db = getSupabaseServer();
-      const escaped = search.trim().replace(/%/g, '\\%').replace(/_/g, '\\_');
-      const pattern = `%${escaped}%`;
+      const pattern = `%${sanitizedSearch}%`;
       const { data, error } = await db
         .from('applications')
         .select('*')

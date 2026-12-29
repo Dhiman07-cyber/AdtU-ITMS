@@ -3,11 +3,29 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ============================================================================
-    // MIGRATED TO SUPABASE POSTGRESQL — CLIENT ACCESS BLOCKED
-    // All identity, application, fleet, tracking, notification, and payment
-    // domain collections have been migrated to Supabase PostgreSQL.
-    // Direct client access via Firebase Client SDK is blocked to protect quota.
-    // Server-side Firebase Admin SDK bypasses these security rules automatically.
+    // ASSUMED DATA MODEL & ACCESS ARCHITECTURE (PRE-ALPHA PRODUCTION FREEZE)
+    // ============================================================================
+    // Client-side Firestore SDK is completely disabled in this application
+    // (`src/lib/firebase.ts` initializes Firebase App + Auth only; `db = null`).
+    //
+    // - Primary domain data (identity, fleet, routes, applications, payments,
+    //   trips, notifications, audit logs, and active `system_settings`) lives in
+    //   Supabase PostgreSQL.
+    // - Active Firestore-exclusive collections (`feedback` [singular] and
+    //   `bus_issues`) are accessed exclusively from trusted server-side API
+    //   routes using the Firebase Admin SDK (`src/lib/firebase-admin.ts`), which
+    //   enforces authentication, role, suspension, schema, and rate-limit checks
+    //   and bypasses these client security rules automatically:
+    //     * Collection `feedback`: id, user_id, name, email (PII), role, message,
+    //       created_at, read, read_at, read_by, auto_delete_at, profile_url,
+    //       bus_id, bus_plate, forwarded (`src/lib/feedback-utils.ts`).
+    //     * Collection `bus_issues`: busId, title, description, severity,
+    //       driverUid, driverName, status, createdAt, updatedAt
+    //       (`src/app/api/report-bus-issue/route.ts`).
+    //
+    // Therefore, ALL direct client and Firestore REST API reads and writes are
+    // unconditionally denied (`allow read, write: if false;`) across every
+    // collection and via the recursive catch-all deny rule.
     // ============================================================================
 
     // Identity Collections (Migrated to Supabase Pg)
@@ -92,31 +110,41 @@ service cloud.firestore {
     }
 
     // ============================================================================
-    // FIRESTORE EXCLUSIVE COLLECTIONS (Settings & User Feedback)
+    // SERVER-ONLY & LEGACY FIRESTORE COLLECTIONS — CLIENT ACCESS BLOCKED
+    // Client-side Firestore SDK is disabled (`src/lib/firebase.ts` sets db = null).
+    // Server-side Firebase Admin SDK bypasses these security rules automatically.
+    // - settings / config: Active settings live in Supabase PostgreSQL
+    //   `system_settings`. Blocking client reads prevents any external Google
+    //   user authenticated via `/login` from reading legacy Firestore documents
+    //   through the Firestore REST API.
+    // - feedback (singular) & bus_issues: Accessed exclusively server-side via
+    //   Firebase Admin SDK (`/api/feedback`, `/api/report-bus-issue`), where
+    //   role, suspension, schema, and rate-limit checks are enforced.
+    // - feedbacks (legacy plural): Unused collection; client access blocked to
+    //   prevent unbounded client writes bypassing `/api/feedback` validation.
     // ============================================================================
 
     match /settings/{settingId} {
-      allow read: if request.auth != null;
-      allow write: if false;
+      allow read, write: if false;
     }
 
     match /config/{configId} {
-      allow read: if request.auth != null;
-      allow write: if false;
+      allow read, write: if false;
+    }
+
+    match /feedback/{feedbackId} {
+      allow read, write: if false;
     }
 
     match /feedbacks/{feedbackId} {
-      // F-DB-09: Enforce strict user ownership on client reads and creates
-      allow read: if request.auth != null && resource.data.user_id == request.auth.uid;
-      allow create: if request.auth != null
-        && request.resource.data.user_id == request.auth.uid
-        && request.resource.data.keys().hasAll(['user_id', 'message'])
-        && request.resource.data.message is string
-        && request.resource.data.message.size() <= 5000;
-      allow update, delete: if false;
+      allow read, write: if false;
     }
 
-    // F-P3-05: Explicit catch-all deny for any unlisted collection
+    match /bus_issues/{issueId} {
+      allow read, write: if false;
+    }
+
+    // F-P3-05: Explicit catch-all deny for any unlisted collection or subcollection
     match /{document=**} {
       allow read, write: if false;
     }

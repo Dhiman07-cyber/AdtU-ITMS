@@ -54,6 +54,7 @@ vi.mock('@/lib/security/encryption.service', () => ({
 }));
 
 vi.mock('@/lib/security/api-security', () => ({
+  getClientIp: vi.fn(() => '127.0.0.1'),
   withSecurity: (handler: any) => (req: any) => {
     const queryBody: Record<string, string> = {};
     req?.nextUrl?.searchParams?.forEach((v: string, k: string) => {
@@ -78,6 +79,7 @@ vi.mock('@/lib/security/api-auth', () => ({
 
 vi.mock('@/lib/security/rate-limiter', () => ({
   RateLimits: { READ: {}, WRITE: {}, PAYMENT: {} },
+  applyRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 100, resetIn: 60000, headers: {} }),
   checkRateLimitDistributed: vi.fn().mockResolvedValue({ allowed: true }),
 }));
 

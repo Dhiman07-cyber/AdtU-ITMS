@@ -76,6 +76,8 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
   const { addToast } = useToast();
 
   const [sending, setSending] = useState(false);
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const [targetType, setTargetType] = useState<TargetType>('all_users');
   const [targetRole, setTargetRole] = useState<UserRole | undefined>();
   const [selectedBuses, setSelectedBuses] = useState<string[]>([]);
@@ -390,10 +392,12 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || sending) return;
     if (!title || !message) {
       addToast('Please fill title and message', 'error');
       return;
     }
+    submittingRef.current = true;
     setSending(true);
 
     try {
@@ -406,8 +410,15 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
         onSuccess?.();
         onClose();
       } else {
+        if (!idempotencyKeyRef.current) {
+          idempotencyKeyRef.current =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `notif-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        }
         const token = await currentUser?.getIdToken();
-        const expiryTimestamp = new Date(`${expiryDate}T${expiryTime}`).getTime();
+        const parsedExpiry = new Date(`${expiryDate}T${expiryTime}`).getTime();
+        const expiryTimestamp = Number.isFinite(parsedExpiry) ? parsedExpiry : undefined;
         const response = await fetch('/api/notifications/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
@@ -421,11 +432,13 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
             targetRouteIds: notificationType === 'dropoff' ? undefined : (targetType === 'route_based' ? selectedRoutes : undefined),
             targetUserIds: notificationType === 'dropoff' ? undefined : (targetType === 'specific_users' ? selectedUsers : undefined),
             expiryAt: expiryTimestamp,
-            sendToAllRoles: notificationType === 'dropoff' && dropoffTargetRole === 'all' && userRole !== 'driver'
+            sendToAllRoles: notificationType === 'dropoff' && dropoffTargetRole === 'all' && userRole !== 'driver',
+            idempotencyKey: idempotencyKeyRef.current,
           })
         });
         const result = await response.json();
         if (result.success) {
+          idempotencyKeyRef.current = null;
           addToast('Broadcast sent successfully!', 'success');
           resetForm();
           onSuccess?.();
@@ -433,7 +446,10 @@ export default function NotificationFormV2({ open, onClose, onSuccess, mode = 'c
         } else addToast(result.error || 'Failed to send', 'error');
       }
     } catch (error) { addToast('Operation failed', 'error'); }
-    finally { setSending(false); }
+    finally {
+      submittingRef.current = false;
+      setSending(false);
+    }
   };
 
   return (

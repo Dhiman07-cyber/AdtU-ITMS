@@ -142,7 +142,7 @@ export const POST = withSecurity<RollbackBody>(
     } catch (error: any) {
       console.error('Rollback failed:', error);
       return NextResponse.json(
-        { success: false, error: error.message || 'Rollback failed' },
+        { success: false, error: 'Rollback failed' },
         { status: 500 }
       );
     }

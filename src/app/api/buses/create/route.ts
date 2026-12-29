@@ -1,45 +1,28 @@
-import { createBus,getBusById } from '@/domains/fleet';
-import { getUserById } from '@/domains/identity';
+import { createBus, getBusById, invalidateBusCache } from '@/domains/fleet';
 import * as routeService from '@/domains/route';
-import { adminAuth } from '@/lib/firebase-admin';
+import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
-import { headers } from 'next/headers';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
+import { isValidBusShift, normalizeShift } from '@/lib/utils/shift-utils';
 import { NextResponse } from 'next/server';
 
 /**
- * Create Bus API - PostgreSQL-backed
+ * Create Bus API - PostgreSQL-backed (hardened H-5)
  */
 export async function POST(request: Request) {
   try {
-    // Verify authentication
-    const headersList = await headers();
-    const authHeader = headersList.get('authorization') || headersList.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
+    const auth = await verifyApiAuth(request, ['admin', 'moderator']);
+    if (!auth.authenticated) return auth.response;
 
-    const token = authHeader.substring(7);
-    const decodedToken = await adminAuth.verifyIdToken(token);
-
-    // Check permissions in PostgreSQL (canonical source of truth)
-    const user = await getUserById(decodedToken.uid);
-    if (!user || !['admin', 'moderator'].includes(user.role)) {
-      return NextResponse.json(
-        { success: false, error: 'Forbidden: Admin or Moderator access required' },
-        { status: 403 }
-      );
-    }
-
-    const permissionDenied = await requireModeratorPermission(
-      { uid: user.id || decodedToken.uid, role: user.role } as any,
-      'buses',
-      'canAdd'
-    );
+    const permissionDenied = await requireModeratorPermission(auth, 'buses', 'canAdd');
     if (permissionDenied) return permissionDenied;
 
-    // Parse request body
-    const busData = await request.json();
+    const rl = await applyRateLimit(createRateLimitId(auth.uid, 'buses-create'), RateLimits.CREATE);
+    if (!rl.allowed) {
+      return NextResponse.json({ success: false, error: 'Too many requests' }, { status: 429, headers: rl.headers });
+    }
 
+    const busData = await request.json();
     const {
       busId,
       busNumber,
@@ -47,28 +30,36 @@ export async function POST(request: Request) {
       routeId,
       status = 'active',
       shift,
-      load
-    } = busData;
+    } = busData || {};
 
-    // Validate required fields
-    if (!busId || !busNumber || !capacity || !routeId || !shift) {
-      return NextResponse.json({
-        success: false,
-        error: 'Missing required fields'
-      }, { status: 400 });
+    if (!busId || !busNumber || capacity === undefined || !routeId || !shift) {
+      return NextResponse.json({ success: false, error: 'Missing required fields' }, { status: 400 });
     }
 
-    // Check if bus ID already exists in PostgreSQL
-    const existingBus = await getBusById(busId);
+    const parsedCapacity = Number(capacity);
+    if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1 || parsedCapacity > 200) {
+      return NextResponse.json({ success: false, error: 'Capacity must be an integer between 1 and 200.' }, { status: 400 });
+    }
+
+    const normalizedShift = normalizeShift(String(shift));
+    if (!normalizedShift || !isValidBusShift(normalizedShift)) {
+      return NextResponse.json({ success: false, error: 'Shift must be Morning, Evening, or Both.' }, { status: 400 });
+    }
+
+    const allowedStatuses = new Set(['active', 'inactive', 'maintenance', 'enroute', 'idle']);
+    const rawStatus = String(status).toLowerCase();
+    const mappedStatus = rawStatus === 'under-maintenance' ? 'maintenance' : rawStatus;
+    const normalizedStatus = (allowedStatuses.has(mappedStatus) ? mappedStatus : 'active') as 'active' | 'inactive' | 'maintenance' | 'enroute' | 'idle';
+
+    const existingBus = await getBusById(String(busId).trim());
     if (existingBus) {
       return NextResponse.json({
         success: false,
-        error: `Bus ID ${busId} already exists.`
-      }, { status: 400 });
+        error: `Bus ID ${busId} already exists.`,
+      }, { status: 409 });
     }
 
-    // Fetch complete route data for denormalization from PostgreSQL
-    const routeData = await routeService.getById(routeId);
+    const routeData = await routeService.getById(String(routeId).trim());
     if (!routeData) {
       return NextResponse.json(
         { success: false, error: `Route ${routeId} not found. Please create the route first.` },
@@ -76,44 +67,31 @@ export async function POST(request: Request) {
       );
     }
 
-    // Parse Load Data
-    const morningCount = load?.morningCount ? parseInt(load.morningCount) : 0;
-    const eveningCount = load?.eveningCount ? parseInt(load.eveningCount) : 0;
-    const initialLoad = {
-      morningCount: isNaN(morningCount) ? 0 : morningCount,
-      eveningCount: isNaN(eveningCount) ? 0 : eveningCount
-    };
-
-    // Calculate Current Members
-    const currentMembers = initialLoad.morningCount + initialLoad.eveningCount;
-
-    // Create bus in PostgreSQL (canonical source of truth)
+    // H-5 FIX: Never accept caller-supplied load counts on new bus creation (always starts at 0)
     await createBus({
-      id: busId,
-      busId: busId,
-      busNumber: busNumber,
-      capacity: parseInt(capacity),
-      currentMembers: currentMembers,
-      routeId: routeId,
+      id: String(busId).trim(),
+      busId: String(busId).trim(),
+      busNumber: String(busNumber).trim(),
+      capacity: parsedCapacity,
+      currentMembers: 0,
+      routeId: String(routeId).trim(),
       routeName: routeData.routeName,
-      shift: shift,
-      status: status,
-      morningLoad: initialLoad.morningCount,
-      eveningLoad: initialLoad.eveningCount,
+      shift: normalizedShift,
+      status: normalizedStatus,
+      morningLoad: 0,
+      eveningLoad: 0,
     });
 
-    const { invalidateBusCache } = await import('@/domains/fleet');
     invalidateBusCache();
-    invalidateBusCache(busId);
+    invalidateBusCache(String(busId).trim());
     const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
     return NextResponse.json({
       success: true,
       message: 'Bus created successfully',
-      busId: busId
-    });
-
+      busId: String(busId).trim(),
+    }, { headers: rl.headers });
   } catch (error: any) {
     console.error('❌ Error creating bus:', error);
     return NextResponse.json(

@@ -96,51 +96,105 @@ function parseUrl(urlStr?: string): { host: string; port: number; tls: boolean; 
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// RESP subscription message parser (minimal — only handles 'message' arrays)
+// RESP2 subscription message parser
 // ──────────────────────────────────────────────────────────────────────────────
 
-function parseSubData(buf: Buffer, handlers: Set<(uid: string) => void>): Buffer {
+const MAX_SUB_BUFFER_BYTES = 64 * 1024;
+
+/**
+ * Parse one RESP2 scalar element (bulk string '$', integer ':', simple string '+', error '-').
+ * Returns `{ value, nextPos }` if complete, or `null` if more bytes are needed.
+ */
+function parseRespElement(buf: Buffer, pos: number): { value: string; nextPos: number } | null {
+  if (pos >= buf.length) return null;
+  const prefix = buf[pos];
+
+  // Bulk string: $<len>\r\n<bytes>\r\n (or $-1\r\n for null)
+  if (prefix === 0x24) {
+    const crlf = buf.indexOf('\r\n', pos);
+    if (crlf === -1) return null;
+    const len = parseInt(buf.toString('utf8', pos + 1, crlf), 10);
+    if (!Number.isFinite(len)) return { value: '', nextPos: crlf + 2 };
+    if (len < 0) return { value: '', nextPos: crlf + 2 };
+    const end = crlf + 2 + len;
+    if (end + 2 > buf.length) return null;
+    return { value: buf.toString('utf8', crlf + 2, end), nextPos: end + 2 };
+  }
+
+  // Integer ':', Simple string '+', Error '-'
+  if (prefix === 0x3a || prefix === 0x2b || prefix === 0x2d) {
+    const crlf = buf.indexOf('\r\n', pos);
+    if (crlf === -1) return null;
+    return { value: buf.toString('utf8', pos + 1, crlf), nextPos: crlf + 2 };
+  }
+
+  return null;
+}
+
+/**
+ * Parse incoming RESP2 frames from a subscribed Redis socket.
+ * Properly consumes SUBSCRIBE acknowledgements (`*3\r\n$9\r\nsubscribe\r\n$...\r\n:1\r\n`),
+ * AUTH replies (`+OK\r\n`), PONGs, and pub/sub `message` frames without deadlocking.
+ */
+export function parseSubData(buf: Buffer, handlers: Set<(uid: string) => void>): Buffer {
   let offset = 0;
   while (offset < buf.length) {
-    // Scan for a RESP array '*'
-    if (buf[offset] !== 0x2a) {
-      const next = buf.indexOf(0x2a, offset + 1);
-      if (next === -1) return Buffer.alloc(0);
-      offset = next;
+    const prefix = buf[offset];
+
+    // Consume non-array top-level RESP frames (+OK, -ERR, :int, $bulk) cleanly
+    if (prefix !== 0x2a) {
+      if (prefix === 0x2b || prefix === 0x2d || prefix === 0x3a || prefix === 0x24) {
+        const elem = parseRespElement(buf, offset);
+        if (!elem) break;
+        offset = elem.nextPos;
+        continue;
+      }
+      // Unexpected framing byte: resync to next RESP frame boundary
+      const nextArray = buf.indexOf(0x2a, offset + 1);
+      if (nextArray === -1) return Buffer.alloc(0);
+      offset = nextArray;
       continue;
     }
+
     const crlf1 = buf.indexOf('\r\n', offset);
     if (crlf1 === -1) break;
     const numElems = parseInt(buf.toString('utf8', offset + 1, crlf1), 10);
-    if (numElems !== 3) {
-      // skip — subscribe ack is *3 too; we rely on the first element being 'message'
+    if (!Number.isFinite(numElems) || numElems <= 0) {
       offset = crlf1 + 2;
       continue;
     }
-    // parse 3 bulk strings
+
+    // Parse all `numElems` elements of this RESP array so non-message frames
+    // (including SUBSCRIBE acks whose 3rd element is a RESP integer `:1`) advance `offset`.
     let pos = crlf1 + 2;
     const parts: string[] = [];
-    let ok = true;
-    for (let i = 0; i < 3; i++) {
-      if (pos >= buf.length || buf[pos] !== 0x24) { ok = false; break; }
-      const lCrlf = buf.indexOf('\r\n', pos);
-      if (lCrlf === -1) { ok = false; break; }
-      const len = parseInt(buf.toString('utf8', pos + 1, lCrlf), 10);
-      const end = lCrlf + 2 + len;
-      if (end + 2 > buf.length) { ok = false; break; }
-      parts.push(buf.toString('utf8', lCrlf + 2, end));
-      pos = end + 2;
+    let complete = true;
+    for (let i = 0; i < numElems; i++) {
+      const elem = parseRespElement(buf, pos);
+      if (!elem) {
+        complete = false;
+        break;
+      }
+      parts.push(elem.value);
+      pos = elem.nextPos;
     }
-    if (!ok) break;
+
+    if (!complete) break;
     offset = pos;
-    if (parts[0] === 'message') {
+
+    if (parts.length >= 3 && parts[0] === 'message') {
       const uid = parts[2];
       for (const h of handlers) {
         try { h(uid); } catch { /* swallow */ }
       }
     }
   }
-  return buf.subarray(offset) as Buffer;
+  const remaining = buf.subarray(offset) as Buffer;
+  // Bound residual buffer to prevent unbounded memory growth on malformed streams
+  if (remaining.length > MAX_SUB_BUFFER_BYTES) {
+    return Buffer.alloc(0);
+  }
+  return remaining;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -156,14 +210,31 @@ function connectPub(state: BridgeState): void {
     : net.createConnection({ host: state.host, port: state.port });
 
   const connectEvent = state.tls ? 'secureConnect' : 'connect';
+  let authPending = Boolean(state.password);
+
+  // Drain all Redis responses so the socket never stalls in paused mode or hits output buffer limits
+  sock.on('data', (chunk: Buffer) => {
+    if (!authPending) return;
+    const text = chunk.toString('utf8');
+    if (text.includes('+OK')) {
+      authPending = false;
+      state.pubReady = true;
+    } else if (text.includes('-WRONGPASS') || text.includes('-NOAUTH') || text.includes('-ERR')) {
+      authPending = false;
+      state.pubReady = false;
+      console.error('[role-cache] Redis publisher AUTH failed');
+      sock.destroy();
+    }
+  });
 
   sock.on(connectEvent, () => {
-    state.pubReady = true;
     if (state.password) {
       const authCmd = (state.username && state.username !== 'default')
         ? ['AUTH', state.username, state.password]
         : ['AUTH', state.password];
       sock.write(encodeCommand(authCmd));
+    } else {
+      state.pubReady = true;
     }
   });
 
@@ -189,20 +260,37 @@ function connectSub(state: BridgeState): void {
     : net.createConnection({ host: state.host, port: state.port });
 
   const connectEvent = state.tls ? 'secureConnect' : 'connect';
+  let authPending = Boolean(state.password);
 
   sock.on(connectEvent, () => {
-    state.subReady = true;
     if (state.password) {
       const authCmd = (state.username && state.username !== 'default')
         ? ['AUTH', state.username, state.password]
         : ['AUTH', state.password];
       sock.write(encodeCommand(authCmd));
+    } else {
+      state.subReady = true;
+      sock.write(encodeCommand(['SUBSCRIBE', ROLE_INVALIDATE_CHANNEL, ROLE_INVALIDATE_CHANNEL_ALT]));
     }
-    sock.write(encodeCommand(['SUBSCRIBE', ROLE_INVALIDATE_CHANNEL, ROLE_INVALIDATE_CHANNEL_ALT]));
   });
 
   let buf: Buffer = Buffer.alloc(0);
   sock.on('data', (chunk: Buffer) => {
+    if (authPending) {
+      const text = chunk.toString('utf8');
+      if (text.includes('-WRONGPASS') || text.includes('-NOAUTH')) {
+        authPending = false;
+        state.subReady = false;
+        console.error('[role-cache] Redis subscriber AUTH failed');
+        sock.destroy();
+        return;
+      }
+      if (text.includes('+OK')) {
+        authPending = false;
+        state.subReady = true;
+        sock.write(encodeCommand(['SUBSCRIBE', ROLE_INVALIDATE_CHANNEL, ROLE_INVALIDATE_CHANNEL_ALT]));
+      }
+    }
     buf = Buffer.concat([buf, chunk]);
     buf = parseSubData(buf, state.invalidationHandlers);
   });
@@ -227,6 +315,7 @@ function scheduleReconnect(state: BridgeState): void {
     if (!state.pubReady) connectPub(state);
     if (!state.subReady) connectSub(state);
   }, RECONNECT_DELAY_MS);
+  state.reconnectTimer.unref();
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

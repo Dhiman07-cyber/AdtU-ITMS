@@ -33,6 +33,7 @@ import { useAuth } from '@/contexts/auth-context';
 import { useAppName } from '@/hooks/useAppName';
 import { useToast } from '@/contexts/toast-context';
 import { useDebouncedStorage } from '@/hooks/useDebouncedStorage';
+import { useUnsavedChangesWarning } from '@/hooks/useUnsavedChangesWarning';
 import {
 	type CapacityCheckResult
 } from '@/lib/bus-capacity-checker';
@@ -108,7 +109,7 @@ const dataUrlToFile = (dataUrl: string, fallbackName: string): File => {
 };
 
 function ApplicationFormContent() {
-  const { currentUser, userData, loading, hasPendingApp, signOut } = useAuth();
+  const { currentUser, userData, loading, needsApplication, hasPendingApp, signOut } = useAuth();
   const appName = useAppName();
   const router = useRouter();
   const pathname = usePathname();
@@ -162,7 +163,8 @@ function ApplicationFormContent() {
       paymentReference: '',
       paymentEvidenceUrl: ''
     },
-    declarationAccepted: false
+    declarationAccepted: false,
+    parentalConsentAccepted: false
   });
 
   // Form state - deterministic on SSR & first client render; hydrated from localStorage in useEffect below.
@@ -287,6 +289,7 @@ function ApplicationFormContent() {
           ...defaultData,
           ...parsed,
           declarationAccepted: false,
+          parentalConsentAccepted: false,
           email: currentUser?.email || parsed.email || '',
           sessionInfo: {
             ...defaultData.sessionInfo,
@@ -340,6 +343,9 @@ function ApplicationFormContent() {
 
 
   const [isSubmitted, setIsSubmitted] = useState(false);
+
+  // Warn before tab close when un-uploaded files or active submission would be lost
+  useUnsavedChangesWarning(!isSubmitted && Boolean(profilePhotoFile || receiptFile || submitting));
   const [existingApplication, setExistingApplication] = useState<any>(null);
   const [rejectedNotice, setRejectedNotice] = useState<{ reason: string; rejectedAt?: string | null } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -549,15 +555,15 @@ function ApplicationFormContent() {
       return;
     }
 
-    // Stamp the lightweight applicant hint so cold opens on `/` jump straight
-    // back to `/apply/form` before first paint.
-    if (currentUser && !userData?.role && !isSubmitted) {
+    // Stamp the lightweight applicant hint ONLY when auth confirmed the user
+    // needs to apply or has a pending application (never on transient null userData).
+    if (currentUser && !userData?.role && !isSubmitted && (needsApplication || hasPendingApp)) {
       try {
         localStorage.setItem('adtu_bus_needs_app', '1');
         localStorage.setItem('adtu_bus_session_hint', 'apply');
       } catch {}
     }
-  }, [loading, currentUser, userData, router, isSubmitted]);
+  }, [loading, currentUser, userData, router, isSubmitted, needsApplication, hasPendingApp]);
 
   // Safety net: never leave the page stuck on the status-checking skeleton
   // even if Firebase Auth / IndexedDB or getIdToken stalls after pull-to-refresh.
@@ -686,7 +692,13 @@ function ApplicationFormContent() {
 
       if (deadlineRes.ok) {
         const deadlineData = await deadlineRes.json();
-        const cycles = Array.isArray(deadlineData.cycles) ? deadlineData.cycles : [];
+        const rawCycles = Array.isArray(deadlineData.cycles) ? deadlineData.cycles : [];
+        const currentCycleYear = Number(deadlineData.currentCycleStartYear);
+        // Exclude already-expired past cycles from fresh applicant selection so new students
+        // cannot accidentally pay for an expired session.
+        const cycles = Number.isInteger(currentCycleYear)
+          ? rawCycles.filter((cycle: any) => Number(cycle.cycleStartYear) >= currentCycleYear)
+          : rawCycles;
         cyclePoliciesRef.current.clear();
         cycles.forEach((cycle: any) => {
           cyclePoliciesRef.current.set(Number(cycle.cycleStartYear), cycle.policy);
@@ -694,7 +706,7 @@ function ApplicationFormContent() {
         setAvailableAcademicCycles(cycles.map((cycle: any) => ({
           cycleStartYear: Number(cycle.cycleStartYear), revision: Number(cycle.revision),
         })));
-        const current = cycles.find((cycle: any) => Number(cycle.cycleStartYear) === Number(deadlineData.currentCycleStartYear));
+        const current = cycles.find((cycle: any) => Number(cycle.cycleStartYear) === currentCycleYear);
         if (current) {
           setDeadlineConfig(current.policy);
           setFormData((previous) => {
@@ -1243,6 +1255,7 @@ function ApplicationFormContent() {
         setFormData(prev => ({
           ...prev,
           declarationAccepted: false,
+          parentalConsentAccepted: false,
           fullName: '',
           gender: '',
           dob: '',
@@ -1444,7 +1457,8 @@ function ApplicationFormContent() {
         paymentEvidenceUrl: '',
         paymentReference: ''
       },
-      declarationAccepted: false
+      declarationAccepted: false,
+      parentalConsentAccepted: false
     });
 
     // Clear all related state
@@ -1516,7 +1530,8 @@ function ApplicationFormContent() {
           feeEstimate: 0
         },
         paymentInfo: currentPaymentInfo, // Key: Preserve this!
-        declarationAccepted: false
+        declarationAccepted: false,
+        parentalConsentAccepted: false
       });
 
       // Reset most state, but KEEP payment state
@@ -1568,6 +1583,23 @@ function ApplicationFormContent() {
     if (!formData.declarationAccepted) {
       showToast('Please accept the declaration first', 'error');
       return;
+    }
+
+    // DPDP Act 2023 § 9: Client preflight for minor (<18) parental consent
+    if (formData.dob) {
+      const birth = new Date(formData.dob);
+      if (!Number.isNaN(birth.getTime())) {
+        const today = new Date();
+        let years = today.getFullYear() - birth.getFullYear();
+        const mDiff = today.getMonth() - birth.getMonth();
+        if (mDiff < 0 || (mDiff === 0 && today.getDate() < birth.getDate())) {
+          years--;
+        }
+        if (years < 18 && !formData.parentalConsentAccepted) {
+          showToast('Parent / Guardian Consent is required for applicants under 18 (DPDP Act).', 'error');
+          return;
+        }
+      }
     }
 
     // CRITICAL: Re-validate form data before final submission

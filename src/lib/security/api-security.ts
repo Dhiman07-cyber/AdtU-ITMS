@@ -178,49 +178,53 @@ async function safeParseBody(request: Request): Promise<any> {
  * 8. Call the handler
  * 9. Catch and sanitize errors
  */
-function getAllowedOriginHosts(): Set<string> {
-    const hosts = new Set<string>();
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL;
-    if (appUrl) {
-        try { hosts.add(new URL(appUrl).host); } catch {}
-    }
-    if (process.env.VERCEL_URL) {
-        try { hosts.add(new URL(`https://${process.env.VERCEL_URL}`).host); } catch {}
-    }
-    if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-        try { hosts.add(new URL(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`).host); } catch {}
-    }
+function getAllowedOrigins(): Set<string> {
+    const origins = new Set<string>();
+    const addOrigin = (raw?: string) => {
+        if (!raw) return;
+        try {
+            const parsed = new URL(raw.includes('://') ? raw : `https://${raw}`);
+            origins.add(`${parsed.protocol}//${parsed.host}`.toLowerCase());
+        } catch {}
+    };
+    addOrigin(process.env.NEXT_PUBLIC_APP_URL);
+    if (process.env.VERCEL_URL) addOrigin(`https://${process.env.VERCEL_URL}`);
+    if (process.env.VERCEL_PROJECT_PRODUCTION_URL) addOrigin(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
     if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
-        hosts.add('localhost:3000');
-        hosts.add('127.0.0.1:3000');
+        origins.add('http://localhost:3000');
+        origins.add('http://127.0.0.1:3000');
     }
     const explicit = (process.env.ALLOWED_ORIGINS || '')
         .split(',')
         .map(s => s.trim())
         .filter(Boolean);
     for (const o of explicit) {
-        try { hosts.add(new URL(o).host); } catch { hosts.add(o); }
+        addOrigin(o);
     }
-    return hosts;
+    return origins;
 }
 
 export function isOriginAllowed(origin: string): boolean {
     if (!origin) return false;
     try {
         const parsed = new URL(origin);
-        const host = parsed.host;
-        const hostname = parsed.hostname;
+        const hostname = parsed.hostname.toLowerCase();
+        const exactOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
 
         // In development / test, allow localhost/127.0.0.1 on any port and dev tunnels
         if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
-            if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
-            if (hostname.endsWith('.devtunnels.ms') || hostname.endsWith('.ngrok-free.app')) return true;
+            if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+                (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1')) {
+                return true;
+            }
+            if (parsed.protocol === 'https:' &&
+                (hostname.endsWith('.devtunnels.ms') || hostname.endsWith('.ngrok-free.app'))) {
+                return true;
+            }
         }
 
-        const allowedHosts = getAllowedOriginHosts();
-        if (allowedHosts.has(host) || allowedHosts.has(hostname)) return true;
-
-        return false;
+        // Strict full-origin match (scheme + host + port) — blocks http:// downgrade & alternate-port CORS reflection
+        return getAllowedOrigins().has(exactOrigin);
     } catch {
         return false;
     }
@@ -251,18 +255,21 @@ export function withSecurity<T = any>(
 
         // ── Cross-Origin Preflight (OPTIONS) ──
         if (method === 'OPTIONS') {
-            const origin = request.headers.get('origin') || '*';
-            const allowed = isOriginAllowed(origin);
-            const allowOrigin = allowed && origin !== '*' ? origin : (origin === '*' ? '*' : '');
+            const origin = request.headers.get('origin');
+            const allowed = origin ? isOriginAllowed(origin) : false;
+            const headers: Record<string, string> = {
+                'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, Accept, Pragma, Cache-Control',
+                'Access-Control-Max-Age': '86400',
+                'Vary': 'Origin',
+            };
+            if (allowed && origin) {
+                headers['Access-Control-Allow-Origin'] = origin;
+                headers['Access-Control-Allow-Credentials'] = 'true';
+            }
             return new NextResponse(null, {
-                status: 204,
-                headers: {
-                    'Access-Control-Allow-Origin': allowOrigin || '*',
-                    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, Accept, Pragma, Cache-Control',
-                    'Access-Control-Allow-Credentials': 'true',
-                    'Access-Control-Max-Age': '86400',
-                },
+                status: allowed || !origin ? 204 : 403,
+                headers,
             });
         }
 
@@ -349,17 +356,15 @@ export function withSecurity<T = any>(
                             name: resolved.name,
                         };
                     } catch (error: any) {
-                        if (!optionalAuth) {
-                            const isExpired = error?.code === 'auth/id-token-expired';
-                            return NextResponse.json(
-                                {
-                                    success: false,
-                                    error: isExpired ? 'Session expired. Please sign in again.' : 'Invalid authentication token',
-                                    requestId
-                                },
-                                { status: 401 }
-                            );
-                        }
+                        const isExpired = error?.code === 'auth/id-token-expired';
+                        return NextResponse.json(
+                            {
+                                success: false,
+                                error: isExpired ? 'Session expired. Please sign in again.' : 'Invalid authentication token',
+                                requestId
+                            },
+                            { status: 401 }
+                        );
                     }
                 }
 
@@ -405,7 +410,7 @@ export function withSecurity<T = any>(
 
             // ── 5. Rate limiting ──
             const limiterKey = rateLimitKey || url;
-            const rateLimitId = skipAuth
+            const rateLimitId = (skipAuth || !auth.uid)
                 ? `ip:${ip}:${limiterKey}`
                 : createRateLimitId(auth.uid, limiterKey);
 
@@ -512,9 +517,11 @@ export function withCronSecurity(
             const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
             const providedSecret = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : '';
 
-            // SECURITY: Use timing-safe comparison to prevent timing attacks
-            const secretsMatch = providedSecret.length === cronSecret.length &&
-                crypto.timingSafeEqual(Buffer.from(providedSecret), Buffer.from(cronSecret));
+            // SECURITY: Compare UTF-8 Buffer lengths before timingSafeEqual (prevents RangeError on multibyte headers)
+            const providedBuf = Buffer.from(providedSecret, 'utf8');
+            const expectedBuf = Buffer.from(cronSecret, 'utf8');
+            const secretsMatch = providedBuf.length === expectedBuf.length &&
+                crypto.timingSafeEqual(providedBuf, expectedBuf);
 
             if (!secretsMatch) {
                 console.warn(`[${requestId}] Unauthorized cron request`);

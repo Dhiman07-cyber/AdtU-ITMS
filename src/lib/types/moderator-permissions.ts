@@ -31,6 +31,7 @@ export interface ModeratorPermissions {
     canDelete: boolean;
     canRevoke?: boolean;   // Revoke / restore driver access
     canReassign: boolean;  // Driver reassignment (driver-assignment)
+    canManagePickupBlocks?: boolean; // Review & unblock driver pickup blocks
   };
 
   // ═══════════════════════════════════════════════
@@ -97,6 +98,7 @@ export const DEFAULT_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canDelete: false,
     canRevoke: false,
     canReassign: false,
+    canManagePickupBlocks: false,
   },
   buses: {
     canView: true,
@@ -146,6 +148,7 @@ export const FULL_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canDelete: true,
     canRevoke: true,
     canReassign: true,
+    canManagePickupBlocks: true,
   },
   buses: {
     canView: true,
@@ -193,6 +196,7 @@ export const ZERO_MODERATOR_PERMISSIONS: ModeratorPermissions = {
     canEdit: false,
     canDelete: false,
     canReassign: false,
+    canManagePickupBlocks: false,
   },
   buses: {
     canView: false,
@@ -284,6 +288,7 @@ export const PERMISSION_CATEGORIES = {
       canDelete: 'Delete Drivers',
       canRevoke: 'Revoke / Restore Access',
       canReassign: 'Driver Reassignment',
+      canManagePickupBlocks: 'Manage Pickup Blocks',
     },
   },
   buses: {

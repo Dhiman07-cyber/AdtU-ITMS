@@ -1,3 +1,4 @@
+import { isPickupBlockActive } from '@/lib/pickup-blocks';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
@@ -101,7 +102,7 @@ export const GET = withSecurity(
             busVariations.length > 0
                 ? supabase.from('student_profiles').select('uid, full_name, enrollment_id, stop_name, shift, status, valid_until, soft_block, profile_photo_url').in('bus_id', busVariations).eq('status', 'active')
                 : Promise.resolve({ data: [] }),
-            supabase.from('pickup_driver_blocks').select('student_uid, reason, updated_at').eq('driver_uid', uid).eq('active', true).order('updated_at', { ascending: false }),
+            supabase.from('pickup_driver_blocks').select('student_uid, reason, updated_at, expires_at').eq('driver_uid', uid).eq('active', true).order('updated_at', { ascending: false }),
         ]);
 
         const bus = busResult.data || null;
@@ -141,8 +142,10 @@ export const GET = withSecurity(
             const candidate = ephemeralPoints.get(f.id);
             const pt = candidate?.tripId === activeTrip?.trip_id && candidate?.busId === f.bus_id
                 && candidate?.studentUid === f.student_uid ? candidate : null;
-            const lat = pt?.lat ?? null;
-            const lng = pt?.lng ?? null;
+            const lat = pt && !pt.noLocation ? (pt.lat ?? null) : null;
+            const lng = pt && !pt.noLocation ? (pt.lng ?? null) : null;
+            const locationAvailable = lat !== null && lng !== null;
+            const locationApproximate = Boolean(locationAvailable && pt?.approximate);
             return {
                 id: f.id,
                 student_uid: f.student_uid,
@@ -154,11 +157,14 @@ export const GET = withSecurity(
                 busId: f.bus_id,
                 route_id: f.route_id,
                 routeId: f.route_id,
-                stop_name: f.stop_name || 'Roadside Pickup',
+                stop_name: f.stop_name || (locationAvailable ? (locationApproximate ? 'Approximate location' : 'Pickup location') : 'Location unavailable'),
                 stop_lat: lat,
                 stop_lng: lng,
                 lat,
                 lng,
+                accuracy: locationAvailable ? (pt?.accuracy ?? null) : null,
+                location_available: locationAvailable,
+                location_approximate: locationApproximate,
                 status: f.status,
                 created_at: f.created_at,
                 createdAt: f.created_at,
@@ -202,6 +208,29 @@ export const GET = withSecurity(
                 profilePhotoUrl: s.profile_photo_url || null,
             }));
 
+        const activeBlockedRows = ((blockedRes as any)?.data || []).filter((b: any) =>
+            isPickupBlockActive({ active: true, expires_at: b.expires_at }, nowMs)
+        );
+        const rosterNameByUid = new Map<string, string>(
+            allBusStudents.map((s: any) => [s.uid, s.full_name || s.enrollment_id || s.uid])
+        );
+        const missingBlockedUids = activeBlockedRows
+            .map((b: any) => b.student_uid)
+            .filter((sUid: string) => sUid && !rosterNameByUid.has(sUid));
+        if (missingBlockedUids.length > 0) {
+            const { data: extraStudents } = await supabase
+                .from('student_profiles')
+                .select('uid, full_name, enrollment_id')
+                .in('uid', missingBlockedUids);
+            for (const s of extraStudents || []) {
+                rosterNameByUid.set(s.uid, s.full_name || s.enrollment_id || s.uid);
+            }
+        }
+        const blockedStudents = activeBlockedRows.map((b: any) => ({
+            ...b,
+            studentName: rosterNameByUid.get(b.student_uid) || b.student_uid,
+        }));
+
         return NextResponse.json({
             driver: {
                 ...driverProfile,
@@ -229,7 +258,7 @@ export const GET = withSecurity(
                 totalBusesCount,
             },
             waitingFlags,
-            blockedStudents: (blockedRes as any)?.data || [],
+            blockedStudents,
             activeRoster,
             tripData: activeTrip ? {
                 tripId: activeTrip.trip_id,

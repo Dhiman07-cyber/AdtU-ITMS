@@ -20,18 +20,22 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
     });
 
     it('F-DB-02: notifications_select_own is restricted TO authenticated and is_faculty() is granted', () => {
-      expect(completeSchema).toContain('CREATE POLICY "notifications_select_own" ON public.notifications FOR SELECT TO authenticated');
+      expect(completeSchema).toMatch(/CREATE POLICY "notifications_select_own" ON public\."?notifications"? FOR SELECT TO authenticated/);
       expect(completeSchema).toContain('GRANT EXECUTE ON FUNCTION public.is_faculty() TO authenticated, service_role');
     });
 
     it('F-DB-03: notifications.id defines DEFAULT gen_random_uuid()::text', () => {
-      expect(completeSchema).toContain('id                          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text');
+      const notifTableMatch = completeSchema.match(/CREATE TABLE IF NOT EXISTS public\."?notifications"? \([\s\S]*?\);/);
+      expect(notifTableMatch).toBeTruthy();
+      expect(notifTableMatch![0]).toMatch(/"?id"?\s+text\s+(?:PRIMARY KEY\s+)?DEFAULT\s+\(?gen_random_uuid\(\)\)?::text/i);
     });
 
     it('F-DB-04: reassign_students_atomically does not combine FOR UPDATE with ARRAY_AGG', () => {
-      const fnMatch = completeSchema.match(/CREATE OR REPLACE FUNCTION\s+(?:public\.)?reassign_students_atomically[\s\S]*?\$\$;/);
-      expect(fnMatch).toBeTruthy();
-      expect(fnMatch![0]).not.toMatch(/SELECT\s+ARRAY_AGG[\s\S]{0,600}FOR\s+UPDATE/i);
+      const fnMatches = completeSchema.match(/CREATE OR REPLACE FUNCTION\s+(?:public\.)?reassign_students_atomically[\s\S]*?\$(?:function)?\$;/g);
+      expect(fnMatches && fnMatches.length).toBeGreaterThan(0);
+      for (const fnBody of fnMatches!) {
+        expect(fnBody).not.toMatch(/SELECT\s+ARRAY_AGG[^;]*FOR\s+UPDATE/i);
+      }
     });
 
     it('F-DB-05: applications.processing_result uses valid JSONB to_jsonb() literals', () => {
@@ -42,8 +46,8 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
     });
 
     it('F-DB-06: active_trips defines fcm_start_sent and fcm_end_sent columns', () => {
-      expect(completeSchema).toContain('fcm_start_sent BOOLEAN NOT NULL DEFAULT false');
-      expect(completeSchema).toContain('fcm_end_sent BOOLEAN NOT NULL DEFAULT false');
+      expect(completeSchema).toMatch(/"?fcm_start_sent"?\s+boolean\s+(?:NOT NULL DEFAULT false|DEFAULT false NOT NULL)/i);
+      expect(completeSchema).toMatch(/"?fcm_end_sent"?\s+boolean\s+(?:NOT NULL DEFAULT false|DEFAULT false NOT NULL)/i);
     });
 
     it('F-DB-07 & F-DB-10: get_payment_analytics_aggregates & mark_notification_read revoked from authenticated; user_has_role enforces self-check', () => {
@@ -52,9 +56,13 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
       expect(completeSchema).toContain("IF auth.role() <> 'service_role' AND (auth.uid() IS NULL OR p_uid <> auth.uid()::text) THEN");
     });
 
-    it('F-DB-09 & F-P3-05: firestore.rules enforces user_id ownership on /feedbacks and explicit catch-all deny', () => {
-      expect(firestoreRules).toContain('resource.data.user_id == request.auth.uid');
-      expect(firestoreRules).toContain('request.resource.data.user_id == request.auth.uid');
+    it('F-DB-09 & F-P3-05: firestore.rules enforces full client deny (Admin SDK only) and explicit catch-all deny', () => {
+      expect(firestoreRules).toContain('match /settings/{settingId}');
+      expect(firestoreRules).toContain('match /config/{configId}');
+      expect(firestoreRules).toContain('match /feedback/{feedbackId}');
+      expect(firestoreRules).toContain('match /feedbacks/{feedbackId}');
+      expect(firestoreRules).toContain('allow read, write: if false;');
+      expect(firestoreRules).not.toMatch(/allow\s+(read|write|create|update|delete)\s*:\s*if\s+true\b/);
       expect(firestoreRules).toContain('match /{document=**}');
     });
 
@@ -71,7 +79,7 @@ describe('ADTU ITMS Forensic Remediation — Waves 1–5 Verification Suite', ()
   describe('Wave 4: WebSocket ConnectionCleanupService snapshots subscriptions before clear (F-WS-03)', () => {
     it('deletes session (snapshotting subscriptions) before unsubscribeAll clears the Set', async () => {
       const cleanupSrc = readFileSync(join(ROOT, 'server/connection-cleanup-service.ts'), 'utf8');
-      const deleteIdx = cleanupSrc.indexOf('sessionManager.delete(socketId)');
+      const deleteIdx = cleanupSrc.indexOf('sessionManager.delete(socketId');
       const unsubIdx = cleanupSrc.indexOf('subscriptionManager.unsubscribeAll(socketId, session)');
       expect(deleteIdx).toBeGreaterThan(-1);
       expect(unsubIdx).toBeGreaterThan(-1);

@@ -345,6 +345,8 @@ export default function EditStudentPage({ params }: { params: Promise<{ id: stri
 
     if (!formData.shift) {
       newErrors.shift = "Shift is required";
+    } else if (hasShiftConflict) {
+      newErrors.shift = `Assigned bus (${formData.busAssigned || formData.busId}) does not operate in the ${formData.shift} shift. Use Student Reassignment to change shift and bus together.`;
     }
 
     setErrors(newErrors);

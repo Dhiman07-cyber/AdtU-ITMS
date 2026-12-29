@@ -170,24 +170,41 @@ function pgRowToStudent(row: Record<string, any>): Student {
  */
 export async function pgFindByUid(uid: string): Promise<Student | null> {
   const db = getSupabaseServer();
-  const cleanId = decodeURIComponent(uid || '').trim();
-
-  if (!cleanId) return null;
-
-  // Single query: match by uid OR enrollment_id, avoiding a sequential fallback.
-  const { data, error } = await db
-    .from('student_profiles')
-    .select(PG_STUDENT_COLUMNS)
-    .or(`uid.eq.${cleanId},enrollment_id.eq.${cleanId}`)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`StudentRepository (PG) read failed: ${error.message}`);
+  let cleanId = (uid || '').trim();
+  try {
+    cleanId = decodeURIComponent(cleanId).trim();
+  } catch {
+    // Keep raw trimmed string if malformed percent-encoding
   }
 
-  if (!data) return null;
+  if (!cleanId || cleanId.length > 128) return null;
 
-  return pgRowToStudent(data);
+  // H-2 FIX: Strictly parameterized .eq() lookups prevent PostgREST .or() filter injection
+  const { data: byUid, error: uidError } = await db
+    .from('student_profiles')
+    .select(PG_STUDENT_COLUMNS)
+    .eq('uid', cleanId)
+    .maybeSingle();
+
+  if (uidError) {
+    throw new Error(`StudentRepository (PG) read failed: ${uidError.message}`);
+  }
+  if (byUid) {
+    return pgRowToStudent(byUid);
+  }
+
+  const { data: byEnrollment, error: enrollError } = await db
+    .from('student_profiles')
+    .select(PG_STUDENT_COLUMNS)
+    .eq('enrollment_id', cleanId)
+    .maybeSingle();
+
+  if (enrollError) {
+    throw new Error(`StudentRepository (PG) read failed: ${enrollError.message}`);
+  }
+  if (!byEnrollment) return null;
+
+  return pgRowToStudent(byEnrollment);
 }
 
 /**

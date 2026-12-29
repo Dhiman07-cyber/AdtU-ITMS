@@ -68,12 +68,41 @@ function TrackBusLive() {
   const [routeData, setRouteData] = useState<any>(() => initialCache?.data?.route ?? null);
   const [busLocation, setBusLocation] = useState<any>(null);
   const [studentLocation, setStudentLocation] = useState<any>(null);
+
+  // Acquire and update student's live location so distance/ETA calculate without waiting for a flag
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('geolocation' in navigator)) return;
+    let active = true;
+    const onPos = (pos: GeolocationPosition) => {
+      if (!active) return;
+      setStudentLocation({
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+      });
+    };
+    const onErr = () => {
+      // Non-fatal: permission may be denied or GPS temporarily unavailable
+    };
+    const opts: PositionOptions = {
+      enableHighAccuracy: false,
+      timeout: 15000,
+      maximumAge: 30000,
+    };
+    navigator.geolocation.getCurrentPosition(onPos, onErr, opts);
+    const watchId = navigator.geolocation.watchPosition(onPos, onErr, opts);
+    return () => {
+      active = false;
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, []);
   const [mapCenter, setMapCenter] = useState<[number, number]>(DEFAULT_CENTER);
   const [dataLoading, setDataLoading] = useState(() => !initialCache?.data?.bus);
   const [submittingFlag, setSubmittingFlag] = useState(false);
   const [isWaiting, setIsWaiting] = useState(false);
   const [currentFlagId, setCurrentFlagId] = useState<string | null>(null);
   const [flagStatus, setFlagStatus] = useState<'raised' | 'waiting' | 'acknowledged' | 'boarded' | null>(null);
+  const [pickupBlocked, setPickupBlocked] = useState<{ active: boolean; expires_at?: string | null } | null>(null);
   const [eta, setEta] = useState<string | null>(null);
   const [distanceToBus, setDistanceToBus] = useState<number | null>(null);
   const [tripActive, setTripActive] = useState<boolean | null>(null);
@@ -96,6 +125,7 @@ function TrackBusLive() {
   const [showManualLocation, setShowManualLocation] = useState(false);
   const [isFullScreenMap, setIsFullScreenMap] = useState(false);
   const [showQrCode, setShowQrCode] = useState(false); // Show student's QR code
+  const [studentMapTheme, setStudentMapTheme] = useState<'light' | 'dark'>('dark');
   const [showHowItWorks, setShowHowItWorks] = useState(true);
 
   // Keep screen awake ONLY when actively tracking a live trip, waiting, or in full-screen map mode
@@ -108,12 +138,41 @@ function TrackBusLive() {
   const handleRaiseWaitingFlagRef = useRef<(() => Promise<void>) | null>(null);
   const isSubmittingFlagRef = useRef(false);
 
-  // Exit full screen mode automatically when trip ends
+  const autoOpenedFullscreenRef = useRef(false);
+  const fullscreenHistoryPushedRef = useRef(false);
+
+  // Auto-open full-screen once when an active trip is detected; exit when trip ends
   useEffect(() => {
-    if (!tripActive && isFullScreenMap) {
-      setIsFullScreenMap(false);
+    if (tripActive && !autoOpenedFullscreenRef.current) {
+      autoOpenedFullscreenRef.current = true;
+      setIsFullScreenMap(true);
+    } else if (!tripActive) {
+      autoOpenedFullscreenRef.current = false;
+      if (isFullScreenMap) {
+        setIsFullScreenMap(false);
+      }
     }
   }, [tripActive, isFullScreenMap]);
+
+  // Phone back button exits full-screen instead of leaving the page
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (isFullScreenMap && !fullscreenHistoryPushedRef.current) {
+      window.history.pushState({ itmsMapFullscreen: true }, '');
+      fullscreenHistoryPushedRef.current = true;
+    }
+
+    const onPopState = () => {
+      if (isFullScreenMap) {
+        fullscreenHistoryPushedRef.current = false;
+        setIsFullScreenMap(false);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [isFullScreenMap]);
 
   // Handle countdown timer - using ref to avoid dependency on handleRaiseWaitingFlag
   useEffect(() => {
@@ -492,6 +551,7 @@ function TrackBusLive() {
           setIsWaiting(Boolean(result.activeWaitingFlag));
           setCurrentFlagId(result.activeWaitingFlag?.id ?? null);
           setFlagStatus(result.activeWaitingFlag?.status ?? (outcome?.status === 'boarded' ? 'boarded' : null));
+          setPickupBlocked(result.pickupBlocked?.active ? result.pickupBlocked : null);
         }
 
         if (result.tripActive) {
@@ -665,63 +725,24 @@ function TrackBusLive() {
     setSubmittingFlag(true);
 
     try {
-      // Get current position with multiple fallback attempts
-      let position = null;
+      // Alpha V1: Location is optional context — submit the waiting request even if GPS is unavailable.
+      let position: GeolocationPosition | null = null;
       if (navigator.geolocation) {
         try {
-          console.log("🌍 Attempting to get current position...");
-
-          // Try with network-based location first (faster and more reliable)
           position = await new Promise<GeolocationPosition>((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(
-              (pos) => {
-                resolve(pos);
-              },
+              (pos) => resolve(pos),
               reject,
               {
-                enableHighAccuracy: false, // Network/WiFi location (faster, less battery)
-                timeout: 15000, // 15 second timeout
-                // Cap cached fixes at 30s. The server rejects coordinates whose
-                // timestamp is > 60s from server time (FIX 40). A 5-minute cache
-                // produced stale fixes that failed that gate ("clock drifted").
-                // 30s keeps geolocation fast yet guarantees the fix passes with headroom.
-                maximumAge: 30000
+                enableHighAccuracy: false,
+                timeout: 10000,
+                maximumAge: 30000,
               }
             );
           });
         } catch (geoError: any) {
-          console.error("Geolocation error details:", {
-            code: geoError?.code,
-            message: geoError?.message || "No message",
-            name: geoError?.name,
-          });
-
-          // Handle specific geolocation errors with helpful messages
-          if (geoError.code === 1) { // PERMISSION_DENIED
-            addToast("📍 Location permission denied. Please enable location in your browser settings.", "error");
-            setShowManualLocation(true);
-            setSubmittingFlag(false);
-            return;
-          } else if (geoError.code === 2) { // POSITION_UNAVAILABLE
-            addToast("📍 Location unavailable. Please ensure location services are enabled on your device.", "warning");
-            setShowManualLocation(true);
-            setSubmittingFlag(false);
-            return;
-          } else if (geoError.code === 3) { // TIMEOUT
-            addToast("📍 Location request timed out. Please try again.", "warning");
-            setSubmittingFlag(false);
-            return;
-          } else {
-            addToast("📍 Unable to get your location. Please check your device settings.", "error");
-            setShowManualLocation(true);
-            setSubmittingFlag(false);
-            return;
-          }
+          console.warn("Proceeding without live GPS fix for waiting flag:", geoError?.code, geoError?.message);
         }
-      } else {
-        addToast("Geolocation is not supported by your browser.", "error");
-        setSubmittingFlag(false);
-        return;
       }
 
       const currentLocation = position ? {
@@ -732,37 +753,24 @@ function TrackBusLive() {
 
       if (currentLocation) {
         setStudentLocation(currentLocation);
-        setMapCenter([position.coords.latitude, position.coords.longitude]);
-      }
-
-      // Ensure we have location before proceeding
-      if (!currentLocation || !currentLocation.lat || !currentLocation.lng) {
-        addToast("Unable to get your location. Please ensure location services are enabled.", "error");
-        setSubmittingFlag(false);
-        return;
+        setMapCenter([position!.coords.latitude, position!.coords.longitude]);
       }
 
       // Get Firebase ID token
       const idToken = await currentUser.getIdToken();
 
-      // Prepare flag data with location
-      const flagData: any = {
-        idToken,
+      // Prepare flag payload (server uses receipt time; location fields sent only when available)
+      const flagData: Record<string, unknown> = {
         busId: busData.busId,
         routeId: routeData?.routeId || studentData?.routeId,
-        lat: currentLocation.lat,
-        lng: currentLocation.lng,
-        // stopLat/stopLng: explicit coordinate fields for the student marker on the driver map.
-        // The server also accepts lat/lng as fallback, but we send both for clarity.
-        stopLat: currentLocation.lat,
-        stopLng: currentLocation.lng,
-        accuracy: position?.coords.accuracy || 50,
-        // FIX: send the GPS fix time. Without it, the server's freshness gate (FIX 40)
-        // treats coords-without-timestamp as stale and rejects with "clock drifted > 60s".
-        // position.timestamp is the real fix time and is guaranteed <= 30s old thanks to
-        // the maximumAge cap above, so it always clears the 60s check.
-        timestamp: position.timestamp,
       };
+      if (currentLocation) {
+        flagData.lat = currentLocation.lat;
+        flagData.lng = currentLocation.lng;
+        if (typeof currentLocation.accuracy === 'number' && Number.isFinite(currentLocation.accuracy)) {
+          flagData.accuracy = currentLocation.accuracy;
+        }
+      }
 
 
 
@@ -799,7 +807,7 @@ function TrackBusLive() {
         setIsWaiting(true);
         setCurrentFlagId(result.flagId);
         setFlagStatus(result.flag?.status || 'raised');
-        addToast(result.flag?.dispatch_review ? "Pickup request saved for dispatch review." : "Pickup request saved.", "success");
+        addToast(result.flag?.dispatch_review ? "Pickup request saved for dispatch review." : "Pickup request sent.", "success");
       } else if (response.status === 409 && result.existingFlagId) {
         // Handle existing flag (conflict) gracefully - restore state
         setIsWaiting(true);
@@ -1074,6 +1082,7 @@ function TrackBusLive() {
                   currentLocation={hasFreshFix ? busLocation : null}
                   speed={hasFreshFix ? busLocation?.speed : undefined}
                   loading={tripActive === null}
+                  onMapThemeChange={setStudentMapTheme}
                   route_stops={routeData?.stops?.map((s: { name: string; lat: number; lng: number; sequence?: number }) => ({
                     name: s.name,
                     lat: s.lat,
@@ -1083,21 +1092,19 @@ function TrackBusLive() {
                   primaryActionLabel={
                     submittingFlag
                       ? "Processing..."
-                      : isWaiting
-                        ? "Waiting flag already raised"
-
-                        : pendingRaise
-                          ? `Cancel (${countdown}s)`
-                          : !tripActive
-                            ? "Trip not active"
-
-                            : "Raise waiting flag"
-
-
+                      : pickupBlocked
+                        ? "Pickup requests paused"
+                        : isWaiting
+                          ? "Waiting flag already raised"
+                          : pendingRaise
+                            ? `Cancel (${countdown}s)`
+                            : !tripActive
+                              ? "Trip not active"
+                              : "Raise waiting flag"
                   }
-                  primaryActionColor={isWaiting ? 'yellow' : !tripActive ? 'blue' : 'orange'}
-                  primaryActionDisabled={isWaiting || submittingFlag}
-                  onPrimaryAction={(!tripActive && !isWaiting) ? undefined : (isWaiting ? undefined : handleToggleWaitingFlag)}
+                  primaryActionColor={pickupBlocked ? 'red' : isWaiting ? 'yellow' : !tripActive ? 'blue' : 'orange'}
+                  primaryActionDisabled={Boolean(pickupBlocked) || isWaiting || submittingFlag}
+                  onPrimaryAction={(!tripActive && !isWaiting) || pickupBlocked ? undefined : (isWaiting ? undefined : handleToggleWaitingFlag)}
                 />
               </div>
             </div>
@@ -1179,7 +1186,22 @@ function TrackBusLive() {
                     </div>
                   </div>
 
-                  {isWaiting && (
+                  {pickupBlocked && (
+                    <div
+                      role="alert"
+                      className="bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800/60 rounded-xl p-3.5 space-y-1"
+                    >
+                      <p className="text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <span>Suspicious activity detected</span>
+                      </p>
+                      <p className="text-xs text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                        Your pickup requests have been temporarily paused due to unusual activity. If you believe this is an error, please contact the administrative office.
+                      </p>
+                    </div>
+                  )}
+
+                  {isWaiting && !pickupBlocked && (
                     <div className={`border rounded-xl p-3 flex items-center justify-between gap-2 ${
                       flagStatus === 'acknowledged'
                         ? 'bg-emerald-500/10 border-emerald-500/20'
@@ -1238,7 +1260,7 @@ function TrackBusLive() {
                         }
                     `}
                       size="lg"
-                      disabled={!tripActive || submittingFlag || (isWaiting && !pendingRaise)}
+                      disabled={!tripActive || Boolean(pickupBlocked) || submittingFlag || (isWaiting && !pendingRaise)}
                     >
                       <span className="relative z-10 flex items-center justify-center gap-2">
                         {submittingFlag ? (
@@ -1329,97 +1351,108 @@ function TrackBusLive() {
 
           {/* Fullscreen QR Code Overlay - Shows on map when QR button is clicked */}
           {
-            showQrCode && isFullScreenMap && studentData && (
+            showQrCode && isFullScreenMap && studentData && (() => {
+              const qrDark = studentMapTheme === 'dark';
+              return (
               <>
                 {/* Blur overlay - clickable to close */}
                 <div
-                  className="fixed inset-0 z-[10001] bg-black/75"
+                  className={`fixed inset-0 z-[10001] backdrop-blur-xs ${qrDark ? 'bg-black/75' : 'bg-black/50'}`}
                   onClick={() => setShowQrCode(false)}
                 />
 
-                {/* Premium QR Code Card - Centered on screen */}
+                {/* Map-theme-aware Digital Bus Pass Card - Centered on screen */}
                 <div className="fixed inset-0 z-[10002] flex items-center justify-center p-4 pointer-events-none">
-                  <div className="pointer-events-auto w-full max-w-[340px] bg-[#0a0b14] rounded-[28px] overflow-hidden shadow-2xl border border-white/10 animate-in zoom-in-95 fade-in duration-200">
+                  <div className={`pointer-events-auto w-full max-w-[340px] rounded-3xl overflow-hidden shadow-2xl border animate-in zoom-in-95 fade-in duration-200 ${
+                    qrDark ? 'bg-[#0a0b14] border-white/10' : 'bg-white border-rose-200/70'
+                  }`}>
                     {/* Header with university branding */}
-                    <div className="relative px-5 py-4 bg-gradient-to-r from-[#1a1b2e] to-[#0f1019] border-b border-white/5">
-                      <div className="flex items-center gap-3">
-                        <Image src="/adtu-new-logo.svg" alt="AdtU" width={112} height={28} priority loading="eager" className="h-7 w-auto" style={{ width: 'auto', height: 'auto' }} />
-                        <div>
-                          <span className="text-xs font-bold text-white/80 block">Assam down town University</span>
-                          <span className="text-[10px] font-medium text-white/40">Digital Bus Pass</span>
+                    <div className={`relative px-5 py-3.5 border-b ${
+                      qrDark
+                        ? 'bg-gradient-to-r from-[#1a1b2e] to-[#0f1019] border-white/10'
+                        : 'bg-gradient-to-r from-rose-50 via-pink-50/80 to-white border-rose-100'
+                    }`}>
+                      <div className="flex items-center justify-center gap-2.5">
+                        <Image
+                          src="/adtu-new-logo.svg"
+                          alt="AdtU"
+                          width={96}
+                          height={32}
+                          priority
+                          loading="eager"
+                          className="h-8 w-auto object-contain shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <span className={`text-xs font-semibold block truncate ${qrDark ? 'text-white/90' : 'text-slate-900'}`}>
+                            Assam down town University
+                          </span>
                         </div>
                       </div>
-                      {/* Close button */}
-                      <button
-                        onClick={() => setShowQrCode(false)}
-                        className="absolute top-3 right-3 w-8 h-8 bg-white/10 hover:bg-white/20 rounded-full flex items-center justify-center text-white/60 hover:text-white transition-all"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
                     </div>
 
                     {/* Student Info */}
-                    <div className="px-5 pt-4 pb-2">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <span className="text-[9px] font-bold text-white/40 uppercase tracking-widest block mb-0.5">Student</span>
-                          <h3 className="text-lg font-black text-white tracking-tight">{studentData.fullName || 'Student'}</h3>
-                        </div>
-                        <div className={`px-3 py-1 rounded-full text-[10px] font-bold ${studentData.status === 'active'
-                          ? 'bg-green-500/20 text-green-400 border border-green-500/30'
-                          : 'bg-red-500/20 text-red-400 border border-red-500/30'
-                          }`}>
-                          {studentData.status === 'active' ? 'ACTIVE' : 'INACTIVE'}
-                        </div>
-                      </div>
+                    <div className="px-5 pt-4 pb-1 text-center">
+                      <span className={`text-[10px] font-medium block mb-0.5 ${qrDark ? 'text-white/40' : 'text-slate-500'}`}>
+                        Student
+                      </span>
+                      <h3 className={`text-lg font-bold tracking-tight truncate ${qrDark ? 'text-white' : 'text-slate-900'}`}>
+                        {studentData.fullName || 'Student'}
+                      </h3>
                     </div>
 
                     {/* QR Code */}
-                    <div className="flex justify-center py-5">
-                      <div className="relative p-4 bg-white rounded-2xl shadow-xl">
+                    <div className="flex justify-center py-4">
+                      <div className="relative p-3.5 bg-white rounded-2xl shadow-md border border-slate-100">
                         <QRCodeCanvas
                           value={currentUser?.uid || ''}
-                          size={160}
+                          size={156}
                           level="H"
                           includeMargin={false}
                         />
                         {/* Corner accents */}
-                        <div className="absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 border-blue-500 rounded-tl-lg" />
-                        <div className="absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 border-blue-500 rounded-tr-lg" />
-                        <div className="absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 border-blue-500 rounded-bl-lg" />
-                        <div className="absolute -bottom-1 -right-1 w-4 h-4 border-b-2 border-r-2 border-blue-500 rounded-br-lg" />
+                        <div className={`absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 rounded-tl-lg ${qrDark ? 'border-blue-400' : 'border-rose-500'}`} />
+                        <div className={`absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 rounded-tr-lg ${qrDark ? 'border-blue-400' : 'border-rose-500'}`} />
+                        <div className={`absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 rounded-bl-lg ${qrDark ? 'border-blue-400' : 'border-rose-500'}`} />
+                        <div className={`absolute -bottom-1 -right-1 w-4 h-4 border-b-2 border-r-2 rounded-br-lg ${qrDark ? 'border-blue-400' : 'border-rose-500'}`} />
                       </div>
                     </div>
 
                     {/* Enrollment ID */}
-                    <div className="mx-5 mb-5 bg-white/5 rounded-xl p-3 border border-white/10">
+                    <div className={`mx-5 mb-4 rounded-xl p-2.5 border ${
+                      qrDark ? 'bg-white/5 border-white/10' : 'bg-rose-50/70 border-rose-100'
+                    }`}>
                       <div className="flex flex-col items-center">
-                        <span className="text-[8px] font-bold text-white/30 uppercase tracking-[0.2em] mb-1">Enrollment ID</span>
-                        <span className="text-base font-bold text-blue-400 tracking-widest font-mono">
-                          {studentData.enrollmentId || 'N/A'}
+                        <span className={`text-[9px] font-medium mb-0.5 ${qrDark ? 'text-white/40' : 'text-slate-500'}`}>
+                          Enrollment ID
+                        </span>
+                        <span className={`text-sm font-bold tracking-widest font-mono uppercase ${qrDark ? 'text-blue-400' : 'text-rose-600'}`}>
+                          {(studentData.enrollmentId || 'N/A').toUpperCase()}
                         </span>
                       </div>
                     </div>
 
-                    {/* Bus Info Bar */}
-                    <div className="mx-5 mb-5 flex items-center justify-between bg-[#1a1b2e] rounded-xl px-4 py-2.5 border border-white/5">
-                      <div className="flex items-center gap-2">
-                        <Bus className="w-4 h-4 text-blue-400" />
-                        <span className="text-sm font-bold text-white">Bus-{busData?.busNumber?.replace('bus_', '') || 'N/A'}</span>
-                      </div>
-                      <div className="text-xs text-white/50">
-                        Route: {routeData?.routeName || busData?.busNumber?.replace('bus_', '') || 'N/A'}
-                      </div>
-                    </div>
-
-                    {/* Footer instruction */}
-                    <div className="px-5 pb-5 text-center">
-                      <p className="text-[10px] text-white/30">Show this QR code to the driver for verification</p>
+                    {/* Footer instruction & Close button */}
+                    <div className="px-5 pb-4 text-center space-y-3">
+                      <p className={`text-[11px] ${qrDark ? 'text-white/40' : 'text-slate-500'}`}>
+                        Show this QR code to the driver for verification
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowQrCode(false)}
+                        className={`w-full h-10 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                          qrDark
+                            ? 'bg-white/10 hover:bg-white/20 text-white border border-white/10'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200'
+                        }`}
+                      >
+                        Close
+                      </button>
                     </div>
                   </div>
                 </div>
               </>
-            )
+              );
+            })()
           }
         </div>
       </div>

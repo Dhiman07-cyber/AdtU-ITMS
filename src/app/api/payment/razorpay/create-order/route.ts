@@ -7,6 +7,7 @@ import { createRazorpayOrder, generateReceiptId } from '@/lib/payment/razorpay.s
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { isOriginAllowed, withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { CreateOrderSchema } from '@/lib/security/validation-schemas';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -176,15 +177,19 @@ export const POST = withSecurity<CreateOrderBody>(
             timestamp: new Date().toISOString(),
         };
 
-        // Create Razorpay order with error handling
+        // Create Razorpay order with sanitized error handling
         let order;
         try {
             order = await createRazorpayOrder(expectedAmount, receipt, orderNotes);
         } catch (orderErr: any) {
             console.error('❌ Failed to create Razorpay order:', orderErr?.message || orderErr);
-            const status = orderErr?.statusCode || 500;
+            const rawStatus = Number(orderErr?.statusCode);
+            const status = rawStatus === 502 || rawStatus === 503 || rawStatus === 504 ? rawStatus : 502;
+            const message = status === 503 || status === 504 || status === 502
+                ? 'Payment gateway is temporarily unavailable. Please try again shortly or use offline payment.'
+                : safeErrorMessage(orderErr, 'Failed to create payment order');
             return NextResponse.json(
-                { success: false, error: orderErr?.message || 'Failed to create payment order' },
+                { success: false, error: message },
                 { status }
             );
         }

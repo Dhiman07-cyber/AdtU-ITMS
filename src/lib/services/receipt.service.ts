@@ -69,46 +69,78 @@ export async function ensureReceiptSignature(payment: PaymentRecord): Promise<Re
   }
 
   const documentPayload = buildDocumentPayloadFromPayment(payment);
-  let shouldOverwrite = false;
 
   if (payment.document_signature) {
     if (DocumentCryptoService.verifyDocumentSignature(documentPayload, payment.document_signature)) {
       return { ok: true, signature: payment.document_signature, status: 'valid_existing' };
     }
 
-    console.warn('[ReceiptService] Stored receipt signature failed verification; signing again due to key rotation', {
+    // SECURITY (FAIL-CLOSED): Never silently re-sign and overwrite an existing signature that
+    // failed verification — doing so would launder a tampered database record into a valid receipt.
+    console.error('[ReceiptService] SECURITY: Stored receipt signature failed verification — refusing to overwrite', {
       paymentId: payment.payment_id,
     });
-    shouldOverwrite = true;
+    return { ok: false, signature: null, status: 'invalid_existing' };
   }
 
-  // Otherwise, sign and store it (handling rotation / missing signatures automatically)
+  // First-time signing: insert atomically only if still missing, and handle concurrent download races.
   try {
     const signature = DocumentCryptoService.signDocumentPayload(documentPayload);
-    await paymentsSupabaseService.storeDocumentSignature(payment.payment_id, signature, { onlyIfMissing: !shouldOverwrite });
-    return { ok: true, signature, status: shouldOverwrite ? 're_signed' : 'created' };
+    const stored = await paymentsSupabaseService.storeDocumentSignature(payment.payment_id, signature, {
+      onlyIfMissing: true,
+    });
+
+    if (stored) {
+      return { ok: true, signature, status: 'created' };
+    }
+
+    // Another concurrent download may have stored a valid signature first — re-fetch and verify it.
+    const existingSig = await paymentsSupabaseService.getDocumentSignature(payment.payment_id);
+    if (existingSig && DocumentCryptoService.verifyDocumentSignature(documentPayload, existingSig)) {
+      return { ok: true, signature: existingSig, status: 'race_existing' };
+    }
+
+    console.error('[ReceiptService] Failed to durably store or verify receipt signature:', {
+      paymentId: payment.payment_id,
+    });
+    return { ok: false, signature: null, status: 'store_failed' };
   } catch {
     return { ok: false, signature: null, status: 'signing_failed' };
   }
 }
 
-// Singleton browser instance for server-side PDF generation
+// Singleton browser instance for server-side PDF generation (deduplicated launch promise)
 let browserInstance: Browser | null = null;
+let browserLaunchPromise: Promise<Browser> | null = null;
 
-async function getBrowser() {
-  if (!browserInstance || !browserInstance.connected) {
-    browserInstance = await puppeteer.launch({
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--disable-gpu',
-      ],
-    });
+async function getBrowser(): Promise<Browser> {
+  if (browserInstance && browserInstance.connected) {
+    return browserInstance;
   }
-  return browserInstance;
+  if (!browserLaunchPromise) {
+    browserLaunchPromise = puppeteer
+      .launch({
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-accelerated-2d-canvas',
+          '--disable-gpu',
+        ],
+      })
+      .then((browser) => {
+        browserInstance = browser;
+        browser.once('disconnected', () => {
+          if (browserInstance === browser) browserInstance = null;
+        });
+        return browser;
+      })
+      .finally(() => {
+        browserLaunchPromise = null;
+      });
+  }
+  return browserLaunchPromise;
 }
 
 export function formatReceiptCode(payment: any): string {
@@ -357,11 +389,20 @@ export async function generateReceiptPdf(paymentOrId: string | PaymentRecord): P
 </body>
 </html>`;
 
-    // 7. Generate PDF
+    // 7. Generate PDF (block all external network requests to prevent SSRF or hangs)
     const browser = await getBrowser();
     const page = await browser.newPage();
     try {
-      await page.setContent(receiptHTML, { waitUntil: 'domcontentloaded' as any });
+      await page.setRequestInterception(true);
+      page.on('request', (req) => {
+        const url = req.url();
+        if (url.startsWith('data:') || url === 'about:blank') {
+          void req.continue();
+        } else {
+          void req.abort('blockedbyclient');
+        }
+      });
+      await page.setContent(receiptHTML, { waitUntil: 'domcontentloaded' as any, timeout: 15_000 });
       const pdfBuffer = await page.pdf({
         format: 'A4',
         printBackground: true

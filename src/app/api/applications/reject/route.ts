@@ -1,4 +1,4 @@
-import { reject } from '@/domains/application';
+import { getById as getApplicationById, reject } from '@/domains/application';
 import { withSecurity } from '@/lib/security/api-security';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
@@ -44,6 +44,15 @@ export const POST = withSecurity(
         requestId
       );
       if (permissionDenied) return permissionDenied;
+
+      // SECURITY: Prevent bypassing renewal payment rejection permissions via fresh application route
+      const targetApp = await getApplicationById(String(applicationId));
+      if (targetApp && (targetApp.applicationType === 'renewal' || targetApp.applicationType === 'renewal_after_soft_block')) {
+        return NextResponse.json(
+          { error: 'Renewal applications must be rejected via /api/renewal-requests/reject', requestId },
+          { status: 400 }
+        );
+      }
 
       // Audit identity comes from the verified session, never the body —
       // client-supplied rejectorName would let anyone forge the audit trail.

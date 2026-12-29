@@ -1,5 +1,6 @@
 import { CapacityFullError } from '@/lib/errors/sentinel-errors';
 import { getById,update } from '@/domains/student';
+import { isProjectCloudinaryUrl } from '@/lib/cloudinary-server';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { normalizeShift } from '@/lib/utils/shift-utils';
@@ -61,11 +62,15 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: 'Student not found' }, { status: 404 });
     }
 
-    if (updatedStudentData.profilePhotoUrl !== undefined) {
-      if (typeof updatedStudentData.profilePhotoUrl !== 'string') {
-        delete updatedStudentData.profilePhotoUrl;
-      } else if (updatedStudentData.profilePhotoUrl.trim() === '') {
-        updatedStudentData.profilePhotoUrl = null;
+    for (const photoKey of ['profilePhotoUrl', 'photoURL'] as const) {
+      if (updatedStudentData[photoKey] !== undefined) {
+        if (updatedStudentData[photoKey] === null || updatedStudentData[photoKey] === '') {
+          updatedStudentData[photoKey] = null;
+        } else if (typeof updatedStudentData[photoKey] === 'string' && isProjectCloudinaryUrl(updatedStudentData[photoKey])) {
+          updatedStudentData[photoKey] = updatedStudentData[photoKey].trim();
+        } else {
+          return NextResponse.json({ error: 'Invalid profile photo URL' }, { status: 400 });
+        }
       }
     }
 
@@ -73,9 +78,26 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       ...updatedStudentData,
       updatedAt: new Date().toISOString(),
     };
-
+    if (unifiedUpdateData.name && !unifiedUpdateData.fullName) {
+      unifiedUpdateData.fullName = unifiedUpdateData.name;
+    }
 
     await update(id, unifiedUpdateData);
+
+    // M-3 FIX: Invalidate bus/capacity caches when shift changes and sync users.name
+    if (unifiedUpdateData.shift) {
+      const { invalidateBusCache } = await import('@/domains/fleet');
+      const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
+      invalidateBusCache();
+      invalidateCapacityCache();
+    }
+    if (unifiedUpdateData.fullName) {
+      const { getSupabaseServer } = await import('@/lib/supabase-server');
+      const { invalidateCachedRole } = await import('@/lib/security/role-cache');
+      const db = getSupabaseServer();
+      await db.from('users').update({ name: unifiedUpdateData.fullName, updated_at: unifiedUpdateData.updatedAt }).eq('uid', student.uid || id);
+      invalidateCachedRole(student.uid || id);
+    }
 
     const responseStudent = {
       id: student.id || student.uid,

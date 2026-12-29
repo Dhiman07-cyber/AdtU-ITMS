@@ -23,28 +23,8 @@ vi.mock('@/domains/realtime/event-emitter', () => ({
   emitEvent: mockEmitEvent,
 }));
 
-vi.mock('@/domains/route/data/canonical-route-geometries', () => ({
-  getCanonicalStopsForRoute: vi.fn(() => [
-    { stop_id: 'stop_1', name: 'Khanapara', lat: 26.1100, lng: 91.8000, sequence: 1 },
-    { stop_id: 'stop_2', name: 'Six Mile', lat: 26.1250, lng: 91.8050, sequence: 2 },
-    { stop_id: 'stop_3', name: 'ADTU Campus', lat: 26.1445, lng: 91.7362, sequence: 3 },
-  ]),
-}));
-
 vi.mock('@/domains/route/repositories/route.repository.pg', () => ({
   pgFindById: vi.fn().mockResolvedValue(null),
-}));
-
-vi.mock('@/domains/route/services/route-alignment-engine', () => ({
-  projectPointToRouteCorridor: vi.fn((coords: { lat: number; lng: number }) => {
-    // Return distance to route
-    return {
-      crossTrackDistanceMeters: 40,
-      routeProgressMeters: 4600,
-      nearestStopName: 'Khanapara',
-    };
-  }),
-  isReverseRouteDirection: vi.fn(() => false),
 }));
 
 import {

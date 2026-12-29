@@ -54,26 +54,22 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   try {
-    // Verify admin authentication
-    const token = request.headers.get('Authorization')?.replace('Bearer ', '');
+    const { verifyApiAuth } = await import('@/lib/security/api-auth');
+    const auth = await verifyApiAuth(request, ['admin']);
+    if (!auth.authenticated) return auth.response;
 
-    if (!token) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const { applyRateLimit, createRateLimitId, RateLimits } = await import('@/lib/security/rate-limiter');
+    const rl = await applyRateLimit(createRateLimitId(auth.uid, 'cron:expiry-check-manual'), RateLimits.CREATE);
+    if (!rl.allowed) {
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: rl.headers });
     }
 
-    const { adminAuth } = await import('@/lib/firebase-admin');
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const checkType = request.nextUrl.searchParams.get('type') || 'main';
+    console.log(`🔄 Manual expiry check (${checkType}) triggered by admin:`, auth.uid);
 
-    const { resolveUserRole } = await import('@/lib/security/role-cache');
-    const userRole = await resolveUserRole(decodedToken.uid);
-
-    if (userRole.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
-    }
-
-    console.log('🔄 Manual expiry check triggered by admin:', decodedToken.uid);
-
-    const result = await checkAndNotifyExpiringStudents();
+    const result = checkType === 'mid-june'
+      ? await sendMidJuneReminder()
+      : await checkAndNotifyExpiringStudents();
 
     return NextResponse.json({
       success: true,

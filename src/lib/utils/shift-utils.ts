@@ -146,8 +146,8 @@ export function isStudentBusShiftCompatible(
   const student = normalizeShift(studentShift);
   const bus = normalizeShift(busShift);
 
-  // Students are always Morning or Evening (normalizeShift guarantees this)
-  // Buses can be Morning, Evening, or Both
+  // Students may only be Morning or Evening; reject missing, invalid, or 'Both'
+  if (!student || student === 'Both' || !bus) return false;
   if (bus === 'Both') return true;
   return student === bus;
 }
@@ -274,6 +274,7 @@ export function calculateCapacityDelta(
  */
 export function getShiftDisplayName(shift: string | undefined | null): string {
   const normalized = normalizeShift(shift);
+  if (!normalized) return 'Unknown Shift';
   if (normalized === 'Both') return 'Both Shifts';
   return `${normalized} Shift`;
 }

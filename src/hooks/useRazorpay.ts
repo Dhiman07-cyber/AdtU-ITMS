@@ -5,8 +5,20 @@
 
 import { useAuth } from '@/contexts/auth-context';
 import { mapRazorpayErrorToState,type PaymentFrontendStatus } from '@/lib/payment/payment-state';
-import { useEffect,useState } from 'react';
+import { useEffect,useRef,useState } from 'react';
 import { toast } from 'sonner';
+
+const CHECKOUT_API_TIMEOUT_MS = 20_000;
+
+async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = CHECKOUT_API_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Types
 export interface RazorpayOptions {
@@ -88,6 +100,7 @@ export function useRazorpay() {
   const [isScriptLoaded, setIsScriptLoaded] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const processingRef = useRef(false);
 
   // Load Razorpay script with mobile-specific handling and zombie script recovery
   useEffect(() => {
@@ -134,7 +147,7 @@ export function useRazorpay() {
         throw new Error('Choose a valid payment duration before starting checkout.');
       }
       const token = await currentUser?.getIdToken();
-      const response = await fetch('/api/payment/razorpay/create-order', {
+      const response = await fetchWithTimeout('/api/payment/razorpay/create-order', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -167,6 +180,9 @@ export function useRazorpay() {
 
       return data;
     } catch (error: any) {
+      if (error?.name === 'AbortError') {
+        throw new Error('Request timed out on a slow network. Please check your connection and try again.');
+      }
       throw error;
     }
   };
@@ -198,14 +214,33 @@ export function useRazorpay() {
 
 
 
-      const verifyResponse = await fetch('/api/payment/razorpay/verify-payment', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(requestBody),
-      });
+      // Idempotent endpoint: retry once automatically on transient network/5xx error so
+      // flaky campus 4G drops right after Razorpay capture resolve cleanly on the spot.
+      let verifyResponse: Response | null = null;
+      let lastFetchError: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+          const res = await fetchWithTimeout('/api/payment/razorpay/verify-payment', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(requestBody),
+          });
+          verifyResponse = res;
+          if (res.status < 500) break;
+        } catch (err) {
+          lastFetchError = err;
+        }
+      }
+
+      if (!verifyResponse) {
+        throw lastFetchError || new Error('Payment verification timed out');
+      }
 
       const data = await verifyResponse.json();
 
@@ -251,6 +286,9 @@ export function useRazorpay() {
   const processPayment = async (
     config: PaymentConfig
   ): Promise<PaymentResult> => {
+    if (processingRef.current) {
+      return { success: false, error: 'A payment is already in progress', frontendStatus: 'processing' };
+    }
     // Reset error state
     setError(null);
 
@@ -270,6 +308,7 @@ export function useRazorpay() {
       return { success: false, error: errorMsg, frontendStatus: 'failed' };
     }
 
+    processingRef.current = true;
     setIsProcessing(true);
 
     try {
@@ -286,6 +325,7 @@ export function useRazorpay() {
         if (!window.Razorpay) {
           const errorMsg = 'Payment gateway not available. Please refresh the page.';
           setError(errorMsg);
+          processingRef.current = false;
           setIsProcessing(false);
           toast.dismiss();
           toast.error(errorMsg);
@@ -323,6 +363,7 @@ export function useRazorpay() {
           // Already resolved — ignore
           if (resolved) return;
           resolved = true;
+          processingRef.current = false;
           setIsProcessing(false);
           resolve(result);
         };
@@ -450,6 +491,7 @@ export function useRazorpay() {
         } catch (err: any) {
           const errorMsg = 'Failed to initialize payment gateway. Please try again.';
           setError(errorMsg);
+          processingRef.current = false;
           setIsProcessing(false);
           toast.dismiss();
           toast.error(errorMsg);
@@ -508,6 +550,7 @@ export function useRazorpay() {
           cleanupHistory();
           const errorMsg = err.message || 'Failed to open payment checkout. Please try again.';
           setError(errorMsg);
+          processingRef.current = false;
           setIsProcessing(false);
           toast.dismiss();
           toast.error(errorMsg);
@@ -519,6 +562,7 @@ export function useRazorpay() {
 
       const errorMsg = error.message || 'Failed to process payment';
       setError(errorMsg);
+      processingRef.current = false;
       setIsProcessing(false);
       toast.dismiss();
       toast.error(errorMsg);

@@ -1,6 +1,10 @@
-﻿import { getDriverById,updateDriver } from '@/domains/identity';
+import { getDriverById,updateDriver } from '@/domains/identity';
+import { isProjectCloudinaryUrl } from '@/lib/cloudinary-server';
+import { clearDriverDisplayCache } from '@/lib/services/driver-display-cache';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
+import { invalidateCachedRole } from '@/lib/security/role-cache';
+import { getSupabaseServer } from '@/lib/supabase-server';
 import { NextResponse } from 'next/server';
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -37,8 +41,24 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: 'Driver not found' }, { status: 404 });
     }
 
+    if (updatedDriverData.profilePhotoUrl !== undefined) {
+      if (updatedDriverData.profilePhotoUrl === null || updatedDriverData.profilePhotoUrl === '') {
+        updatedDriverData.profilePhotoUrl = null;
+      } else if (typeof updatedDriverData.profilePhotoUrl === 'string' && isProjectCloudinaryUrl(updatedDriverData.profilePhotoUrl)) {
+        updatedDriverData.profilePhotoUrl = updatedDriverData.profilePhotoUrl.trim();
+      } else {
+        return NextResponse.json({ error: 'Invalid profile photo URL' }, { status: 400 });
+      }
+    }
+
     updatedDriverData.updatedAt = new Date().toISOString();
     await updateDriver(id, updatedDriverData);
+    clearDriverDisplayCache();
+    if (updatedDriverData.fullName || updatedDriverData.name) {
+      const supabase = getSupabaseServer();
+      await supabase.from('users').update({ name: updatedDriverData.fullName || updatedDriverData.name, updated_at: updatedDriverData.updatedAt }).eq('uid', id);
+      invalidateCachedRole(id);
+    }
 
     const freshDriver = await getDriverById(id);
     return NextResponse.json({

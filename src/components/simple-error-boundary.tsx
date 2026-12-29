@@ -70,6 +70,19 @@ export default class SimpleErrorBoundary extends Component<ErrorBoundaryProps, E
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     const errorMessage = error?.message || 'Unknown error';
 
+    // Report to Sentry error tracking
+    import('@sentry/nextjs')
+      .then((Sentry) => {
+        Sentry.captureException(error, {
+          extra: {
+            componentStack: errorInfo.componentStack,
+            isChunkError: this.state.isChunkError,
+            isNetworkError: this.state.isNetworkError,
+          },
+        });
+      })
+      .catch(() => {});
+
     // Log error details
     console.error('SimpleErrorBoundary caught an error:', {
       message: errorMessage,
@@ -192,7 +205,9 @@ export default class SimpleErrorBoundary extends Component<ErrorBoundaryProps, E
               Something went wrong
             </h1>
             <p className="text-muted-foreground mb-6">
-              {error?.message || 'An unexpected error occurred. Please try again.'}
+              {process.env.NODE_ENV === 'production'
+                ? 'An unexpected error occurred. Please try again or reload the page.'
+                : (error?.message || 'An unexpected error occurred. Please try again.')}
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <button

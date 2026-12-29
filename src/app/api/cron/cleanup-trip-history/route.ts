@@ -29,7 +29,7 @@ export async function GET(request: Request) {
 
     if (error) {
       console.error('Error in monthly driver_trip_history cleanup:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: 'Trip history cleanup failed' }, { status: 500 });
     }
 
     console.log(`✅ Monthly driver_trip_history cleanup complete: ${deletedCount || 0} records purged`);
@@ -42,6 +42,6 @@ export async function GET(request: Request) {
     });
   } catch (err: any) {
     console.error('Fatal error in cleanup-trip-history worker:', err);
-    return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 });
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
 }

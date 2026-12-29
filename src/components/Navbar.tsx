@@ -17,21 +17,19 @@ import { useNotifications } from '@/contexts/NotificationContext';
 import { useTransportEntitlement } from "@/hooks/useTransportEntitlement";
 import { safeImageSrc } from "@/lib/security/url-sanitizer";
 import { cn } from "@/lib/utils";
-import { AnimatePresence, motion } from "motion/react";
 import {
 	ArrowLeftRight,
 	Bell,
 	Bus,
 	ChevronRight,
-	ClipboardCheck,
 	GraduationCap,
 	LayoutDashboard,
 	LogOut,
 	Map,
 	MapPin,
-	Menu,
 	MessageCircle,
-	QrCode,RefreshCcw,
+	QrCode,
+	RefreshCcw,
 	Settings2,
 	ShieldCheck,
 	User,
@@ -39,8 +37,8 @@ import {
 	X
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname,useRouter } from "next/navigation";
-import React,{ useEffect,useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 interface NavbarProps {
   onMenuToggle?: () => void;
@@ -58,21 +56,77 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
   const { currentUser, userData, needsApplication } = useAuth();
   // Phase 3 — gate transport nav items (Track Bus / My Pass) by canonical entitlement.
   const { entitled: transportEntitled } = useTransportEntitlement();
-  const googleProvider = currentUser?.providerData?.find(p => p.providerId === 'google.com');
-  const rawGoogleName = googleProvider?.displayName || currentUser?.displayName;
-  const googleName = (rawGoogleName && !rawGoogleName.includes('@'))
-    ? rawGoogleName
-    : (userData?.fullName || userData?.name || "User");
+  const rawProfileName =
+    userData?.fullName ||
+    (userData as any)?.full_name ||
+    userData?.name;
+  const displayName = (rawProfileName && !rawProfileName.includes('@'))
+    ? rawProfileName
+    : ((currentUser?.displayName && !currentUser.displayName.includes('@'))
+        ? currentUser.displayName
+        : "User");
+  const rawProfilePhoto =
+    userData?.profilePhotoUrl ||
+    (userData as any)?.profile_photo_url ||
+    (userData as any)?.profilePhoto ||
+    (userData as any)?.profile_photo;
+  const profilePhotoSrc = (userData?.role !== 'admin' && rawProfilePhoto)
+    ? safeImageSrc(rawProfilePhoto, '')
+    : '';
   const router = useRouter();
   const pathname = usePathname();
   const appName = useAppName();
   const { unreadCount } = useNotifications();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMenuMounted, setIsMenuMounted] = useState(false);
   const [isSignOutDialogOpen, setIsSignOutDialogOpen] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
 
-  const isAdminArea = pathname?.startsWith('/admin');
-  const isModeratorArea = pathname?.startsWith('/moderator');
-  const isMobileCapable = isAdminArea || isModeratorArea;
+  const openMobileMenu = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setIsMenuMounted(true);
+    setIsMobileMenuOpen(true);
+  }, []);
+
+  const closeMobileMenu = useCallback(() => {
+    setIsMobileMenuOpen(false);
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      setIsMenuMounted(false);
+      closeTimerRef.current = null;
+    }, 370);
+  }, []);
+
+  const toggleMobileMenu = useCallback(() => {
+    if (isMobileMenuOpen) {
+      closeMobileMenu();
+    } else {
+      openMobileMenu();
+    }
+  }, [isMobileMenuOpen, openMobileMenu, closeMobileMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Close on Escape key
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMobileMenu();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isMobileMenuOpen, closeMobileMenu]);
 
   // Lock background page scroll when mobile hamburger menu is open
   useEffect(() => {
@@ -159,7 +213,10 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
 
   // Close mobile menu on route change
   useEffect(() => {
-    setIsMobileMenuOpen(false);
+    if (isMobileMenuOpen || isMenuMounted) {
+      closeMobileMenu();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
   // Hide bottom nav when mobile menu is open (for all roles)
@@ -233,19 +290,40 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
               </Link>
             )}
 
-            {/* Profile Dropdown / Mobile Menu Toggle */}
+            {/* Animated Hamburger Menu Toggle (Mobile) — matches notification bell size & color */}
             <div className="md:hidden">
               <Button
                 variant="ghost"
                 size="icon"
                 className={cn(
-                  "rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors duration-200 h-10 w-10",
+                  "relative rounded-full hover:bg-slate-100 dark:hover:bg-white/10 h-10 w-10 sm:h-9 sm:w-9 transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white",
                   isMobileMenuOpen && "bg-slate-100 dark:bg-white/10 text-slate-900 dark:text-white"
                 )}
-                onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                aria-label="Toggle navigation menu"
+                onClick={toggleMobileMenu}
+                aria-label={isMobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+                aria-expanded={isMobileMenuOpen}
+                aria-controls="mobile-nav-overlay"
               >
-                {isMobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+                <span className="relative flex flex-col justify-center items-center w-3.5 h-[11px]" aria-hidden="true">
+                  <span
+                    className={cn(
+                      "block h-[1.5px] w-full rounded-full bg-current transition-transform duration-200 ease-out origin-center",
+                      isMobileMenuOpen ? "translate-y-[4.5px] rotate-45" : "translate-y-0 rotate-0"
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      "block h-[1.5px] w-full rounded-full bg-current my-[3px] transition-opacity duration-150 ease-out",
+                      isMobileMenuOpen ? "opacity-0" : "opacity-100"
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      "block h-[1.5px] w-full rounded-full bg-current transition-transform duration-200 ease-out origin-center",
+                      isMobileMenuOpen ? "-translate-y-[4.5px] -rotate-45" : "translate-y-0 rotate-0"
+                    )}
+                  />
+                </span>
               </Button>
             </div>
 
@@ -268,12 +346,20 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
                 >
                   <DropdownMenuLabel className="font-normal p-2">
                     <div className="flex items-start space-x-3">
-                      <div className="w-8 h-8 bg-gradient-to-br from-rose-500 to-red-600 dark:from-blue-500 dark:to-purple-600 rounded-xl shadow-lg ring-1 ring-black/5 dark:ring-white/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                        <User className="h-4 w-4 text-white" />
+                      <div className="w-8 h-8 bg-gradient-to-br from-rose-500 to-red-600 dark:from-blue-500 dark:to-purple-600 rounded-xl shadow-lg ring-1 ring-black/5 dark:ring-white/20 flex items-center justify-center flex-shrink-0 mt-0.5 overflow-hidden">
+                        {profilePhotoSrc ? (
+                          <img
+                            src={profilePhotoSrc}
+                            alt={displayName}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <User className="h-4 w-4 text-white" />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0 space-y-0.5">
                         <p className="text-sm font-semibold text-slate-900 dark:text-white truncate leading-none">
-                          {googleName}
+                          {displayName}
                         </p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-medium">
                           {userData?.email || currentUser?.email}
@@ -311,58 +397,58 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
         </div>
       </div>
 
-      {/* Full Width Mobile Menu Overlay - Smooth top-right to bottom-left reveal */}
-      <AnimatePresence>
-      {isMobileMenuOpen && (
-        <motion.div
-          key="mobile-nav-overlay"
-          initial={{ opacity: 0, scale: 0.96 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.96 }}
-          transition={{ duration: 0.18, ease: 'easeOut' }}
-          style={{ transformOrigin: 'top right' }}
-          className="md:hidden fixed inset-0 w-full h-[100dvh] z-[100000] overflow-hidden overscroll-contain bg-white dark:bg-[#09090b] text-slate-900 dark:text-white flex flex-col shadow-2xl"
+      {/* Full Width Mobile Menu Overlay - Simple, smooth top-right to bottom reveal */}
+      {isMenuMounted && (
+        <div
+          id="mobile-nav-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          data-state={isMobileMenuOpen ? "open" : "closing"}
+          className="mobile-menu-panel md:hidden fixed inset-0 w-full h-[100dvh] z-[100000] overflow-hidden overscroll-contain bg-white dark:bg-[#09090b] text-slate-900 dark:text-white flex flex-col"
         >
-            {/* Profile Section - Prominent, larger header for all roles */}
-            <div className="px-6 sm:px-7 py-6 sm:py-7 min-h-[135px] sm:min-h-[145px] border-b border-rose-100/80 dark:border-white/10 bg-rose-50/50 dark:bg-white/[0.04] relative shrink-0 flex items-center transition-colors">
-              <div className="absolute top-6 right-6 flex items-center gap-3">
+          <div className="flex flex-col h-full w-full">
+            {/* Profile Section - Clean, lightweight header for all roles */}
+            <div className="px-6 sm:px-7 py-6 sm:py-7 min-h-[125px] sm:min-h-[135px] border-b border-rose-100/80 dark:border-white/10 bg-rose-50/60 dark:bg-white/[0.03] relative shrink-0 flex items-center">
+              <div className="absolute top-5 right-5 flex items-center gap-3">
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-11 w-11 rounded-full bg-slate-200/70 hover:bg-slate-200 text-slate-700 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white transition-all active:scale-95 shadow-sm border border-slate-300/60 dark:border-white/10"
-                  onClick={() => setIsMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="h-10 w-10 rounded-full bg-slate-200/70 hover:bg-slate-200 text-slate-700 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white transition-transform duration-200 active:scale-95"
+                  onClick={closeMobileMenu}
                 >
-                  <X className="h-6 w-6" />
+                  <X className="h-5 w-5" />
                 </Button>
               </div>
 
-              <div className="flex items-center gap-4.5 pr-14 w-full">
+              <div className="flex items-center gap-4 pr-12 w-full">
                 <div className="relative flex-shrink-0">
-                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-br from-rose-500 via-rose-600 to-indigo-700 dark:from-blue-600 dark:via-blue-700 dark:to-indigo-800 p-[2.5px] shadow-xl border border-white/60 dark:border-white/15">
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-rose-600 dark:bg-blue-600 p-[2px]">
                     <div className="w-full h-full rounded-full bg-rose-50 dark:bg-blue-950 flex items-center justify-center overflow-hidden">
-                      {userData?.role !== 'admin' && (userData?.profilePhotoUrl) && safeImageSrc(userData.profilePhotoUrl, '') ? (
+                      {profilePhotoSrc ? (
                         <img
-                          src={safeImageSrc(userData.profilePhotoUrl, '')}
-                          alt={userData?.fullName || userData?.name || "Profile"}
+                          src={profilePhotoSrc}
+                          alt={displayName}
                           className="w-full h-full object-cover"
                         />
                       ) : (
                         <span className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-blue-100 select-none">
-                          {(userData?.fullName || userData?.name || googleName || 'U').trim().charAt(0).toUpperCase()}
+                          {displayName.trim().charAt(0).toUpperCase()}
                         </span>
                       )}
                     </div>
                   </div>
                 </div>
-                <div className="flex-1 min-w-0 flex flex-col gap-1">
-                  <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight leading-snug truncate">
-                    {googleName}
+                <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                  <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight leading-snug truncate">
+                    {displayName}
                   </h2>
-                  <p className="text-sm sm:text-base text-slate-500 dark:text-gray-400 font-medium truncate">
+                  <p className="text-sm text-slate-500 dark:text-gray-400 font-medium truncate">
                     {userData?.email || currentUser?.email}
                   </p>
                   <div className="flex pt-0.5">
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-300 uppercase tracking-widest shadow-sm">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-300 uppercase tracking-widest">
                       {userData?.role || "Member"}
                     </span>
                   </div>
@@ -370,8 +456,8 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
               </div>
             </div>
 
-            {/* Navigation Grid/List - Generous, comfortable touch targets for all roles */}
-            <div className="flex-1 px-0 py-2 overflow-y-auto no-scrollbar space-y-0.5">
+            {/* Navigation List - Generous, comfortable touch targets for all roles */}
+            <div className="flex-1 px-0 py-1.5 overflow-y-auto no-scrollbar">
               {mobileRoutes.map((route, idx) => {
                 const allMobileHrefs = mobileRoutes.map(r => r.href);
                 const isActive = pathname === route.href || (
@@ -382,77 +468,76 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
                 const isLast = idx === mobileRoutes.length - 1;
 
                 return (
-                  <div key={route.href}>
-                    <Link
-                      href={route.href}
-                      prefetch={true}
-                      onTouchStart={() => router.prefetch(route.href)}
-                      onPointerDown={() => router.prefetch(route.href)}
-                      onClick={() => setIsMobileMenuOpen(false)}
-                      className={cn(
-                        "group flex items-center justify-between py-3.5 sm:py-4.5 px-5 sm:px-6 transition-colors duration-150",
+                  <Link
+                    key={route.href}
+                    href={route.href}
+                    prefetch={true}
+                    onTouchStart={() => router.prefetch(route.href)}
+                    onPointerDown={() => router.prefetch(route.href)}
+                    onClick={closeMobileMenu}
+                    className={cn(
+                      "group flex items-center justify-between py-3.5 sm:py-4 px-5 sm:px-6 transition-colors duration-150 active:bg-slate-100 dark:active:bg-white/[0.06]",
+                      isActive
+                        ? "bg-rose-500/10 dark:bg-white/5 border-l-2 border-l-rose-500 dark:border-l-blue-500"
+                        : cn("hover:bg-slate-100/70 dark:hover:bg-white/[0.02]", !isLast && "border-b border-slate-100 dark:border-white/[0.04]")
+                    )}
+                  >
+                    <div className="flex items-center gap-3.5 sm:gap-4">
+                      <div className={cn(
+                        "w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center transition-colors duration-150",
                         isActive
-                          ? "bg-rose-500/10 dark:bg-white/5 border-l-2 border-l-rose-500 dark:border-l-blue-500"
-                          : cn("hover:bg-slate-100/70 dark:hover:bg-white/[0.02]", !isLast && "border-b border-slate-100 dark:border-white/[0.04]")
-                      )}
-                    >
-                      <div className="flex items-center gap-3.5 sm:gap-4.5">
-                        <div className={cn(
-                          "w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center transition-colors duration-150",
-                          isActive
-                            ? "bg-rose-500/15 text-rose-600 dark:bg-blue-600/20 dark:text-blue-400"
-                            : "bg-slate-100 text-slate-500 group-hover:text-slate-800 group-hover:bg-slate-200/70 dark:bg-white/[0.03] dark:text-gray-400 dark:group-hover:text-gray-200 dark:group-hover:bg-white/[0.06]"
-                        )}>
-                          <route.icon className={cn("h-4.5 w-4.5 sm:h-5 sm:w-5", isActive ? "text-rose-600 dark:text-blue-400" : "text-slate-500 dark:text-gray-400")} />
-                        </div>
-                        <span className={cn(
-                          "text-[15px] sm:text-base font-medium tracking-wide transition-colors",
-                          isActive
-                            ? "text-rose-600 dark:text-blue-400 font-semibold"
-                            : "text-slate-700 group-hover:text-slate-900 dark:text-gray-300 dark:group-hover:text-white"
-                        )}>
-                          {route.label}
-                        </span>
+                          ? "bg-rose-500/15 text-rose-600 dark:bg-blue-600/20 dark:text-blue-400"
+                          : "bg-slate-100 text-slate-500 dark:bg-white/[0.03] dark:text-gray-400"
+                      )}>
+                        <route.icon className={cn("h-4.5 w-4.5 sm:h-5 sm:w-5", isActive ? "text-rose-600 dark:text-blue-400" : "text-slate-500 dark:text-gray-400")} />
                       </div>
-                      <ChevronRight className={cn(
-                        "h-4.5 w-4.5 transition-transform duration-150",
+                      <span className={cn(
+                        "text-[15px] sm:text-base font-medium tracking-wide",
                         isActive
-                          ? "text-rose-600 dark:text-blue-400 opacity-100"
-                          : "text-slate-400 opacity-40 group-hover:opacity-80 -translate-x-1 group-hover:translate-x-0 dark:text-gray-600"
-                      )} />
-                    </Link>
-                  </div>
+                          ? "text-rose-600 dark:text-blue-400 font-semibold"
+                          : "text-slate-700 dark:text-gray-300"
+                      )}>
+                        {route.label}
+                      </span>
+                    </div>
+                    <ChevronRight className={cn(
+                      "h-4.5 w-4.5",
+                      isActive
+                        ? "text-rose-600 dark:text-blue-400 opacity-100"
+                        : "text-slate-400 opacity-40 dark:text-gray-600"
+                    )} />
+                  </Link>
                 );
               })}
             </div>
 
             {/* Appearance & Sign Out Section */}
-            <div className="p-5 sm:p-6 pb-[max(2rem,env(safe-area-inset-bottom,0px))] mt-auto bg-slate-50/90 dark:bg-white/[0.02] border-t border-slate-200/70 dark:border-white/5 shrink-0 flex flex-col justify-center gap-3 transition-colors">
+            <div className="p-5 sm:p-6 pb-[max(1.75rem,env(safe-area-inset-bottom,0px))] mt-auto bg-slate-50/90 dark:bg-white/[0.02] border-t border-slate-200/70 dark:border-white/5 shrink-0 flex flex-col justify-center gap-3">
               <ThemeToggle variant="row" />
               <Button
                 variant="default"
                 size="lg"
                 onClick={() => {
-                  setIsMobileMenuOpen(false);
+                  closeMobileMenu();
                   setIsSignOutDialogOpen(true);
                 }}
-                className="w-full justify-center bg-gradient-to-r from-red-600/90 to-rose-700/90 hover:from-red-600 hover:to-rose-700 text-white rounded-xl py-3.5 h-12 text-base font-bold shadow-md shadow-red-900/20 border border-transparent dark:border-white/5 transition-all active:scale-[0.98] flex items-center gap-2.5"
+                className="w-full justify-center bg-rose-600 hover:bg-rose-700 text-white rounded-xl py-3 h-12 text-base font-bold transition-colors active:scale-[0.98] flex items-center gap-2.5"
               >
                 <LogOut className="h-4.5 w-4.5" />
                 <span>Sign Out</span>
               </Button>
 
               {/* Branding Footer */}
-              <div className="mt-1 flex items-center justify-center gap-2 text-slate-500 dark:text-gray-500">
-                <Bus className="h-4 w-4 text-rose-500 dark:text-blue-500/80" />
-                <span className="text-[11px] font-black uppercase tracking-[0.2em]">{appName}</span>
+              <div className="mt-0.5 flex items-center justify-center gap-2 text-slate-500 dark:text-gray-500">
+                <Bus className="h-3.5 w-3.5 text-rose-500 dark:text-blue-500/80" />
+                <span className="text-[11px] font-bold uppercase tracking-[0.2em]">{appName}</span>
                 <span className="text-slate-400 dark:text-gray-700">•</span>
-                <span className="text-[10px] font-bold text-slate-500 dark:text-gray-600 font-mono">v2.4.0</span>
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-600 font-mono">v2.4.0</span>
               </div>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </div>
+      )}
 
       {/* Root-level controlled SignOut dialog to survive mobile menu closing */}
       <SignOutButton

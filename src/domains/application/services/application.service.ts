@@ -35,7 +35,7 @@ import type { Application,ApplicationState,ApplicationType } from '@/lib/types/a
 import { isUpcomingApplication } from '@/lib/utils/application-eligibility';
 import { calculateValidUntilDate } from '@/lib/utils/date-utils';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
-import { normalizeShift } from '@/lib/utils/shift-utils';
+import { isValidStudentShift, normalizeShift } from '@/lib/utils/shift-utils';
 import * as repository from '../repositories/application.repository';
 
 // ─── CRUD Methods ────────────────────────────────────────────────────────────
@@ -229,6 +229,99 @@ export async function submitFinal(
     }
   }
 
+  // SECURITY (HIGH-2): Validate applicant-supplied Cloudinary asset URLs at write time so
+  // an applicant cannot attach another user's photo/receipt URL (prevents cross-tenant deletion IDOR & javascript: URI storage).
+  {
+    const imageUrlFields: Array<[string, unknown]> = [
+      ['profilePhotoUrl', formData.profilePhotoUrl],
+      ['profile_photo_url', formData.profile_photo_url],
+      ['paymentEvidenceUrl', formData.paymentInfo?.paymentEvidenceUrl],
+      ['receiptImageUrl', formData.receiptImageUrl],
+    ];
+    const nonEmptyUrls = imageUrlFields.filter(([, v]) => typeof v === 'string' && v.trim().length > 0);
+    if (nonEmptyUrls.length > 0) {
+      const { extractPublicId, isProjectCloudinaryUrl, isUserOwnedPublicId } = await import('@/lib/cloudinary-server');
+      for (const [fieldName, rawVal] of nonEmptyUrls) {
+        const urlStr = String(rawVal).trim();
+        if (!isProjectCloudinaryUrl(urlStr)) {
+          return {
+            success: false,
+            error: `Invalid ${fieldName}: must be a valid project Cloudinary HTTPS URL.`,
+            status: 400,
+          };
+        }
+        const publicId = extractPublicId(urlStr);
+        if (!publicId || !isUserOwnedPublicId(publicId, uid)) {
+          return {
+            success: false,
+            error: `Forbidden ${fieldName}: uploaded asset must belong to your account.`,
+            status: 403,
+          };
+        }
+      }
+    }
+  }
+
+  // DPDP Act 2023 § 9: Server-side DOB & minor (<18) parental consent self-declaration enforcement.
+  // - Fresh/future applications MUST provide a valid DOB (missing DOB cannot bypass age checks).
+  // - Renewal applications ALWAYS read trusted DOB from student_profiles (never trusting client DOB).
+  {
+    const computeAgeYears = (dobStr: string): number | null => {
+      const birthDate = new Date(dobStr);
+      if (Number.isNaN(birthDate.getTime()) || birthDate > new Date()) return null;
+      const today = new Date();
+      let years = today.getFullYear() - birthDate.getFullYear();
+      const mDiff = today.getMonth() - birthDate.getMonth();
+      if (mDiff < 0 || (mDiff === 0 && today.getDate() < birthDate.getDate())) {
+        years--;
+      }
+      return years;
+    };
+
+    if (isRenewal) {
+      const renewalStudent = await Student.getByUid(uid).catch(() => null);
+      const trustedDob = typeof (renewalStudent as any)?.dob === 'string' ? (renewalStudent as any).dob.trim() : '';
+      // Never trust client-supplied DOB/consent flags on renewal payloads
+      delete formData.minorConsentDeclaredAt;
+      delete formData.minorConsentVerifiedAt;
+      if (trustedDob) {
+        formData.dob = trustedDob;
+        const renewalAge = computeAgeYears(trustedDob);
+        if (renewalAge !== null) {
+          formData.authoritativeIsMinor = renewalAge < 18;
+        }
+      }
+    } else {
+      const rawDob = typeof formData.dob === 'string' ? formData.dob.trim() : '';
+      if (!rawDob) {
+        return { success: false, error: 'Date of Birth is required to complete age verification.', status: 400 };
+      }
+      const computedAge = computeAgeYears(rawDob);
+      if (computedAge === null) {
+        return { success: false, error: 'Valid Date of Birth is required.', status: 400 };
+      }
+      if (computedAge < 12 || computedAge > 100) {
+        return { success: false, error: 'Applicant age must be between 12 and 100 years.', status: 400 };
+      }
+      formData.authoritativeIsMinor = computedAge < 18;
+      delete formData.minorConsentVerifiedAt;
+      if (computedAge < 18) {
+        const parentName = String(formData.parentName || '').trim();
+        const parentPhone = String(formData.parentPhone || '').trim();
+        if (!parentName || !parentPhone || formData.parentalConsentAccepted !== true) {
+          return {
+            success: false,
+            error: 'Applicants under 18 require parent/guardian contact details and parental consent acknowledgment before submitting.',
+            status: 400,
+          };
+        }
+        formData.minorConsentDeclaredAt = now;
+        formData.minorConsentMethod = 'self_declaration_checkbox';
+        formData.minorConsentVerificationStatus = 'pending_independent_verification';
+      }
+    }
+  }
+
   // Preflight check for offline payment transaction reference anti-replay
   const offlineTxId = String(
     formData.transactionId ||
@@ -247,13 +340,32 @@ export async function submitFinal(
     const db = getSupabaseServer();
     const cleanTxId = offlineTxId.trim();
 
-    // 1. Check existing payments
-    const { data: existingPay } = await db
+    // SECURITY: Reject PostgREST filter metacharacters & wildcards (prevents filter injection
+    // and wildcard bypasses like '%' or ',state.eq.submitted' in the .or() JSONB duplicate check).
+    if (!/^[A-Za-z0-9/_-]{3,100}$/.test(cleanTxId)) {
+      return {
+        success: false,
+        error: 'Transaction reference ID may only contain letters, numbers, hyphens, underscores, or slashes (3–100 characters).',
+        status: 400,
+      };
+    }
+
+    // 1. Check existing payments (fail closed on DB errors)
+    const { data: existingPay, error: existingPayErr } = await db
       .from('payments')
       .select('payment_id, offline_transaction_id')
       .ilike('offline_transaction_id', cleanTxId)
       .in('status', ['Completed', 'Pending'])
       .limit(1);
+
+    if (existingPayErr) {
+      console.error('[ApplicationService] Failed to verify offline transaction uniqueness (payments):', existingPayErr.message);
+      return {
+        success: false,
+        error: 'Unable to verify payment reference right now. Please try again shortly.',
+        status: 503,
+      };
+    }
 
     if (existingPay && existingPay.length > 0) {
       return {
@@ -263,15 +375,24 @@ export async function submitFinal(
       };
     }
 
-    // 2. Direct PostgreSQL JSONB filter across all non-rejected applications (<2ms, 0 memory overhead)
+    // 2. Direct PostgreSQL JSONB filter across all non-rejected applications (fail closed on DB errors)
     const targetAppId = body.applicationId || uid;
-    const { data: dupApps } = await db
+    const { data: dupApps, error: dupAppsErr } = await db
       .from('applications')
       .select('application_id')
       .not('state', 'in', '("rejected","cancelled","expired")')
       .neq('application_id', targetAppId)
       .or(`form_data->>transactionId.ilike.${cleanTxId},form_data->paymentInfo->>paymentReference.ilike.${cleanTxId},form_data->paymentInfo->>transactionId.ilike.${cleanTxId},form_data->paymentDetails->>transactionId.ilike.${cleanTxId},payment_info->>transactionId.ilike.${cleanTxId}`)
       .limit(1);
+
+    if (dupAppsErr) {
+      console.error('[ApplicationService] Failed to verify offline transaction uniqueness (applications):', dupAppsErr.message);
+      return {
+        success: false,
+        error: 'Unable to verify payment reference right now. Please try again shortly.',
+        status: 503,
+      };
+    }
 
     if (dupApps && dupApps.length > 0) {
       return {
@@ -419,6 +540,13 @@ export async function submitFinal(
     if (!activePolicy) {
       return { success: false, error: 'No unique published policy applies to the current academic session.', status: 409 };
     }
+    if (!isRenewal && startYear < activePolicy.academic_cycle_start_year) {
+      return {
+        success: false,
+        error: `Academic cycle ${startYear} has already ended. Please select the current or upcoming academic session.`,
+        status: 400,
+      };
+    }
     if (startYear > activePolicy.academic_cycle_start_year) {
       appType = 'future';
     } else {
@@ -432,8 +560,12 @@ export async function submitFinal(
   const rawShift = formData.shift || formData.selectedShift || body.shift;
   const shift = normalizeShift(rawShift);
 
-  if (!shift) {
-    throw new Error('Shift selection (Morning or Evening) is required for application submission.');
+  if (!shift || !isValidStudentShift(shift)) {
+    return {
+      success: false,
+      error: 'Shift selection (Morning or Evening) is required for application submission.',
+      status: 400,
+    };
   }
 
   let needsCapacityReview = Boolean(body.needsCapacityReview);
@@ -533,23 +665,43 @@ export async function verifyUpcoming(
     return { success: false, error: 'Application not found', status: 404 };
   }
 
-  if (app.state !== 'submitted' && app.state !== 'draft') {
+  if (app.state !== 'submitted') {
     return { success: false, error: `Application in state '${app.state}' cannot be verified`, status: 400 };
   }
 
-  const now = new Date().toISOString();
+  if (!app.academicPolicyRevisionId || !validateAcademicPolicy(app.academicPolicySnapshot)) {
+    return {
+      success: false,
+      error: 'Application cannot be verified because its immutable academic policy revision is missing or invalid.',
+      status: 409,
+    };
+  }
 
-  await repository.update(applicationId, {
-    state: 'verified_upcoming',
-    verifiedUpcomingAt: now,
-    verifiedUpcomingBy: verifierData.name,
-    verifiedUpcomingById: verifierData.uid,
-    updatedAt: now,
-    stateHistory: [
-      ...(app.stateHistory || []),
-      { state: 'verified_upcoming', timestamp: now, actor: verifierData.uid }
-    ]
-  });
+  const now = new Date().toISOString();
+  const db = getSupabaseServer();
+  const { data: updatedRows, error: updateErr } = await db
+    .from('applications')
+    .update({
+      state: 'verified_upcoming',
+      verified_upcoming_at: now,
+      verified_upcoming_by: verifierData.name,
+      verified_upcoming_by_id: verifierData.uid,
+      updated_at: now,
+      state_history: [
+        ...(app.stateHistory || []),
+        { state: 'verified_upcoming', timestamp: now, actor: verifierData.uid }
+      ],
+    })
+    .eq('application_id', applicationId)
+    .eq('state', 'submitted')
+    .select('application_id');
+
+  if (updateErr) {
+    return { success: false, error: 'Failed to verify upcoming application', status: 500 };
+  }
+  if (!updatedRows || updatedRows.length === 0) {
+    return { success: false, error: 'Application state changed concurrently and could not be verified', status: 409 };
+  }
 
   void createAuditEvent({
     action: 'application_verified_upcoming',
@@ -680,11 +832,19 @@ export async function approve(
   // Intercept upcoming applications (respecting admin startYear/endYear overrides):
   // verifying an upcoming application MUST NOT create a student profile or consume
   // bus capacity. It transitions state to 'verified_upcoming' only.
+  const originalDurationYears = Math.max(
+    1,
+    Number(
+      appFormData.durationYears ||
+      (Number(app.session_end_year || appFormData.sessionEndYear || 0) - Number(app.session_start_year || appFormData.sessionStartYear || 0)) ||
+      1
+    )
+  );
   const effectiveOverrideStart = overrides?.startYear ? Number(overrides.startYear) : 0;
   const effectiveOverrideEnd = overrides?.endYear
     ? Number(overrides.endYear)
     : effectiveOverrideStart > 0
-    ? effectiveOverrideStart + 1
+    ? effectiveOverrideStart + originalDurationYears
     : 0;
   const effectiveAppForEligibility = effectiveOverrideStart > 0
     ? {
@@ -797,10 +957,12 @@ export async function approve(
     };
   }
 
-  // Record an administrator-verified offline payment before any student or
-  // seat entitlement can be committed. A retry uses the application ID as a
-  // stable ledger key and is accepted only when the existing immutable facts
-  // match exactly.
+  // Prepare and validate offline payment prerequisites BEFORE touching bus capacity.
+  // CRITICAL: Do NOT write an immutable `status = 'Completed'` payment row before capacity
+  // and activation succeed — otherwise CAPACITY_FULL (409) / SHIFT_MISMATCH leaves an
+  // orphaned immutable Completed receipt that lets rejected applicants download signed PDFs
+  // and triggers payment-reconciliation cron auto-activation.
+  let pendingOfflinePaymentPayload: Parameters<typeof import('@/domains/payment').createOfflinePaymentAtApproval>[0] | null = null;
   if (appPaymentMode === 'offline') {
     const feeSnapshot = readAuthoritativeFeeSnapshot(appPaymentInfo.feeSnapshot);
     const startYear = Number(app.session_start_year || appFormData.sessionStartYear || 0);
@@ -825,41 +987,54 @@ export async function approve(
       return { success: false, error: 'Offline payment approval requires the student identity and enrollment record.', status: 409 };
     }
 
-    try {
-      const Payment = await import('@/domains/payment');
-      await Payment.createOfflinePaymentAtApproval({
-        paymentId: `offline_application_${applicationId}`,
-        studentId,
-        studentUid: app.applicant_uid,
-        studentName,
-        amount: feeSnapshot!.totalAmountPaise / 100,
-        durationYears: feeSnapshot!.durationYears,
-        sessionStartYear: startYear,
-        sessionEndYear: endYear,
-        validUntil: validUntil.toISOString(),
-        transactionId: appPaymentInfo.paymentReference || appFormData.transactionId || '',
-        paidAt: appPaymentInfo.paidAt || appFormData.paidAt
-          ? new Date(appPaymentInfo.paidAt || appFormData.paidAt)
-          : new Date(),
-        receipt: appPaymentInfo.paymentEvidenceUrl || appFormData.receiptImageUrl || '',
-        approverUserId: approverData.uid,
-        approverName: approverData.name,
-        approverEmpId: '',
-        approverRole: approverData.role,
-        purpose: app.application_type === 'renewal' || app.application_type === 'renewal_after_soft_block'
-          ? 'renewal'
-          : 'new_registration',
-        metadata: { fee_snapshot: feeSnapshot, application_id: applicationId },
-      });
-    } catch (error) {
-      console.error('[application] Verified offline payment ledger write failed before entitlement commit:', error);
-      await releaseApprovalLock();
-      return {
-        success: false,
-        error: 'The verified payment could not be recorded safely. No student or transport entitlement was granted; retry after the ledger is available.',
-        status: 503,
-      };
+    const candidateOfflineTxId = String(appPaymentInfo.paymentReference || appFormData.transactionId || '').trim();
+    const expectedOfflinePaymentId = `offline_application_${applicationId}`;
+    if (candidateOfflineTxId) {
+      const { data: dupPay, error: dupPayErr } = await db
+        .from('payments')
+        .select('payment_id')
+        .ilike('offline_transaction_id', candidateOfflineTxId)
+        .neq('payment_id', expectedOfflinePaymentId)
+        .in('status', ['Completed', 'Pending'])
+        .limit(1);
+      if (dupPayErr) {
+        await releaseApprovalLock();
+        return { success: false, error: 'Unable to verify offline transaction reference uniqueness before approval.', status: 503 };
+      }
+      if (dupPay && dupPay.length > 0) {
+        await releaseApprovalLock();
+        return { success: false, error: 'Duplicate offline transaction reference ID detected; cannot approve.', status: 409 };
+      }
     }
+
+    pendingOfflinePaymentPayload = {
+      paymentId: expectedOfflinePaymentId,
+      studentId,
+      studentUid: app.applicant_uid,
+      studentName,
+      amount: feeSnapshot!.totalAmountPaise / 100,
+      durationYears: feeSnapshot!.durationYears,
+      sessionStartYear: startYear,
+      sessionEndYear: endYear,
+      validUntil: validUntil.toISOString(),
+      transactionId: appPaymentInfo.paymentReference || appFormData.transactionId || '',
+      paidAt: appPaymentInfo.paidAt || appFormData.paidAt
+        ? new Date(appPaymentInfo.paidAt || appFormData.paidAt)
+        : new Date(),
+      receipt: appPaymentInfo.paymentEvidenceUrl || appFormData.receiptImageUrl || '',
+      approverUserId: approverData.uid,
+      approverName: approverData.name,
+      approverEmpId: '',
+      approverRole: approverData.role,
+      purpose: app.application_type === 'renewal' || app.application_type === 'renewal_after_soft_block'
+        ? 'renewal'
+        : 'new_registration',
+      metadata: {
+        fee_snapshot: feeSnapshot,
+        application_id: applicationId,
+        entitlement_status: 'active',
+      },
+    };
   }
 
   const isRenewal = app.application_type === 'renewal' || app.application_type === 'renewal_after_soft_block';
@@ -931,6 +1106,7 @@ const finalSessionEndYear = ((student as any).sessionEndYear && (student as any)
         if (rpcError || !rpcResult?.success) {
           const rawErr = rpcResult?.error || rpcError?.message || 'Renewal with seat assignment failed';
           const isCapacity = rawErr.includes('CAPACITY_FULL') || rpcResult?.error === 'CAPACITY_FULL';
+          const isShiftMismatch = rawErr.includes('SHIFT_MISMATCH');
           const capacityErr: any = new Error(
             isCapacity
               ? 'CAPACITY_FULL: Assigned bus is at full capacity for this shift. Please select an alternative bus (overrideBusId) to approve this renewal.'
@@ -939,6 +1115,8 @@ const finalSessionEndYear = ((student as any).sessionEndYear && (student as any)
           if (isCapacity) {
             capacityErr.status = 409;
             capacityErr.needsCapacityReview = true;
+          } else if (isShiftMismatch) {
+            capacityErr.status = 409;
           }
           throw capacityErr;
         }
@@ -1010,6 +1188,11 @@ const finalSessionEndYear = ((student as any).sessionEndYear && (student as any)
           err.needsCapacityReview = true;
           throw err;
         }
+        if (/SHIFT_MISMATCH/i.test(errMsg)) {
+          const err: any = new Error(errMsg);
+          err.status = 409;
+          throw err;
+        }
         throw new Error(errMsg);
       }
 
@@ -1062,6 +1245,34 @@ const finalSessionEndYear = ((student as any).sessionEndYear && (student as any)
 
   // Step 2 committed successfully; clear compensating rollback flag
   seatCompensation = null;
+
+  // Commit immutable Completed offline payment ledger row ONLY AFTER capacity & activation succeeded
+  if (pendingOfflinePaymentPayload) {
+    try {
+      const Payment = await import('@/domains/payment');
+      await Payment.createOfflinePaymentAtApproval(pendingOfflinePaymentPayload);
+    } catch (payErr: any) {
+      console.error('[application] CRITICAL: Post-activation offline payment ledger write failed (requires reconciliation):', payErr);
+      void createAuditEvent({
+        action: 'offline_payment_ledger_sync_failed',
+        category: 'payments',
+        severity: 'critical',
+        summary: `Offline payment ledger write failed after activation for application ${applicationId}`,
+        actor_id: approverData.uid,
+        actor_name: approverData.name,
+        actor_role: approverData.role as any,
+        target_type: 'application',
+        target_id: applicationId,
+        target_name: pendingOfflinePaymentPayload.studentName,
+        metadata: {
+          payment_id: pendingOfflinePaymentPayload.paymentId,
+          student_uid: pendingOfflinePaymentPayload.studentUid,
+          amount: pendingOfflinePaymentPayload.amount,
+          error: payErr?.message || String(payErr),
+        },
+      }).catch(() => {});
+    }
+  }
 
   // ── Step 3: Side effects — AFTER finalize (non-critical) ───────
   // H4: Payment, audit, notification run last. Each is idempotent.
@@ -1202,11 +1413,14 @@ async function deleteRejectedApplicationAssets(app: Record<string, any>): Promis
   if (candidateUrls.length === 0) return;
 
   try {
-    const { deleteAsset, extractPublicId } = await import('@/lib/cloudinary-server');
+    const { deleteAsset, extractPublicId, isUserOwnedPublicId } = await import('@/lib/cloudinary-server');
+    const ownerUid = String(app?.applicant_uid || app?.applicantUid || '').trim();
+    if (!ownerUid) return;
     await Promise.allSettled(
       candidateUrls.map(async (url) => {
         const publicId = extractPublicId(url);
-        if (!publicId) return;
+        // Defense-in-depth (HIGH-2): only delete Cloudinary assets provably owned by the applicant UID
+        if (!publicId || !isUserOwnedPublicId(publicId, ownerUid)) return;
         const ok = await deleteAsset(publicId, 'image');
         if (!ok) {
           console.warn('[application.reject] Cloudinary delete returned false for publicId:', publicId);
@@ -1515,6 +1729,12 @@ async function buildStudentData(
       !Number.isInteger(durationYears) || durationYears > 10) {
     throw new Error('Application is missing an authoritative academic session.');
   }
+  const paidFeeSnapshot = readAuthoritativeFeeSnapshot(fd?.paymentInfo?.feeSnapshot || app?.payment_info?.feeSnapshot);
+  if (paidFeeSnapshot && durationYears !== paidFeeSnapshot.durationYears) {
+    throw new Error(
+      `Session duration (${durationYears} yr) does not match paid fee snapshot (${paidFeeSnapshot.durationYears} yr).`
+    );
+  }
 
   const busId = overrides?.busId || app.bus_id || app.busId || fd.busId || fd.bus_id || fd.selectedBus;
   const routeId = app.route_id || app.routeId || fd.routeId || fd.route_id || fd.selectedRoute;
@@ -1655,6 +1875,39 @@ async function postCommitApprovalSideEffects(
       metadata: { applicationId: app.application_id },
     })
   );
+
+  // Persist minor parental consent self-declaration evidence in immutable audit_events
+  // so it survives finalize_application_approval deleting fresh `applications` rows.
+  const appFd = app.form_data || app.formData || {};
+  if (
+    applicationType === 'new' &&
+    (appFd.authoritativeIsMinor === true || appFd.parentalConsentAccepted === true || appFd.minorConsentDeclaredAt)
+  ) {
+    const rawParentPhone = String(appFd.parentPhone || '').replace(/\D+/g, '');
+    tasks.push(
+      createAuditEvent({
+        category: 'applications',
+        action: 'minor_parental_consent_recorded',
+        summary: `Under-18 parental consent self-declaration preserved on approval for ${approvedTargetName}`,
+        severity: 'medium',
+        actor_id: approverData.uid,
+        actor_name: approverData.name,
+        actor_role: approverData.role,
+        target_type: 'student',
+        target_id: app.applicant_uid,
+        target_name: approvedTargetName,
+        metadata: {
+          application_id: app.application_id,
+          self_declared_parental_consent: Boolean(appFd.parentalConsentAccepted),
+          consent_method: appFd.minorConsentMethod || 'self_declaration_checkbox',
+          consent_recorded_at: appFd.minorConsentDeclaredAt || app.submitted_at || app.created_at || new Date().toISOString(),
+          parent_name: String(appFd.parentName || '').trim() || null,
+          parent_phone_last4: rawParentPhone ? rawParentPhone.slice(-4) : null,
+          verification_status: appFd.minorConsentVerificationStatus || 'pending_independent_verification',
+        },
+      })
+    );
+  }
 
   // Notification (idempotent)
   tasks.push(

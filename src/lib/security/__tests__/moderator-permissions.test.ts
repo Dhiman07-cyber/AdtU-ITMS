@@ -111,6 +111,9 @@ describe('Moderator Permission Boundary & Fail-Closed Enforcement', () => {
       const reassignDriver = await requireModeratorPermission(modAuth, 'drivers', 'canReassign');
       expect(reassignDriver?.status).toBe(403);
 
+      const managePickupBlocks = await requireModeratorPermission(modAuth, 'drivers', 'canManagePickupBlocks');
+      expect(managePickupBlocks?.status).toBe(403);
+
       const reassignBus = await requireModeratorPermission(modAuth, 'buses', 'canReassign');
       expect(reassignBus?.status).toBe(403);
     });
@@ -161,6 +164,24 @@ describe('Moderator Permission Boundary & Fail-Closed Enforcement', () => {
       // Non-granted actions on OTHER resources fail
       const deniedApprove = await requireModeratorPermission(modAuth, 'applications', 'canApprove');
       expect(deniedApprove?.status).toBe(403);
+
+      const deniedBlocks = await requireModeratorPermission(modAuth, 'drivers', 'canManagePickupBlocks');
+      expect(deniedBlocks?.status).toBe(403);
+    });
+
+    it('grants pickup block management only when explicitly assigned', async () => {
+      vi.mocked(identityModule.getModeratorById).mockResolvedValue({
+        uid: 'mod-custom-perm',
+        email: 'mod@adtu.edu.in',
+        name: 'Custom Mod',
+        permissions: {
+          drivers: { canManagePickupBlocks: true },
+        },
+      } as any);
+
+      const modAuth = { uid: 'mod-custom-perm', role: 'moderator' as const, email: 'mod@adtu.edu.in', name: 'Custom Mod' };
+      expect(await requireModeratorPermission(modAuth, 'drivers', 'canManagePickupBlocks')).toBeNull();
+      expect((await requireModeratorPermission(modAuth, 'drivers', 'canDelete'))?.status).toBe(403);
     });
 
     it('respects cache invalidation when permissions are dynamically updated', async () => {

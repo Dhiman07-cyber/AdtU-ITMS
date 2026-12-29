@@ -3,6 +3,8 @@ import { invalidateBusCache } from '@/domains/fleet';
 import { clearStudentAssignmentMemoryCache } from '@/domains/student';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { getBusIdVariations } from '@/lib/utils';
 import crypto from 'crypto';
@@ -40,6 +42,11 @@ export async function POST(req: NextRequest) {
         const permissionDenied = await requireModeratorPermission(auth, 'buses', 'canReassign');
         if (permissionDenied) return permissionDenied;
 
+        const rl = await applyRateLimit(createRateLimitId(auth.uid, 'fleet:assign-routes'), RateLimits.CREATE);
+        if (!rl.allowed) {
+            return NextResponse.json({ success: false, message: 'Too many requests' }, { status: 429, headers: rl.headers });
+        }
+
         const body: AssignRoutesBody = await req.json();
         const { netChanges, stagingSnapshot, actorInfo } = body;
 
@@ -57,7 +64,8 @@ export async function POST(req: NextRequest) {
             .in('id', routeIds);
 
         if (routeErr) {
-            return NextResponse.json({ success: false, message: `Failed to read routes: ${routeErr.message}` }, { status: 500 });
+            console.error('[assign-routes] Failed to read routes:', routeErr.message);
+            return NextResponse.json({ success: false, message: 'Failed to validate routes' }, { status: 500 });
         }
 
         const routeMap = new Map((routeRows || []).map((r: any) => [r.id, r]));
@@ -77,15 +85,23 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // ── Phase 1b: Active Trip Guard (Buses) ──
+        // ── Phase 1b: Active Trip Guard (Buses — fail-closed on DB error) ──
         const allBusVariations = [...new Set(netChanges.flatMap(c => getBusIdVariations(c.busId)))];
-        const { data: activeTrips } = await supabase
+        const { data: activeTrips, error: activeTripsErr } = await supabase
             .from('active_trips')
             .select('id, bus_id, status')
             .in('bus_id', allBusVariations)
             .in('status', ['active', 'SCHEDULED', 'IN_TRANSIT', 'started', 'in_progress'])
             .gt('expires_at', new Date().toISOString())
             .limit(1);
+
+        if (activeTripsErr) {
+            console.error('[assign-routes] Active trip guard query failed (failing closed):', activeTripsErr.message);
+            return NextResponse.json({
+                success: false,
+                message: 'Could not verify active trip status. Route reassignment was aborted for safety.',
+            }, { status: 503 });
+        }
 
         if (activeTrips && activeTrips.length > 0) {
             return NextResponse.json({
@@ -109,7 +125,8 @@ export async function POST(req: NextRequest) {
             });
 
         if (rpcError) {
-            return NextResponse.json({ success: false, message: `RPC failed: ${rpcError.message}` }, { status: 500 });
+            console.error('[assign-routes] RPC failed:', rpcError.message);
+            return NextResponse.json({ success: false, message: 'Route assignment failed' }, { status: 500 });
         }
 
         if (!rpcResult?.success) {
@@ -126,7 +143,8 @@ export async function POST(req: NextRequest) {
         // ── Phase 3: Audit log (non-blocking) ──
         try {
             const operationId = `route_reassignment_${Date.now()}_${crypto.randomUUID().substring(0, 8)}`;
-            const actorLabel = actorInfo?.label || `${auth.name || 'Admin'} (${auth.role})`;
+            // Derive actorLabel exclusively from server-verified identity (never trust client actorInfo.label)
+            const actorLabel = `${auth.name || 'Admin'} (${auth.role})`;
 
             let summary = `Committed ${updatedBuses.length} route assignment(s)`;
             if (netChanges.length === 1) {
@@ -163,7 +181,7 @@ export async function POST(req: NextRequest) {
         void createAuditEvent({
             action: 'routes_reassigned',
             actor_id: auth.uid,
-            actor_name: actorInfo?.label || auth.name || 'Unknown',
+            actor_name: auth.name || auth.email || 'Admin',
             actor_role: (auth.role as AuditActorRole) || 'admin',
             target_id: updatedBuses[0] || '',
             target_type: 'bus',
@@ -208,6 +226,6 @@ export async function POST(req: NextRequest) {
 
     } catch (error: any) {
         console.error('assign-routes error:', error);
-        return NextResponse.json({ success: false, message: error.message || 'Internal error' }, { status: 500 });
+        return NextResponse.json({ success: false, message: safeErrorMessage(error, 'Internal error') }, { status: 500 });
     }
 }

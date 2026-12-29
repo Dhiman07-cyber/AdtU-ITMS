@@ -144,13 +144,15 @@ export async function editNotification(
 
   const updatedHistory = [...(notification.editHistory || []), editEntry];
 
-  // 4. Update PG with composed fields (repository writes exactly what it's told)
+  // 4. Update PG with composed fields — preserve existing read receipts so minor typo edits
+  //    do not re-trigger unread badges for everyone who already read the notice.
+  const preservedReaders = Array.from(new Set([...(notification.readByUserIds || []), userId]));
   await notificationRepository.update(notificationId, {
     content: updates.content,
     ...(updates.title !== undefined && { title: updates.title }),
     ...(updates.metadata !== undefined && { metadata: updates.metadata }),
     isEdited: true,
-    readByUserIds: [userId],
+    readByUserIds: preservedReaders,
     editHistory: updatedHistory,
   });
 

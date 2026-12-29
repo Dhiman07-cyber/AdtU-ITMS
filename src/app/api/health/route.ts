@@ -106,6 +106,27 @@ export async function GET(request?: Request) {
     const hasDegraded = Object.values(checks).some(c => c.status === 'degraded');
     const overallStatus = hasError ? 'unhealthy' : hasDegraded ? 'degraded' : 'healthy';
 
+    // M1 FIX: In production, sanitize public health output (no raw error strings, env var names, commit SHA, or heap/RSS details)
+    const isProd = process.env.NODE_ENV === 'production';
+    if (isProd) {
+        const sanitizedChecks: Record<string, { status: 'ok' | 'degraded' | 'error'; latency_ms?: number }> = {};
+        for (const [key, val] of Object.entries(checks)) {
+            sanitizedChecks[key] = {
+                status: val.status,
+                ...(val.latency_ms !== undefined ? { latency_ms: val.latency_ms } : {}),
+            };
+        }
+        return NextResponse.json(
+            {
+                status: overallStatus,
+                timestamp: new Date().toISOString(),
+                latency_ms: Date.now() - requestStart,
+                checks: sanitizedChecks,
+            },
+            { status: hasError ? 503 : 200 }
+        );
+    }
+
     return NextResponse.json(
         {
             status: overallStatus,

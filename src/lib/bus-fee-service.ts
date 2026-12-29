@@ -17,9 +17,10 @@ export async function notifyBusFeeChange(
   newAmount: number,
   cycleStartYear?: number,
   effectiveFrom?: string,
+  revisionId?: string,
 ): Promise<boolean> {
   try {
-    const adminData = await getAdminById(adminUid);
+    const adminData = await getAdminById(adminUid).catch(() => null);
     const adminName = adminData?.name || adminData?.fullName || 'Admin';
 
     const scope = cycleStartYear ? ` for academic cycle ${cycleStartYear}` : '';
@@ -43,6 +44,7 @@ export async function notifyBusFeeChange(
       },
       recipientIds: [],
       readByUserIds: [],
+      ...(revisionId ? { metadata: { idempotencyKey: `bus-fee:${revisionId}` } } : {}),
     });
     return true;
   } catch (error) {
@@ -178,8 +180,16 @@ export async function dispatchDueBusFeeNotifications(
         Number(row.amount),
         Number(row.academic_cycle_start_year),
         row.effective_from,
+        row.id,
       );
-      if (ok) sent += 1;
+      if (ok) {
+        sent += 1;
+      } else {
+        console.error('[dispatchDueBusFeeNotifications] Insert failed — releasing claim for retry:', row.id);
+        await (db.rpc as any)('release_bus_fee_notification_claim', {
+          p_revision_id: row.id,
+        }).catch(() => undefined);
+      }
     }
     return sent;
   } catch (err) {
@@ -225,7 +235,15 @@ export async function getBusFeeState(
   const pending = rows.find((r) => Date.parse(r.effectiveFrom) > nowMs) || null;
   const effectiveRows = rows.filter((r) => Date.parse(r.effectiveFrom) <= nowMs);
   const activeRow = effectiveRows[0] || null;
-  const backups = effectiveRows.slice(1, 3);
+  // Keep up to 2 distinct prior fee amounts (so reverting 30k -> 20k places 30k first and keeps 10k second).
+  const seenAmounts = new Set<number>(activeRow ? [activeRow.amount] : []);
+  const backups: BusFeeRevisionSummary[] = [];
+  for (const row of effectiveRows.slice(1)) {
+    if (seenAmounts.has(row.amount)) continue;
+    seenAmounts.add(row.amount);
+    backups.push(row);
+    if (backups.length >= 2) break;
+  }
 
   const active: BusFeeData | null = activeRow
     ? {

@@ -18,6 +18,34 @@ export function formatIdForDisplay(id: string | undefined | null): string {
     .join('-');
 }
 
+/**
+ * Formats a bus identifier and registration plate consistently as "Bus-6 (AS-01-SC-1392)".
+ */
+export function formatBusDisplay(busId?: string | null, busNumber?: string | null): string {
+  const formatPlate = (raw: string): string => {
+    const clean = raw.replace(/[\s-]+/g, '').toUpperCase();
+    const match = clean.match(/^([A-Z]{2})(\d{2})([A-Z]{1,3})(\d{4})$/);
+    if (match) return `${match[1]}-${match[2]}-${match[3]}-${match[4]}`;
+    return raw.trim();
+  };
+
+  const rawNumber = (busNumber || '').trim();
+  if (rawNumber.includes('(') && rawNumber.includes(')')) {
+    const parts = rawNumber.match(/^([^(]+)\(([^)]+)\)$/);
+    if (parts) {
+      return `${formatIdForDisplay(parts[1].trim())} (${formatPlate(parts[2])})`;
+    }
+    return rawNumber;
+  }
+
+  const label = busId ? formatIdForDisplay(busId.startsWith('bus_') ? busId : `bus_${busId}`) : '';
+  const plate = rawNumber ? formatPlate(rawNumber) : '';
+  if (label && plate && plate.toUpperCase() !== label.replace(/-/g, '').toUpperCase()) {
+    return `${label} (${plate})`;
+  }
+  return plate || label || '—';
+}
+
 export function isShiftCompatible(studentShift?: string | null, tripShift?: string | null): boolean {
   return areShiftsCompatible(studentShift, tripShift);
 }

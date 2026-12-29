@@ -868,6 +868,7 @@ describe('Payment Chaos, Concurrency & Financial Integrity Verification Suite', 
       'student104@adtu.in',
       {
         fullName: 'Bikash Kalita',
+        dob: '2004-05-15',
         phone: '9876543210',
         busId: 'bus_01',
         shift: 'Morning',

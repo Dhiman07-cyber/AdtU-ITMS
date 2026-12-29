@@ -304,7 +304,7 @@ export async function GET(request: NextRequest) {
   } catch (err: any) {
     console.error('[PaymentReconciliationCron] Unhandled error during reconciliation sweep:', err);
     return NextResponse.json(
-      { success: false, error: err?.message || 'Internal reconciliation sweep error' },
+      { success: false, error: 'Internal reconciliation sweep error' },
       { status: 500 }
     );
   }

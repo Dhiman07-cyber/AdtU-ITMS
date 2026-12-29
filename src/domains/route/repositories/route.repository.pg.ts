@@ -20,7 +20,6 @@
  */
 import { getSupabaseServer } from '@/lib/supabase-server';
 import type { Route } from '@/lib/types';
-import { getCanonicalStopsForRoute, enrichRouteStops } from '../data/canonical-route-geometries';
 
 // Helper to convert timestamp values
 function toISOOrNull(value: any): string | null {
@@ -60,7 +59,7 @@ function routeDomainToRow(data: Partial<Route>): Record<string, any> {
 
 // Convert PostgreSQL row to domain Route mapping
 function pgRowToRoute(row: Record<string, any>): Route {
-  const stops = enrichRouteStops(row.id, row.stops);
+  const stops = Array.isArray(row.stops) ? row.stops : [];
 
   return {
     id: row.id,

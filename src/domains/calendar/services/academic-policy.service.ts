@@ -40,20 +40,28 @@ export async function dispatchDueAcademicPolicyNotifications(cycleStartYear?: nu
       const admin = await getAdminById(row.created_by || 'system').catch(() => null);
       const start = row.policy?.academicSessionStart;
       const startLabel = start ? `${start.day} ${months[start.month] || ''}` : 'updated date';
-      await pgInsertNotification({
-        title: '📅 Academic Session Schedule Updated',
-        content: `The academic session calendar for cycle ${row.academic_cycle_start_year} is now active. Session start is set to ${startLabel}. All renewal reminders and deadlines have been recalculated accordingly.`,
-        type: 'announcement',
-        sender: {
-          userId: row.created_by || 'system',
-          userName: admin?.name || admin?.fullName || 'Admin',
-          userRole: 'admin',
-        },
-        target: { type: 'all_users' },
-        recipientIds: [],
-        readByUserIds: [],
-      }).catch(() => undefined);
-      sent += 1;
+      try {
+        await pgInsertNotification({
+          title: '📅 Academic Session Schedule Updated',
+          content: `The academic session calendar for cycle ${row.academic_cycle_start_year} is now active. Session start is set to ${startLabel}. All renewal reminders and deadlines have been recalculated accordingly.`,
+          type: 'announcement',
+          sender: {
+            userId: row.created_by || 'system',
+            userName: admin?.name || admin?.fullName || 'Admin',
+            userRole: 'admin',
+          },
+          target: { type: 'all_users' },
+          recipientIds: [],
+          readByUserIds: [],
+          metadata: { idempotencyKey: `academic-policy:${row.id}` },
+        });
+        sent += 1;
+      } catch (insertErr) {
+        console.error('[dispatchDueAcademicPolicyNotifications] Insert failed — releasing claim for retry:', insertErr);
+        await (db.rpc as any)('release_academic_policy_notification_claim', {
+          p_revision_id: row.id,
+        }).catch(() => undefined);
+      }
     }
     return sent;
   } catch (err) {
@@ -96,6 +104,7 @@ export async function publishAcademicPolicyImmediate(input: {
     p_actor: input.actor,
   });
   if (error) throw new Error(`Academic policy schedule failed: ${error.message}`);
+  invalidateActiveConfigCache();
   return data;
 }
 
@@ -114,6 +123,7 @@ export async function cancelPendingAcademicPolicyRevision(input: {
     p_actor: input.actor,
   });
   if (error) throw new Error(`Academic policy cancellation failed: ${error.message}`);
+  invalidateActiveConfigCache();
   return data;
 }
 
@@ -202,7 +212,8 @@ export async function resolveCurrentAcademicPolicyRevision(at = new Date()) {
     .select('id,academic_cycle_start_year,revision,effective_from,policy')
     .eq('status', 'published')
     .lte('effective_from', atIso)
-    .order('effective_from', { ascending: false });
+    .order('effective_from', { ascending: false })
+    .order('revision', { ascending: false });
   if (error) throw new Error(`Current academic policy lookup failed: ${error.message}`);
 
   const latestByCycle = new Map<number, any>();
@@ -233,7 +244,8 @@ export async function listAvailableAcademicPolicyCycles(at = new Date()) {
     .select('id,academic_cycle_start_year,revision,effective_from,policy')
     .eq('status', 'published')
     .lte('effective_from', at.toISOString())
-    .order('effective_from', { ascending: false });
+    .order('effective_from', { ascending: false })
+    .order('revision', { ascending: false });
   if (error) throw new Error(`Academic policy cycle list failed: ${error.message}`);
   const latestByCycle = new Map<number, any>();
   for (const row of data || []) {
@@ -292,6 +304,7 @@ export async function publishAcademicPolicyRevision(input: {
     p_actor: input.actor,
   });
   if (error) throw new Error(`Academic policy publication failed: ${error.message}`);
+  invalidateActiveConfigCache();
   return data;
 }
 

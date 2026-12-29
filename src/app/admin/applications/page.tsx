@@ -154,10 +154,10 @@ export default function AdminApplicationsPage() {
       .filter((b: any) => {
         if ((b.id || b.busId) === appBusId) return false;
         if (!matchingRouteIds.includes(b.routeId)) return false;
-        // Shift compatibility
+        // Shift compatibility (Evening students can ride Evening or Both buses)
         const bShift = (b.shift || 'Both').toLowerCase();
         if (studentShift === 'morning' && bShift !== 'morning' && bShift !== 'both') return false;
-        if (studentShift === 'evening' && bShift !== 'both') return false;
+        if (studentShift === 'evening' && bShift !== 'evening' && bShift !== 'both') return false;
         // Has capacity
         const busTotalCapacity = b.capacity || b.totalCapacity || 55;
         let busShiftLoad = 0;
@@ -525,7 +525,7 @@ export default function AdminApplicationsPage() {
 
       const busShift = (bus.shift || 'Both').toLowerCase();
       if (studentShift === 'morning' && busShift !== 'morning' && busShift !== 'both') return false;
-      if (studentShift === 'evening' && busShift !== 'both') return false;
+      if (studentShift === 'evening' && busShift !== 'evening' && busShift !== 'both') return false;
 
       const busTotalCapacity = bus.totalCapacity || bus.capacity || 50;
       let busShiftLoad = 0;
@@ -1088,15 +1088,6 @@ export default function AdminApplicationsPage() {
                     className="cursor-pointer focus:bg-slate-100 dark:focus:bg-white/[0.05]"
                   >
                     Evening Shift
-                  </DropdownMenuCheckboxItem>
-                  <DropdownMenuCheckboxItem
-                    checked={shiftFilter.includes('both')}
-                    onCheckedChange={(checked) => {
-                      setShiftFilter(checked ? [...shiftFilter, 'both'] : shiftFilter.filter(s => s !== 'both'));
-                    }}
-                    className="cursor-pointer focus:bg-slate-100 dark:focus:bg-white/[0.05]"
-                  >
-                    Dual Shift (Both)
                   </DropdownMenuCheckboxItem>
                   {shiftFilter.length > 0 && (
                     <>

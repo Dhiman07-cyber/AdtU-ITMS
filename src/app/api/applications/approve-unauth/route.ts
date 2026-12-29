@@ -1,7 +1,7 @@
-import { approveUnauth } from '@/domains/application';
+import { approveUnauth, getById as getApplicationById } from '@/domains/application';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
-import { RateLimits, checkRateLimit, createRateLimitId } from '@/lib/security/rate-limiter';
+import { RateLimits, applyRateLimit, createRateLimitId } from '@/lib/security/rate-limiter';
 import { safeErrorMessage } from '@/lib/security/safe-error';
 import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import { NextRequest,NextResponse } from 'next/server';
@@ -22,13 +22,13 @@ export async function POST(request: NextRequest) {
     if (!auth.authenticated) return auth.response;
 
     const rateLimitId = createRateLimitId(auth.uid, 'app:approve-unauth');
-    const rateCheck = checkRateLimit(rateLimitId, RateLimits.UPDATE.maxRequests, RateLimits.UPDATE.windowMs);
+    const rateCheck = await applyRateLimit(rateLimitId, RateLimits.UPDATE);
     if (!rateCheck.allowed) {
       return NextResponse.json(
         { error: 'Too many requests. Please wait before approving again.' },
         {
           status: 429,
-          headers: { 'Retry-After': String(Math.ceil(rateCheck.resetIn / 1000)) },
+          headers: { ...rateCheck.headers, 'Retry-After': String(Math.ceil(rateCheck.resetIn / 1000)) },
         }
       );
     }
@@ -42,19 +42,40 @@ export async function POST(request: NextRequest) {
     }
 
     const updaterInfo = await getUpdaterInfo(moderatorUid);
+    const actorAuth = {
+      uid: moderatorUid,
+      email: auth.email || '',
+      role: auth.role,
+      name: updaterInfo.name || auth.name,
+    };
 
     const permissionDenied = await requireModeratorPermission(
-      {
-        uid: moderatorUid,
-        email: auth.email || '',
-        role: auth.role,
-        name: updaterInfo.name || auth.name,
-      },
+      actorAuth,
       'applications',
       'canApprove'
     );
     if (permissionDenied) return permissionDenied;
 
+    // SECURITY: Block renewal bypass & require offline payment approval perm for offline fresh apps
+    const targetApp = await getApplicationById(applicationId);
+    if (targetApp) {
+      const isRenewal = targetApp.applicationType === 'renewal' || targetApp.applicationType === 'renewal_after_soft_block';
+      if (isRenewal) {
+        return NextResponse.json(
+          { error: 'Renewal applications must be approved via /api/renewal-requests/approve-v2' },
+          { status: 400 }
+        );
+      }
+      const fd = (targetApp.formData || {}) as Record<string, any>;
+      const payMode = String(fd?.paymentInfo?.paymentMode || fd?.paymentMode || '').toLowerCase();
+      if (payMode === 'offline' && auth.role === 'moderator') {
+        const offlineDenied = await requireModeratorPermission(actorAuth, 'payments', 'canApproveOfflinePayment');
+        if (offlineDenied) return offlineDenied;
+      }
+    }
+
+    // SECURITY: Restrict bus/session overrides strictly to admins
+    const isAdmin = auth.role === 'admin';
     const result = await approveUnauth(
       applicationId,
       {
@@ -63,21 +84,25 @@ export async function POST(request: NextRequest) {
         role: auth.role,
       },
       {
-        busId: body.overrideBusId ? asString(body.overrideBusId) : undefined,
-        startYear: body.sessionStartYear ? Number(body.sessionStartYear) : undefined,
-        endYear: body.sessionEndYear ? Number(body.sessionEndYear) : undefined,
+        busId: isAdmin && body.overrideBusId ? asString(body.overrideBusId) : undefined,
+        startYear: isAdmin && body.sessionStartYear ? Number(body.sessionStartYear) : undefined,
+        endYear: isAdmin && body.sessionEndYear ? Number(body.sessionEndYear) : undefined,
         queueForSeat: Boolean(body.queueForSeat),
       }
     );
 
     if (!result.success) {
-      return NextResponse.json({ error: result.error }, { status: result.status || 500 });
+      return NextResponse.json(
+        { error: result.error, needsCapacityReview: result.needsCapacityReview },
+        { status: result.status || 500 }
+      );
     }
 
     return NextResponse.json({
       success: true,
-      message: 'Application approved successfully',
+      message: result.queuedForSeat ? 'Application queued for seat allocation' : 'Application approved successfully',
       studentUid: result.studentUid,
+      queuedForSeat: result.queuedForSeat,
     });
   } catch (error) {
     console.error('Error approving application:', error);

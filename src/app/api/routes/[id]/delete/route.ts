@@ -26,7 +26,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     if (!result.success) {
       return NextResponse.json({ 
         error: result.error || 'Failed to delete route' 
-      }, { status: 500 });
+      }, { status: result.status || 500 });
     }
 
     clearRouteCache(id);

@@ -1,96 +1,114 @@
-import { getDriverById,getUsersByRole,getValidFcmTokensForUsers } from '@/domains/identity';
-import { adminDb,messaging } from '@/lib/firebase-admin';
+import { getDriverById, getUsersByRole, getValidFcmTokensForUsers } from '@/domains/identity';
+import { adminDb, messaging } from '@/lib/firebase-admin';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
+const IssueFieldsSchema = z.object({
+  busId: z.string().trim().min(1).max(100),
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).optional(),
+  severity: z.enum(['low', 'medium', 'high']).optional().default('medium'),
+});
+
 const ReportBusIssueSchema = z.object({
   busId: z.string().min(1).max(100).optional(),
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(2000).optional(),
   severity: z.enum(['low', 'medium', 'high']).optional(),
-  // Legacy clients nest fields under `issueData`; manual validation below
-  // enforces required fields for both shapes.
-  issueData: z.record(z.string(), z.any()).optional(),
-}).passthrough();
-
-// Explicit allowlist of client-writable issue fields. Identity, status and
-// timestamps are server-set; anything else in issueData is dropped.
-const ALLOWED_ISSUE_FIELDS = new Set(['busId', 'title', 'description', 'severity']);
+  issueData: z.record(z.string(), z.unknown()).optional(),
+});
 
 export const POST = withSecurity(
-  async (request, { auth, body }) => {
+  async (_request, { auth, body }) => {
     const driverUid = auth.uid;
 
     if (!adminDb) {
       return NextResponse.json({ error: 'Issue reporting unavailable' }, { status: 500 });
     }
 
-    // Verify that the driver exists in PostgreSQL (canonical source of truth)
     const driverData = await getDriverById(driverUid);
     if (!driverData) {
       return NextResponse.json({ error: 'Driver not found' }, { status: 404 });
     }
 
+    // H4 FIX: Always enforce strict Zod schema validation even when nested under legacy `issueData`
     const rawIssue = (body as any).issueData ?? body;
-    const issueFields: Record<string, any> = {};
-    for (const [key, value] of Object.entries(rawIssue || {})) {
-      if (ALLOWED_ISSUE_FIELDS.has(key)) issueFields[key] = value;
+    const parsedIssue = IssueFieldsSchema.safeParse(rawIssue);
+    if (!parsedIssue.success) {
+      return NextResponse.json(
+        { error: 'Valid busId, title, description, and severity are required' },
+        { status: 400 }
+      );
     }
-    if (!issueFields.busId || !issueFields.title) {
-      return NextResponse.json({ error: 'busId and title are required' }, { status: 400 });
-    }
+    const issueFields = parsedIssue.data;
 
-    // Bus binding: a driver on an active trip may only report their trip bus.
-    // (Drivers without an active trip keep the legacy behavior.)
+    // Bus binding: active trip bus, or assigned bus, or valid fleet bus (for reserved drivers)
     const supabase = getSupabaseServer();
     const { data: activeTrip } = await supabase
       .from('active_trips')
       .select('bus_id')
       .eq('driver_id', driverUid)
       .eq('status', 'active')
+      .gt('expires_at', new Date().toISOString())
       .maybeSingle();
-    if (activeTrip && activeTrip.bus_id !== issueFields.busId) {
-      return NextResponse.json({ error: 'You can only report issues for your active trip bus' }, { status: 403 });
+
+    if (activeTrip) {
+      if (activeTrip.bus_id !== issueFields.busId) {
+        return NextResponse.json(
+          { error: 'You can only report issues for your active trip bus' },
+          { status: 403 }
+        );
+      }
+    } else {
+      const assignedBus = driverData.busId || (driverData as any).assignedBusId || null;
+      if (assignedBus && assignedBus !== issueFields.busId) {
+        return NextResponse.json(
+          { error: 'You can only report issues for your assigned bus' },
+          { status: 403 }
+        );
+      }
+      const { data: busRow } = await supabase
+        .from('buses')
+        .select('id')
+        .eq('id', issueFields.busId)
+        .maybeSingle();
+      if (!busRow) {
+        return NextResponse.json({ error: 'Bus not found' }, { status: 404 });
+      }
     }
 
-    // Add driver information to issue data
     const issueWithDriver = {
       ...issueFields,
       driverUid,
-      driverName: driverData.fullName || driverData.name || "Unknown Driver",
+      driverName: driverData.fullName || driverData.name || 'Unknown Driver',
       status: 'reported',
       createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     };
 
-    // Save issue to Firestore (retained operational collection)
     const issueRef = await adminDb.collection('bus_issues').add(issueWithDriver);
 
-    // Send FCM notification to moderators
     try {
-      // Get all moderators from PostgreSQL (canonical source of truth)
       const moderators = await getUsersByRole('moderator');
       const moderatorIds = moderators.map((m) => m.uid);
 
       if (moderatorIds.length > 0) {
-        // Fetch tokens from PostgreSQL
         const tokenRecords = await getValidFcmTokensForUsers(moderatorIds);
-        const moderatorTokens = tokenRecords.map(t => t.token);
+        const moderatorTokens = tokenRecords.map((t) => t.token);
 
-        // Send FCM notification
         if (moderatorTokens.length > 0) {
-          const message = {
+          await messaging.sendEachForMulticast({
             notification: {
               title: 'Bus Issue Reported',
-            body: `Driver ${issueWithDriver.driverName} reported an issue with bus ${issueFields.busId}: ${issueFields.title}`
+              body: `Driver ${issueWithDriver.driverName} reported an issue with bus ${issueFields.busId}: ${issueFields.title}`,
             },
             tokens: moderatorTokens,
             android: {
               priority: 'high' as const,
-              notification: { channelId: 'bus_alerts', sound: 'default' }
+              notification: { channelId: 'bus_alerts', sound: 'default' },
             },
             webpush: {
               headers: { Urgency: 'high' },
@@ -100,13 +118,9 @@ export const POST = withSecurity(
                 icon: '/icons/icon-192x192.png',
                 badge: '/icons/icon-72x72.png',
               },
-              fcmOptions: {
-                link: '/moderator/notifications'
-              }
-            }
-          };
-
-          await messaging.sendEachForMulticast(message);
+              fcmOptions: { link: '/moderator/notifications' },
+            },
+          });
         }
       }
     } catch (fcmError) {
@@ -116,12 +130,12 @@ export const POST = withSecurity(
     return NextResponse.json({
       success: true,
       message: 'Bus issue reported successfully',
-      issueId: issueRef.id
+      issueId: issueRef.id,
     });
   },
   {
     requiredRoles: ['driver'],
-    schema: ReportBusIssueSchema.passthrough(),
+    schema: ReportBusIssueSchema,
     rateLimit: RateLimits.CREATE,
   }
 );

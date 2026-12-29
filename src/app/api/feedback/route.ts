@@ -15,8 +15,8 @@ import {
 	updateRateLimit,
 	validateMessage
 } from '@/lib/feedback-utils';
-import { auth } from '@/lib/firebase-admin';
-import { resolveUserRole } from '@/lib/security/role-cache';
+import { verifyApiAuth } from '@/lib/security/api-auth';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import { NextRequest,NextResponse } from 'next/server';
 
 /**
@@ -25,51 +25,23 @@ import { NextRequest,NextResponse } from 'next/server';
  */
 export async function POST(request: NextRequest) {
   try {
+    // M3 FIX: Use verifyApiAuth so suspended drivers are rejected fail-closed
+    const auth = await verifyApiAuth(request, ['student', 'driver']);
+    if (!auth.authenticated) return auth.response;
+
+    const distRl = await applyRateLimit(createRateLimitId(auth.uid, 'feedback-post'), RateLimits.CREATE);
+    if (!distRl.allowed) {
+      return NextResponse.json({ error: 'Too many requests. Please wait.' }, { status: 429, headers: distRl.headers });
+    }
+
     const body = await request.json();
     const { message } = body;
 
-    // Get token from Authorization header or body
-    let token = body.idToken;
-    if (!token) {
-      const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.substring(7);
-      }
-    }
-
-    if (!token) {
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      );
-    }
-
-    // Verify Firebase ID token
-    let decodedToken;
-    try {
-      decodedToken = await auth.verifyIdToken(token);
-    } catch (error) {
-      return NextResponse.json(
-        { error: 'Invalid authentication token' },
-        { status: 401 }
-      );
-    }
-
-    const userId = decodedToken.uid;
-
-    const userRoleData = await resolveUserRole(userId);
-    const userRole = userRoleData.role;
+    const userId = auth.uid;
+    const userRole = auth.role;
 
     const { getByUid } = await import('@/domains/student');
     let userData: any = null;
-
-    // Reject if user is not student or driver
-    if (userRole !== 'student' && userRole !== 'driver') {
-      return NextResponse.json(
-        { error: 'Only students and drivers can submit feedback' },
-        { status: 403 }
-      );
-    }
 
     // Get user data based on role
     if (userRole === 'student') {
@@ -107,8 +79,6 @@ export async function POST(request: NextRequest) {
     const sanitized = sanitizeMessage(message);
     const publicId = userData.enrollmentId || userData.driverId || userData.employeeId || 'N/A';
 
-    // Note: checking duplicate using the public ID is fine because it's unique per user anyway
-    // (We changed checkDuplicate to use the publicId instead of auth userId)
     const isDuplicate = await checkDuplicate(publicId, sanitized);
     if (isDuplicate) {
       return NextResponse.json(
@@ -118,7 +88,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Get bus info if available
-    let bus_id = userData.busId || userData.busId || null;
+    let bus_id = userData.busId || null;
     let bus_plate = null;
 
     if (bus_id) {
@@ -135,9 +105,9 @@ export async function POST(request: NextRequest) {
     // Create new feedback entry
     const newEntry: FeedbackEntry = {
       id: generateFeedbackId(),
-      user_id: publicId, // Key change: store enrollmentId or driverId here
+      user_id: publicId,
       name: userData.fullName || userData.name || 'Unknown',
-      email: userData.email || decodedToken.email || 'N/A',
+      email: userData.email || auth.email || 'N/A',
       role: userRole as 'student' | 'driver',
       message: sanitized,
       created_at: new Date().toISOString(),
@@ -151,10 +121,9 @@ export async function POST(request: NextRequest) {
     // Add to Firestore
     await addFeedback(newEntry);
 
-    // Update rate limit (using Auth UID is safer for strict rate limiting to prevent ID spoofing)
-    updateRateLimit(decodedToken.uid);
+    // Update rate limit
+    updateRateLimit(auth.uid);
 
-    // Log action
     console.log('✅ Feedback submitted:', {
       id: newEntry.id,
       user_id: publicId,
@@ -166,7 +135,7 @@ export async function POST(request: NextRequest) {
         success: true,
         data: newEntry
       },
-      { status: 201 }
+      { status: 201, headers: distRl.headers }
     );
 
   } catch (error: any) {
@@ -180,41 +149,17 @@ export async function POST(request: NextRequest) {
 
 /**
  * GET /api/feedback
- * List feedback (admin & moderator only)
+ * List feedback (admin & active moderator only)
  */
 export async function GET(request: NextRequest) {
   try {
-    // Get token from Authorization header
-    const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      );
-    }
+    // M3 FIX: Use verifyApiAuth so suspended moderators are blocked fail-closed
+    const auth = await verifyApiAuth(request, ['admin', 'moderator']);
+    if (!auth.authenticated) return auth.response;
 
-    const token = authHeader.substring(7);
-
-    // Verify Firebase ID token
-    let decodedToken;
-    try {
-      decodedToken = await auth.verifyIdToken(token);
-    } catch (error) {
-      return NextResponse.json(
-        { error: 'Invalid authentication token' },
-        { status: 401 }
-      );
-    }
-
-    const userId = decodedToken.uid;
-
-    // Get user role
-    const userRole = await resolveUserRole(userId);
-    if (userRole.role !== 'admin' && userRole.role !== 'moderator') {
-      return NextResponse.json(
-        { error: 'Access denied. Admin or Moderator role required.' },
-        { status: 403 }
-      );
+    const rl = await applyRateLimit(createRateLimitId(auth.uid, 'feedback-list'), RateLimits.READ);
+    if (!rl.allowed) {
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: rl.headers });
     }
 
     // Read feedback from Firestore (F-ADM-03: clamp page/limit, remove destructive GET cleanup, fix page >= 2 double-slice)

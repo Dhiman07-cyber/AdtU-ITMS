@@ -231,8 +231,8 @@ export async function updateLandingConfig(
   const current = await getLandingConfig();
   const previous = current.data || ({} as LandingConfig);
 
-  const merged = { ...previous, ...data, updatedAt: new Date().toISOString(), updatedBy: updatedByUid };
-  await saveToPg('landing', merged as Record<string, unknown>, updatedByUid);
+  const merged = cleanConfigForStorage({ ...previous, ...data, updatedAt: new Date().toISOString(), updatedBy: updatedByUid } as Record<string, unknown>);
+  await saveToPg('landing', merged, updatedByUid);
 
   configMemoryCache.delete('landing');
 }
@@ -262,8 +262,8 @@ export async function updateUiConfig(
   const current = await getUiConfig();
   const previous = current?.data || ({} as UiConfig);
 
-  const merged = { ...previous, ...data, updatedAt: new Date().toISOString(), updatedBy: updatedByUid };
-  await saveToPg('ui', merged as Record<string, unknown>, updatedByUid);
+  const merged = cleanConfigForStorage({ ...previous, ...data, updatedAt: new Date().toISOString(), updatedBy: updatedByUid } as Record<string, unknown>);
+  await saveToPg('ui', merged, updatedByUid);
 
   configMemoryCache.delete('ui');
 }
@@ -279,18 +279,30 @@ export async function getLegalConfig(type: 'privacy' | 'terms'): Promise<ConfigR
 
   // 1. PostgreSQL system_settings
   const pgResult = await getFromPg<LegalConfig>(type);
-  if (pgResult && pgResult.data) {
+  if (pgResult && pgResult.data && Array.isArray(pgResult.data.sections) && pgResult.data.sections.length > 0) {
     configMemoryCache.set(cacheKey, { data: pgResult, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS });
     return pgResult;
   }
 
-  const fallback: ConfigResult<LegalConfig> = {
-    data: { title: type === 'privacy' ? 'Privacy Policy' : 'Terms of Service', sections: [] },
-    updatedAt: null,
-    updatedByUid: null,
-  };
-
-  return fallback;
+  // 2. Canonical bundled legal config fallback (prevents broken policy pages on fresh DB installs)
+  try {
+    const defaultLegal = type === 'privacy'
+      ? (await import('@/config/privacy_config.json')).default
+      : (await import('@/config/terms_config.json')).default;
+    const fallback: ConfigResult<LegalConfig> = {
+      data: defaultLegal as unknown as LegalConfig,
+      updatedAt: (defaultLegal as any)?.lastUpdated || null,
+      updatedByUid: null,
+    };
+    configMemoryCache.set(cacheKey, { data: fallback, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS });
+    return fallback;
+  } catch {
+    return {
+      data: { title: type === 'privacy' ? 'Privacy Policy' : 'Terms of Service', sections: [] },
+      updatedAt: null,
+      updatedByUid: null,
+    };
+  }
 }
 
 export async function updateLegalConfig(
@@ -301,8 +313,8 @@ export async function updateLegalConfig(
   const current = await getLegalConfig(type);
   const previous = current.data || ({} as LegalConfig);
 
-  const merged = { ...previous, ...data, updatedAt: new Date().toISOString(), updatedBy: updatedByUid };
-  await saveToPg(type, merged as Record<string, unknown>, updatedByUid);
+  const merged = cleanConfigForStorage({ ...previous, ...data, updatedAt: new Date().toISOString(), updatedBy: updatedByUid } as Record<string, unknown>);
+  await saveToPg(type, merged, updatedByUid);
 
   configMemoryCache.delete(`legal:${type}`);
 }

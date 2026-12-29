@@ -1,36 +1,57 @@
-import { NextResponse } from 'next/server';
 import { maintenanceManager } from '@/lib/observability/sre/maintenance-mode';
 import { verifyApiAuth } from '@/lib/security/api-auth';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const MaintenancePostSchema = z.object({
+  action: z.enum(['enable', 'disable']),
+  reason: z.string().trim().max(200).optional(),
+  durationMinutes: z.number().int().min(1).max(1440).optional(),
+  readOnly: z.boolean().optional(),
+});
 
 export async function GET() {
-  return NextResponse.json(maintenanceManager.getStatus(), { status: 200 });
+  const status = maintenanceManager.getStatus();
+  // M5 FIX: Do not expose internal admin UID (`activatedBy`) on public GET
+  return NextResponse.json({
+    enabled: status.enabled,
+    readOnly: status.readOnly,
+    draining: status.draining,
+    activatedAt: status.activatedAt,
+    estimatedDurationMinutes: status.estimatedDurationMinutes,
+    reason: status.enabled ? 'Scheduled Maintenance' : undefined,
+  }, { status: 200 });
 }
 
 export async function POST(req: Request) {
-  // State-changing: admin-only. (GET status stays public for dashboards.)
-  // Note: maintenance state is per-instance memory (see maintenance-mode.ts),
-  // so this toggles the receiving replica only — it cannot globally block
-  // writes. Treat it as a local signal, not a global kill-switch.
   const auth = await verifyApiAuth(req, ['admin']);
   if (!auth.authenticated) return auth.response;
 
+  const rl = await applyRateLimit(createRateLimitId(auth.uid, 'sre-maintenance'), RateLimits.CREATE);
+  if (!rl.allowed) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: rl.headers });
+  }
+
   try {
-    const body = await req.json();
+    const raw = await req.json();
+    const parsed = MaintenancePostSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid maintenance payload' }, { status: 400 });
+    }
+    const body = parsed.data;
     if (body.action === 'enable') {
       const status = maintenanceManager.enableMaintenance({
         reason: body.reason || 'Scheduled Maintenance',
         activatedBy: auth.uid || 'System Admin',
         durationMinutes: body.durationMinutes,
-        readOnly: body.readOnly
+        readOnly: body.readOnly,
       });
-      return NextResponse.json(status, { status: 200 });
-    } else if (body.action === 'disable') {
-      const status = maintenanceManager.disableMaintenance();
-      return NextResponse.json(status, { status: 200 });
-    } else {
-      return NextResponse.json({ error: 'Invalid action parameter' }, { status: 400 });
+      return NextResponse.json(status, { status: 200, headers: rl.headers });
     }
-  } catch (error) {
+    const status = maintenanceManager.disableMaintenance();
+    return NextResponse.json(status, { status: 200, headers: rl.headers });
+  } catch {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
   }
 }

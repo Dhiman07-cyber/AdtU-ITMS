@@ -2,6 +2,8 @@ import { createAuditEvent,type AuditActorRole } from '@/domains/audit';
 import { invalidateBusCache } from '@/domains/fleet';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { getBusIdVariations } from '@/lib/utils';
 import crypto from 'crypto';
@@ -53,6 +55,11 @@ export async function POST(req: NextRequest) {
         const permissionDenied = await requireModeratorPermission(auth, 'drivers', 'canReassign');
         if (permissionDenied) return permissionDenied;
 
+        const rl = await applyRateLimit(createRateLimitId(auth.uid, 'fleet:assign-drivers'), RateLimits.CREATE);
+        if (!rl.allowed) {
+            return NextResponse.json({ success: false, message: 'Too many requests' }, { status: 429, headers: rl.headers });
+        }
+
         const body: AssignDriversBody = await req.json();
         const { netChanges, driverFinalState, stagingSnapshot, actorInfo } = body;
 
@@ -62,19 +69,28 @@ export async function POST(req: NextRequest) {
 
         const supabase = getSupabaseServer();
 
-        // ── Phase 1: Pre-validate driver existence (read-only, no lock needed) ──
+        // ── Phase 1: Pre-validate driver existence & capture actual before snapshot ──
+        const driverBeforeMap = new Map<string, { bus_id: string | null; is_reserved: boolean }>();
         if (driverFinalState.length > 0) {
             const driverIds = driverFinalState.map(d => d.driverId);
             const { data: driverRows, error: driverErr } = await supabase
                 .from('driver_profiles')
-                .select('uid')
+                .select('uid, bus_id, is_reserved')
                 .in('uid', driverIds);
 
             if (driverErr) {
-                return NextResponse.json({ success: false, message: `Failed to read drivers: ${driverErr.message}` }, { status: 500 });
+                console.error('[assign-drivers] Failed to read drivers:', driverErr.message);
+                return NextResponse.json({ success: false, message: 'Failed to validate drivers' }, { status: 500 });
             }
 
-            const driverSet = new Set((driverRows || []).map((r: any) => r.uid));
+            const driverSet = new Set<string>();
+            for (const r of (driverRows || []) as any[]) {
+                driverSet.add(r.uid);
+                driverBeforeMap.set(r.uid, {
+                    bus_id: r.bus_id || null,
+                    is_reserved: Boolean(r.is_reserved),
+                });
+            }
             for (const df of driverFinalState) {
                 if (!driverSet.has(df.driverId)) {
                     return NextResponse.json({
@@ -85,15 +101,23 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // ── Phase 1b: Active Trip Guard (Buses & Drivers) ──
+        // ── Phase 1b: Active Trip Guard (Buses & Drivers — fail-closed on DB error) ──
         const allBusVariations = [...new Set(netChanges.flatMap(c => getBusIdVariations(c.busId)))];
         const driverUids = driverFinalState.map(d => d.driverId);
 
-        const { data: activeTrips } = await supabase
+        const { data: activeTrips, error: activeTripsErr } = await supabase
             .from('active_trips')
             .select('id, bus_id, driver_id, status')
             .in('status', ['active', 'SCHEDULED', 'IN_TRANSIT', 'started', 'in_progress'])
             .gt('expires_at', new Date().toISOString());
+
+        if (activeTripsErr) {
+            console.error('[assign-drivers] Active trip guard query failed (failing closed):', activeTripsErr.message);
+            return NextResponse.json({
+                success: false,
+                message: 'Could not verify active trip status. Reassignment was aborted for safety.',
+            }, { status: 503 });
+        }
 
         if (activeTrips && activeTrips.length > 0) {
             const hasConflict = activeTrips.some(t =>
@@ -131,7 +155,8 @@ export async function POST(req: NextRequest) {
             });
 
         if (rpcError) {
-            return NextResponse.json({ success: false, message: `RPC failed: ${rpcError.message}` }, { status: 500 });
+            console.error('[assign-drivers] RPC failed:', rpcError.message);
+            return NextResponse.json({ success: false, message: 'Driver assignment failed' }, { status: 500 });
         }
 
         if (!rpcResult?.success) {
@@ -149,7 +174,8 @@ export async function POST(req: NextRequest) {
         // ── Phase 3: Audit log (non-blocking) ──
         try {
             const operationId = `driver_reassignment_${Date.now()}_${crypto.randomUUID().substring(0, 8)}`;
-            const actorLabel = actorInfo?.label || `${auth.name || 'Admin'} (${auth.role})`;
+            // Derive actorLabel exclusively from server-verified identity (never trust client actorInfo.label)
+            const actorLabel = `${auth.name || 'Admin'} (${auth.role})`;
 
             let summary = `Committed ${updatedDrivers.length} driver assignment(s) affecting ${updatedBuses.length} bus(es)`;
             if (netChanges.length === 1) {
@@ -171,7 +197,7 @@ export async function POST(req: NextRequest) {
                     docPath: `drivers/${df.driverId}`,
                     collection: 'drivers',
                     docId: df.driverId,
-                    before: { bus_id: null, is_reserved: true },
+                    before: driverBeforeMap.get(df.driverId) || { bus_id: null, is_reserved: true },
                     after: { bus_id: df.finalBusId, is_reserved: df.isReserved },
                 })),
             ];
@@ -197,7 +223,7 @@ export async function POST(req: NextRequest) {
         void createAuditEvent({
             action: 'drivers_reassigned',
             actor_id: auth.uid,
-            actor_name: actorInfo?.label || auth.name || 'Unknown',
+            actor_name: auth.name || auth.email || 'Admin',
             actor_role: (auth.role as AuditActorRole) || 'admin',
             target_id: updatedBuses[0] || '',
             target_type: 'bus',
@@ -229,6 +255,6 @@ export async function POST(req: NextRequest) {
 
     } catch (error: any) {
         console.error('assign-drivers error:', error);
-        return NextResponse.json({ success: false, message: error.message || 'Internal error' }, { status: 500 });
+        return NextResponse.json({ success: false, message: safeErrorMessage(error, 'Internal error') }, { status: 500 });
     }
 }

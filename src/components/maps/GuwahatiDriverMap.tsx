@@ -2,7 +2,9 @@
 
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
-import { Activity,Bell,MapPin,Maximize2,Minimize2,Moon,ScanLine,StopCircle,Sun,Users,X } from "lucide-react";
+import { formatBusDisplay } from "@/lib/utils";
+import { Activity,Bell,Check,MapPin,Maximize2,Minimize2,Moon,ScanLine,StopCircle,Sun,Users,X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect,useRef,useState } from "react";
 import GuwahatiMap,{ type MapPoint } from "./GuwahatiMap";
 import MapFallbackUI from "./MapFallbackUI";
@@ -13,9 +15,11 @@ interface WaitingStudent {
   student_name: string;
   student_profile_photo?: string | null;
   bus_id: string;
-  stop_lat?: number;
-  stop_lng?: number;
-  accuracy: number;
+  stop_lat?: number | null;
+  stop_lng?: number | null;
+  accuracy?: number | null;
+  location_available?: boolean;
+  location_approximate?: boolean;
   stop_name?: string;
   message?: string;
   status: "waiting" | "acknowledged" | "boarded" | "raised";
@@ -28,6 +32,7 @@ interface GuwahatiDriverMapProps {
   driverLocation: { lat: number; lng: number; accuracy: number; heading?: number } | null;
   waitingStudents: WaitingStudent[];
   tripActive: boolean;
+  busId?: string;
   busNumber?: string;
   routeName?: string;
   speed?: number;
@@ -42,12 +47,14 @@ interface GuwahatiDriverMapProps {
   primaryActionColor?: "red" | "blue" | "green";
   onQrScan?: () => void;
   onSwitchToCockpit?: () => void;
+  onMapThemeChange?: (theme: "light" | "dark") => void;
 }
 
 export default function GuwahatiDriverMap({
   driverLocation,
   waitingStudents = [],
   tripActive,
+  busId,
   busNumber,
   routeName,
   speed,
@@ -61,13 +68,23 @@ export default function GuwahatiDriverMap({
   onSwitchToCockpit,
   onAcknowledgeStudent,
   onMarkBoarded,
+  onMapThemeChange,
 }: GuwahatiDriverMapProps) {
   const [fatal, setFatal] = useState(false);
   const [fatalMsg, setFatalMsg] = useState<string | null>(null);
   const [busOutOfBounds, setBusOutOfBounds] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [mapTheme, setMapTheme] = useState<"light" | "dark">("dark");
   const { theme: globalTheme } = useTheme();
+  const resolvedGlobalTheme: "light" | "dark" = globalTheme === "light" ? "light" : "dark";
+  const [mapTheme, setMapTheme] = useState<"light" | "dark">(resolvedGlobalTheme);
+
+  useEffect(() => {
+    setMapTheme(resolvedGlobalTheme);
+  }, [resolvedGlobalTheme]);
+
+  useEffect(() => {
+    onMapThemeChange?.(mapTheme);
+  }, [mapTheme, onMapThemeChange]);
 
   const mapRef = useRef<any>(null);
 
@@ -116,13 +133,13 @@ export default function GuwahatiDriverMap({
   const points: MapPoint[] = (() => {
     const list: MapPoint[] = [];
     waitingStudents.forEach((s) => {
-      if (s.stop_lat && s.stop_lng) {
+      if (typeof s.stop_lat === "number" && Number.isFinite(s.stop_lat) && typeof s.stop_lng === "number" && Number.isFinite(s.stop_lng)) {
         list.push({
           id: `student-${s.id}`,
           lat: s.stop_lat,
           lng: s.stop_lng,
           kind: "waiting",
-          label: s.student_name,
+          label: s.location_approximate ? `${s.student_name} (approx)` : s.student_name,
           emphasis: s.status === "acknowledged" ? "secondary" : "primary",
         });
       }
@@ -140,23 +157,23 @@ export default function GuwahatiDriverMap({
   // Ensure the driver map is NEVER shown if the trip is not started yet
   if (!tripActive) {
     return (
-      <div className="dark w-full h-full min-h-[420px] bg-[#0a0f1e] rounded-3xl flex items-center justify-center relative overflow-hidden border border-white/5">
+      <div className="w-full h-full min-h-[420px] bg-slate-50 dark:bg-zinc-950 flex items-center justify-center relative overflow-hidden">
         <div className="text-center p-8 relative z-10 max-w-md mx-auto">
-          <div className="w-16 h-16 mx-auto mb-5 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center">
+          <div className="w-16 h-16 mx-auto mb-5 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 flex items-center justify-center">
             <MapPin className="w-8 h-8 text-amber-500" />
           </div>
 
-          <h3 className="text-2xl font-black text-white mb-2 tracking-tight">
-            Trip Not Started
+          <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">
+            Trip not started
           </h3>
-          <p className="text-slate-400 text-sm font-medium leading-relaxed mb-2">
-            The driver live map and GPS navigation will activate as soon as you start your trip.
+          <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed mb-2">
+            The live map and GPS tracking will appear as soon as you start your trip.
           </p>
 
-          <div className="mt-4 flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 w-fit mx-auto">
-            <div className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-              {busNumber ? `Assigned to Bus ${busNumber}` : "Trip Inactive"}
+          <div className="mt-4 flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-full bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 w-fit mx-auto">
+            <div className="w-2 h-2 rounded-full bg-amber-500" />
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              {busNumber ? `Assigned to Bus ${busNumber}` : "Trip inactive"}
             </span>
           </div>
         </div>
@@ -167,14 +184,14 @@ export default function GuwahatiDriverMap({
   // Fatal error fallback
   if (fatal) {
     return (
-      <div className="dark relative w-full h-full min-h-[400px] rounded-3xl overflow-hidden bg-slate-950">
+      <div className="relative w-full h-full min-h-[400px] overflow-hidden bg-slate-50 dark:bg-slate-950">
         <MapFallbackUI onRetry={() => window.location.reload()} message={fatalMsg ?? undefined} />
       </div>
     );
   }
 
   return (
-    <div className="dark relative w-full h-full min-h-[420px] flex-1 rounded-3xl overflow-hidden shadow-2xl bg-slate-900 border border-white/5 flex flex-col">
+    <div className="relative w-full h-full min-h-[420px] flex-1 overflow-hidden bg-slate-50 dark:bg-zinc-950 flex flex-col">
 
       {/* Map is positioned absolute so UI overlays float on top perfectly */}
       <div className="absolute inset-0 z-0">
@@ -205,163 +222,160 @@ export default function GuwahatiDriverMap({
           aria-live="polite"
           className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30 max-w-[90%] sm:max-w-md px-3.5 py-2 rounded-xl bg-amber-950/90 border border-amber-500/40 text-amber-200 text-xs font-semibold shadow-lg backdrop-blur-md text-center"
         >
-          Outside Guwahati map boundary — bus marker hidden until you enter the Guwahati corridor.
+          Outside Guwahati map boundary — bus marker hidden until you return to the Guwahati area.
         </div>
       )}
 
       {isFullScreen ? (
         <>
           {/* Full Screen mode driver UI */}
-          <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-start pointer-events-none gap-3">
-            {/* Left: Bus Details Card styled to match Driver Dashboard Theme */}
-            <div className="pointer-events-auto flex-1 bg-[#0c101d]/90 backdrop-blur-2xl rounded-2xl sm:rounded-3xl p-4 shadow-2xl border border-white/10 flex flex-col justify-between transition-all relative overflow-hidden">
-              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 via-cyan-400 to-indigo-500" />
-              <div className="border-b border-white/10 pb-2.5 flex items-center justify-between">
-                <div>
-                  <p className="text-[10px] font-black uppercase tracking-widest text-blue-400 mb-0.5">Vehicle Asset</p>
-                  <p className="text-lg sm:text-2xl font-black text-white truncate uppercase tracking-tight">
-                    {busNumber || "AS-01-XXXX"}
+          <div className="absolute top-3 left-3 right-3 z-20 flex justify-between items-stretch pointer-events-none gap-2.5">
+            {/* Left: Clean Bus Info Card */}
+            <div className="pointer-events-auto flex-1 min-w-0 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-2xl p-3 shadow-md border border-slate-200/80 dark:border-white/10 flex flex-col justify-between transition-colors">
+              <div className="border-b border-slate-100 dark:border-white/10 pb-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-none mb-0.5">Bus</p>
+                  <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate leading-tight">
+                    {formatBusDisplay(busId, busNumber)}
                   </p>
                 </div>
-                {onSwitchToCockpit && (
-                  <button
-                    onClick={onSwitchToCockpit}
-                    className="px-3 py-1.5 rounded-xl bg-blue-600/20 border border-blue-500/30 hover:bg-blue-600/40 text-blue-300 hover:text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
-                    title="Switch to Driver Cockpit HUD"
-                  >
-                    <Activity className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Cockpit HUD</span>
-                    <span className="sm:hidden">HUD</span>
-                  </button>
-                )}
               </div>
 
-              <div className="flex gap-2.5 mt-2.5">
-                <div className="flex-1 bg-white/[0.03] p-2.5 rounded-xl border border-white/5 flex flex-col justify-center min-w-0">
-                  <p className="text-[9px] font-black uppercase text-slate-400 mb-0.5">Corridor</p>
-                  <p className="text-xs sm:text-[13px] font-black text-slate-100 truncate">
-                    {routeName ? routeName.replace(/^route[_-]/i, 'Route-') : "Corridor"}
+              <div className="flex gap-2 mt-2">
+                <div className="flex-1 bg-slate-50 dark:bg-white/[0.04] px-2 py-1.5 rounded-lg border border-slate-100 dark:border-white/5 flex flex-col items-center justify-center text-center min-w-0">
+                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-tight">Route</p>
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight w-full">
+                    {routeName ? routeName.replace(/^route[_-]/i, 'Route-') : "Assigned route"}
                   </p>
                 </div>
-                <div className="flex-1 bg-blue-500/10 p-2.5 rounded-xl border border-blue-500/20 flex flex-col justify-center min-w-0">
-                  <p className="text-[9px] font-black uppercase text-blue-400 mb-0.5">Speed</p>
-                  <p className="text-xs sm:text-[13px] font-black text-blue-300">
+                <div className="flex-1 bg-blue-50 dark:bg-blue-500/10 px-2 py-1.5 rounded-lg border border-blue-100 dark:border-blue-500/20 flex flex-col items-center justify-center text-center min-w-0">
+                  <p className="text-[10px] font-medium text-blue-600 dark:text-blue-400 leading-tight">Speed</p>
+                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-300 leading-tight">
                     {speed && speed > 1.5 ? `${Math.round(speed)} km/h` : "0 km/h"}
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* Right Buttons: Minimize, Notification/Queue, Scanner */}
-            <div className="flex flex-col gap-2.5 pointer-events-auto">
+            {/* Right Buttons: Minimize, Waiting Students (height matches left card, balanced width) */}
+            <div className="flex flex-col justify-between gap-2 pointer-events-auto shrink-0">
               {onToggleFullScreen && (
-                <button title="Toggle View Size" onClick={onToggleFullScreen} className="w-11 h-11 bg-[#0c101d]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-slate-200">
+                <button type="button" title="Toggle View Size" onClick={onToggleFullScreen} className="w-14 flex-1 min-h-[44px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 cursor-pointer">
                   <Minimize2 className="w-4 h-4" />
                 </button>
               )}
-              <button title="Waiting Students" onClick={() => setPanelOpen(true)} className="w-11 h-11 bg-[#0c101d]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all relative text-slate-200 group">
-                <Bell className="w-4 h-4 group-hover:animate-swing" />
-                {waitingStudents.length > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-5 w-5 bg-emerald-500 text-white rounded-full text-[10px] items-center justify-center font-black shadow-lg shadow-emerald-500/40 border border-[#0c101d]">
-                    {waitingStudents.length}
+              <button type="button" title="Waiting Students" onClick={() => setPanelOpen(true)} className="w-14 flex-1 min-h-[44px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all relative text-slate-700 dark:text-slate-200 cursor-pointer">
+                <Bell className="w-4 h-4" />
+                {waitingStudents.filter((s) => s.status !== "acknowledged" && s.status !== "boarded").length > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-5 w-5 bg-emerald-500 text-white rounded-full text-[10px] items-center justify-center font-bold shadow-sm border border-white dark:border-zinc-900">
+                    {waitingStudents.filter((s) => s.status !== "acknowledged" && s.status !== "boarded").length}
                   </span>
                 )}
               </button>
-              {onQrScan && (
-                <button title="Scan QR Pass" onClick={onQrScan} className="w-11 h-11 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-white border border-blue-400/30">
-                  <ScanLine className="w-5 h-5" />
-                </button>
-              )}
             </div>
           </div>
 
-          <div className="absolute bottom-4 left-4 right-4 z-20 flex flex-col pointer-events-none">
-            {/* Sub-bottom row: Recenter, Theme & Zoom */}
-            <div className="flex justify-between items-end mb-3">
-              <button onClick={handleToggleTheme} className="pointer-events-auto w-11 h-11 bg-[#0c101d]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all outline-none">
-                {mapTheme === "dark" ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-400" />}
-              </button>
-              <div className="flex items-center gap-2 pointer-events-auto">
-                <button onClick={() => mapRef.current?.recenter()} title="Recenter Bus" className="w-11 h-11 bg-[#0c101d]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-blue-400">
+          <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-col pointer-events-none">
+            {/* Sub-bottom row: Theme + Summary (left) | Vertically stacked Recenter, +, - (right) */}
+            <div className="flex justify-between items-end mb-2.5">
+              <div className="flex flex-col gap-2 pointer-events-auto">
+                <button type="button" onClick={handleToggleTheme} title="Toggle map theme" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer">
+                  {mapTheme === "dark" ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-500" />}
+                </button>
+                {onSwitchToCockpit && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToCockpit}
+                    title="Open summary"
+                    aria-label="Open summary"
+                    className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <Activity className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
+                <button type="button" onClick={() => mapRef.current?.zoomIn()} title="Zoom in" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 font-semibold text-lg cursor-pointer">+</button>
+                <button type="button" onClick={() => mapRef.current?.zoomOut()} title="Zoom out" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 font-semibold text-lg cursor-pointer">−</button>
+                <button type="button" onClick={() => mapRef.current?.recenter()} title="Current location" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-blue-600 dark:text-blue-400 cursor-pointer">
                   <MapPin className="w-4 h-4" />
                 </button>
-                <button onClick={() => mapRef.current?.zoomIn()} className="w-11 h-11 bg-[#0c101d]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-slate-200 font-black text-lg">+</button>
-                <button onClick={() => mapRef.current?.zoomOut()} className="w-11 h-11 bg-[#0c101d]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-slate-200 font-black text-lg">−</button>
               </div>
             </div>
 
-            {/* Bottom Action Buttons: Scan Pass & End Trip */}
-            <div className="pointer-events-auto w-full grid grid-cols-2 gap-3">
-              {onQrScan && (
-                <Button
-                  onClick={onQrScan}
-                  className="h-14 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-black text-base rounded-2xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all border border-blue-400/30 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <ScanLine className="w-5 h-5" />
-                  <span>Scan Pass</span>
-                </Button>
-              )}
-              {primaryActionLabel && (
-                <Button
-                  onClick={onPrimaryAction}
-                  className={`h-14 font-black text-base rounded-2xl shadow-lg active:scale-95 transition-all border flex items-center justify-center gap-2 cursor-pointer ${
-                    primaryActionColor === "red"
-                      ? "bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white border-red-500/30 shadow-red-600/30"
-                      : "bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 text-white"
-                  } ${!onQrScan ? "col-span-2" : ""}`}
-                >
-                  <StopCircle className="w-5 h-5" />
-                  <span>{primaryActionLabel}</span>
-                </Button>
-              )}
-            </div>
+            {/* Bottom Action Buttons: End Trip (left) & Scan Pass (right) */}
+            {(primaryActionLabel || onQrScan) && (
+              <div className={`pointer-events-auto w-full grid gap-2.5 ${primaryActionLabel && onQrScan ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                {primaryActionLabel && (
+                  <Button
+                    type="button"
+                    onClick={onPrimaryAction}
+                    className={`h-12 font-medium text-sm rounded-xl shadow-sm active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                      primaryActionColor === "red"
+                        ? "bg-red-600 hover:bg-red-700 text-white"
+                        : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                    }`}
+                  >
+                    <StopCircle className="w-4 h-4" />
+                    <span>{primaryActionLabel}</span>
+                  </Button>
+                )}
+                {onQrScan && (
+                  <Button
+                    type="button"
+                    onClick={onQrScan}
+                    className="h-12 bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm rounded-xl shadow-sm active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    <span>Scan Pass</span>
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </>
       ) : (
         <>
-          {/* Small Screen mode driver UI */}
-          <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-start pointer-events-none">
-            <button onClick={handleToggleTheme} className="pointer-events-auto w-10 h-10 bg-[#0c101d]/90 backdrop-blur-md rounded-2xl shadow-lg border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all outline-none">
-              {mapTheme === "dark" ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5 text-indigo-400" />}
+          {/* Compact mode driver UI */}
+          <div className="absolute top-3 left-3 right-3 z-20 flex justify-between items-start pointer-events-none">
+            <button type="button" onClick={handleToggleTheme} title="Toggle map theme" className="pointer-events-auto w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all cursor-pointer">
+              {mapTheme === "dark" ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-500" />}
             </button>
             <div className="flex items-center gap-2 pointer-events-auto">
               {onSwitchToCockpit && (
                 <button
+                  type="button"
                   onClick={onSwitchToCockpit}
-                  className="px-3 py-1.5 bg-[#0c101d]/90 backdrop-blur-md shadow-lg border border-blue-500/30 rounded-xl text-xs font-black text-blue-400 hover:text-white flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                  className="px-3 py-1.5 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-md border border-slate-200/80 dark:border-white/10 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
                 >
                   <Activity className="w-3.5 h-3.5" />
-                  <span>Cockpit</span>
+                  <span>Summary</span>
                 </button>
               )}
-              <button title="Notifications" onClick={() => setPanelOpen(true)} className="w-10 h-10 bg-[#0c101d]/90 backdrop-blur-md rounded-2xl shadow-lg border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all relative text-slate-200 group">
-                <Bell className="w-5 h-5 group-hover:animate-swing" />
-                {waitingStudents.length > 0 && <span className="absolute -top-1 -right-1 flex h-5 w-5 bg-emerald-500 text-white rounded-full text-[10px] items-center justify-center font-black shadow-lg shadow-emerald-500/40 border border-[#0c101d]">{waitingStudents.length}</span>}
+              <button type="button" title="Waiting Students" onClick={() => setPanelOpen(true)} className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all relative text-slate-700 dark:text-slate-200 cursor-pointer">
+                <Bell className="w-4 h-4" />
+                {waitingStudents.filter((s) => s.status !== "acknowledged" && s.status !== "boarded").length > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-5 w-5 bg-emerald-500 text-white rounded-full text-[10px] items-center justify-center font-bold border border-white dark:border-zinc-900">
+                    {waitingStudents.filter((s) => s.status !== "acknowledged" && s.status !== "boarded").length}
+                  </span>
+                )}
               </button>
-              <div className="px-3 py-1.5 bg-[#0c101d]/90 backdrop-blur-md shadow-lg border border-white/10 rounded-xl text-xs font-black text-emerald-400 uppercase tracking-widest flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>{tripActive ? "Trip Active" : "Inactive"}</span>
+              <div className="px-3 py-1.5 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-md border border-slate-200/80 dark:border-white/10 rounded-xl text-xs font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>{tripActive ? "Active" : "Inactive"}</span>
               </div>
             </div>
           </div>
 
-          <div className="absolute bottom-4 left-4 right-4 z-20 flex items-center justify-between gap-3 pointer-events-none">
+          <div className="absolute bottom-3 left-3 right-3 z-20 flex items-center justify-between gap-2.5 pointer-events-none">
             {primaryActionLabel && (
-              <div className="pointer-events-auto flex items-center gap-2">
-                {onQrScan && (
-                  <Button
-                    onClick={onQrScan}
-                    className="rounded-2xl font-bold px-4 py-2.5 shadow-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white border border-blue-400/30"
-                  >
-                    <ScanLine className="w-4 h-4 mr-1.5" />
-                    <span>Scan</span>
-                  </Button>
-                )}
+              <div className="pointer-events-auto flex items-center gap-2 flex-1">
                 <Button
+                  type="button"
                   onClick={onPrimaryAction}
-                  className={`rounded-2xl font-bold px-5 py-2.5 shadow-xl border ${
+                  className={`rounded-xl font-semibold px-5 h-10 shadow-md cursor-pointer ${
                     primaryActionColor === "red"
-                      ? "bg-gradient-to-r from-red-600 to-rose-600 text-white border-red-500/30"
+                      ? "bg-red-600 hover:bg-red-700 text-white"
                       : "bg-blue-600 hover:bg-blue-700 text-white"
                   }`}
                 >
@@ -371,11 +385,21 @@ export default function GuwahatiDriverMap({
             )}
 
             <div className="flex items-center gap-2 pointer-events-auto">
-              <button onClick={() => mapRef.current?.recenter()} className="w-10 h-10 bg-[#0c101d]/90 backdrop-blur-md rounded-2xl shadow-lg border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-blue-400">
+              {onQrScan && (
+                <Button
+                  type="button"
+                  onClick={onQrScan}
+                  className="rounded-xl font-medium px-4 h-10 shadow-md bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                >
+                  <ScanLine className="w-4 h-4 mr-1.5" />
+                  <span>Scan Pass</span>
+                </Button>
+              )}
+              <button type="button" onClick={() => mapRef.current?.recenter()} className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all text-blue-600 dark:text-blue-400 cursor-pointer">
                 <MapPin className="w-4 h-4" />
               </button>
               {onToggleFullScreen && (
-                <button onClick={onToggleFullScreen} className="w-10 h-10 bg-[#0c101d]/90 backdrop-blur-md rounded-2xl shadow-lg border border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-slate-200">
+                <button type="button" onClick={onToggleFullScreen} className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all text-slate-700 dark:text-slate-200 cursor-pointer">
                   <Maximize2 className="w-4 h-4" />
                 </button>
               )}
@@ -385,70 +409,116 @@ export default function GuwahatiDriverMap({
       )}
 
       {/* Student Panel Overlay (Both Small & Full Screen Mode) */}
-      {panelOpen && (
-        <div
-          role="presentation"
-          className="absolute inset-0 bg-slate-950/60 z-[100] backdrop-blur-sm transition-all duration-300"
-          onClick={() => setPanelOpen(false)}
-        >
-          <div
-            className="absolute bottom-0 left-0 right-0 z-[101] bg-white dark:bg-slate-900 rounded-t-[2.5rem] shadow-2xl border-t border-white/5 p-8 transition-transform duration-500 ease-out"
-            style={{ maxHeight: "70vh" }}
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {panelOpen && (
+          <motion.div
+            key="driver-waiting-backdrop"
+            role="presentation"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="absolute inset-0 bg-slate-950/55 z-[100] backdrop-blur-[2px]"
+            onClick={() => setPanelOpen(false)}
           >
-            <div className="flex items-center justify-between mb-8">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 flex items-center justify-center">
-                  <Users className="w-5 h-5 text-emerald-500" />
-                </div>
-                <div>
-                  <h3 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-tight">Active Queue</h3>
-                  <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">{waitingStudents.length} Students Pending</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setPanelOpen(false)}
-                className="w-10 h-10 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center hover:scale-110 active:scale-90 transition-all text-slate-500 outline-none"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+            <motion.div
+              key="driver-waiting-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Waiting students"
+              initial={{ y: "100%" }}
+              animate={{ y: 0 }}
+              exit={{ y: "100%" }}
+              transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+              className="absolute bottom-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-900 rounded-t-3xl shadow-2xl border-t border-slate-200/80 dark:border-white/10 px-4 pt-2.5 pb-5 flex flex-col"
+              style={{ maxHeight: "68vh" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Drag handle */}
+              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-zinc-700 mx-auto mb-3 shrink-0" />
 
-            <div className="space-y-4 overflow-y-auto max-h-[45vh] pb-10 custom-scrollbar pr-2">
-              {waitingStudents.length === 0 ? (
-                <div className="text-center py-20 opacity-30 select-none">
-                  <Users className="w-16 h-16 mx-auto mb-4" />
-                  <p className="font-bold">No students waiting</p>
-                </div>
-              ) : (
-                waitingStudents.map((student) => (
-                  <div key={student.id} className="group flex items-center gap-4 p-5 bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-3xl border border-black/5 dark:border-white/5 transition-all">
-                    <div className="flex-1">
-                      <p className="font-black text-slate-900 dark:text-white">{student.student_name}</p>
-                      <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">{student.stop_name || 'Current Location'}</p>
-                    </div>
-                    <Button
-                      onClick={() => {
-                        if (student.status === "acknowledged") {
-                          onMarkBoarded?.(student.id);
-                        } else {
-                          onAcknowledgeStudent?.(student.id);
-                        }
-                      }}
-                      className={`rounded-xl px-6 font-bold shadow-lg transition-all active:scale-90 ${student.status === "acknowledged"
-                        ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                        : "bg-blue-600 hover:bg-blue-700 text-white"
-                        }`}
-                    >
-                      {student.status === "acknowledged" ? "Mark Boarded" : "Acknowledge"}
-                    </Button>
+              <div className="flex items-center justify-between gap-3 mb-3.5 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/50 flex items-center justify-center shrink-0">
+                    <Users className="w-4.5 h-4.5 text-blue-600 dark:text-blue-400" />
                   </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                      Waiting students
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 leading-tight mt-0.5">
+                      {waitingStudents.length === 0
+                        ? "No students waiting"
+                        : waitingStudents.length === 1
+                          ? "1 student waiting"
+                          : `${waitingStudents.length} students waiting`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPanelOpen(false)}
+                  aria-label="Close waiting students"
+                  className="w-8 h-8 bg-slate-100 dark:bg-zinc-800 rounded-full flex items-center justify-center hover:bg-slate-200 dark:hover:bg-zinc-700 active:scale-95 transition-all text-slate-600 dark:text-zinc-300 shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2 overflow-y-auto flex-1 min-h-0 max-h-[48vh] pr-0.5 custom-scrollbar">
+                {waitingStudents.length === 0 ? (
+                  <div className="text-center py-10 px-4 text-slate-500 dark:text-zinc-400 select-none rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800">
+                    <Users className="w-8 h-8 mx-auto mb-2 opacity-45" />
+                    <p className="text-sm font-medium text-slate-700 dark:text-zinc-200">No students waiting</p>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                      Requests will appear here when a student signals your bus.
+                    </p>
+                  </div>
+                ) : (
+                  waitingStudents.map((student) => {
+                    const isAccepted = student.status === "acknowledged";
+                    const firstName = (student.student_name || "Student").trim().split(/\s+/)[0];
+                    return (
+                      <div
+                        key={student.id}
+                        className="flex items-center justify-between gap-3 p-3 bg-slate-50/90 dark:bg-zinc-800/50 hover:bg-slate-100/90 dark:hover:bg-zinc-800 rounded-2xl border border-slate-200/80 dark:border-zinc-700/70 transition-colors"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {firstName}
+                            </p>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 truncate flex items-center gap-1 mt-0.5">
+                            <MapPin className="w-3 h-3 shrink-0 text-blue-500" />
+                            <span className="truncate">
+                              {student.stop_lat == null || student.stop_lng == null
+                                ? "Location unavailable"
+                                : student.location_approximate
+                                  ? "Approximate location"
+                                  : (student.stop_name || "Pickup location")}
+                            </span>
+                          </p>
+                        </div>
+                        {!isAccepted && (
+                          <Button
+                            size="sm"
+                            onClick={() => onAcknowledgeStudent?.(student.id)}
+                            className="rounded-xl px-3.5 h-8 text-xs font-medium transition-colors shrink-0 cursor-pointer gap-1 bg-blue-600 hover:bg-blue-700 text-white"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Accept</span>
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

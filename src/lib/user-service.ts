@@ -52,25 +52,47 @@ export async function signInWithGoogle() {
     const user = result.user;
 
     // Look up user in PostgreSQL via secure API endpoint (client-safe)
+    // Fail CLOSED on transient server/network errors so existing provisioned users are
+    // NEVER misrouted into /apply/form during a transient 5xx/429/network blip.
     let userData: any = null;
+    let verifiedNotProvisioned = false;
     try {
       const token = await getSafeIdToken(user);
       const response = await fetch('/api/auth/user', {
         headers: { 'Authorization': `Bearer ${token}` }
       });
-      if (response.ok) {
-        const json = await response.json();
-        if (json.exists && json.user) {
-          userData = json.user;
-        }
+      if (!response.ok) {
+        return {
+          success: false,
+          error: 'Unable to verify your account right now. Please try again in a moment.',
+        };
+      }
+      const json = await response.json();
+      if (json.exists && json.user) {
+        userData = json.user;
+      } else if (json.exists === false) {
+        verifiedNotProvisioned = true;
+      } else {
+        return {
+          success: false,
+          error: 'Unable to verify your account status. Please try again.',
+        };
       }
     } catch (apiError) {
       console.warn('⚠️ Could not check user status via API:', apiError);
+      return {
+        success: false,
+        error: 'Network error while verifying your account. Please check your connection and try again.',
+      };
     }
 
     // If user found in PostgreSQL, return success
     if (userData) {
       return { success: true, user, userData };
+    }
+
+    if (!verifiedNotProvisioned) {
+      return { success: false, error: 'Unable to verify account status. Please try again.' };
     }
 
     // User not found in PostgreSQL - create unauthUser entry for tracking
@@ -122,11 +144,11 @@ export async function signInWithGoogle() {
       console.warn('⚠️ Network error during sign-in');
       return { success: false, error: 'Network error. Please check your connection and try again.' };
     } else if (error.code === 'auth/api-key-not-valid' || error.code === 'auth/invalid-api-key' || error.message?.includes('api-key-not-valid')) {
-      console.error('❌ Firebase API Key error: The API key in NEXT_PUBLIC_FIREBASE_API_KEY is invalid or restricted.');
-      return { success: false, error: 'Invalid Firebase API key. Please check NEXT_PUBLIC_FIREBASE_API_KEY in .env and restart your dev server.' };
+      console.error('❌ Firebase API Key error: The API key configuration is invalid or restricted.');
+      return { success: false, error: 'Authentication service is temporarily unavailable. Please contact AdtU IT Support.' };
     }
 
-    return { success: false, error: error.message || 'An error occurred during sign in' };
+    return { success: false, error: 'Sign-in could not be completed. Please try again.' };
   }
 }
 

@@ -641,12 +641,33 @@ export default function ReassignmentPanel({
                           const liveLoad = liveBusLoads.get(item.bus.id)!;
 
                           const capacity = item.bus.capacity || 50;
-                          const baseTotal = (item.bus.load?.morningCount || 0) + (item.bus.load?.eveningCount || 0);
-                          const projectedTotal = liveLoad.morning + liveLoad.evening;
+                          const busShiftNorm = normalizeShift(item.bus.shift);
+                          const hasMorningImpact = (impact?.addedMorning || 0) > 0;
+                          const hasEveningImpact = (impact?.addedEvening || 0) > 0;
+                          const baseMorning = item.bus.load?.morningCount || 0;
+                          const baseEvening = item.bus.load?.eveningCount || 0;
 
-                          const currentPercent = Math.min(100, (baseTotal / capacity) * 100);
-                          const projectedPercent = Math.min(100, (projectedTotal / capacity) * 100);
-                          const availableSeats = Math.max(0, capacity - projectedTotal);
+                          // Per-shift canonical capacity: evaluate the affected shift trip (never sum Morning+Evening vs single-trip capacity)
+                          const baseShiftLoad =
+                            hasMorningImpact && !hasEveningImpact
+                              ? baseMorning
+                              : hasEveningImpact && !hasMorningImpact
+                                ? baseEvening
+                                : busShiftNorm === "Evening"
+                                  ? baseEvening
+                                  : Math.max(baseMorning, baseEvening);
+                          const projectedShiftLoad =
+                            hasMorningImpact && !hasEveningImpact
+                              ? liveLoad.morning
+                              : hasEveningImpact && !hasMorningImpact
+                                ? liveLoad.evening
+                                : busShiftNorm === "Evening"
+                                  ? liveLoad.evening
+                                  : Math.max(liveLoad.morning, liveLoad.evening);
+
+                          const currentPercent = Math.min(100, (baseShiftLoad / capacity) * 100);
+                          const projectedPercent = Math.min(100, (projectedShiftLoad / capacity) * 100);
+                          const availableSeats = Math.max(0, capacity - projectedShiftLoad);
                           const addedCount = item.students.length;
 
                           return (
@@ -687,13 +708,13 @@ export default function ReassignmentPanel({
                                 <div>
                                   <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-zinc-500 font-bold mb-1">Current Load</div>
                                   <div className="text-sm font-medium text-slate-700 dark:text-zinc-300">
-                                    {currentPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs">({baseTotal})</span>
+                                    {currentPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs">({baseShiftLoad}/{capacity})</span>
                                   </div>
                                 </div>
                                 <div className="text-right">
                                   <div className="text-[10px] uppercase tracking-wider text-blue-600 dark:text-blue-400 font-bold mb-1">Projected</div>
                                   <div className="text-sm font-bold text-slate-900 dark:text-white">
-                                    {projectedPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs font-normal">({projectedTotal})</span>
+                                    {projectedPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs font-normal">({projectedShiftLoad}/{capacity})</span>
                                   </div>
                                 </div>
                               </div>
@@ -833,23 +854,42 @@ export default function ReassignmentPanel({
                         }
                       })
                       .map((bus, idx) => {
-                        const shift = normalizeShift(activeStudent?.shift);
+                        const studentDefaultShift: "Morning" | "Evening" =
+                          normalizeShift(activeStudent?.shift) === "Evening" ? "Evening" : "Morning";
+                        const targetShiftForBus: "Morning" | "Evening" =
+                          assignmentTab === "other"
+                            ? otherShiftTab
+                            : bus.shift?.toLowerCase() === "both"
+                              ? (busShiftSelections[bus.id] || studentDefaultShift)
+                              : bus.shift?.toLowerCase() === "evening"
+                                ? "Evening"
+                                : "Morning";
+
                         const busLoad = liveBusLoads.get(bus.id)!;
                         const capacity = bus.capacity || 50;
-                        const baseTotal = (bus.load?.morningCount || 0) + (bus.load?.eveningCount || 0);
-                        const currentLiveTotal = busLoad.morning + busLoad.evening;
+                        const baseShiftLoad =
+                          targetShiftForBus === "Morning"
+                            ? (bus.load?.morningCount || 0)
+                            : (bus.load?.eveningCount || 0);
+                        const currentLiveShiftLoad =
+                          targetShiftForBus === "Morning" ? busLoad.morning : busLoad.evening;
 
-                        // Check if active student is currently assigned to this bus in draft
-                        const isCurrentlyAssigned = draftAssignments[activeStudent!.id]?.busId === bus.id;
+                        // Check if active student is currently assigned to this bus+shift in draft
+                        const existingDraft = draftAssignments[activeStudent!.id];
+                        const isCurrentlyAssigned =
+                          existingDraft?.busId === bus.id &&
+                          (existingDraft?.shift || studentDefaultShift) === targetShiftForBus;
 
-                        // If not assigned, show what happens if we add them
-                        const projectedTotal = isCurrentlyAssigned ? currentLiveTotal : currentLiveTotal + 1;
+                        // If not already counted in this bus+shift, show what happens if we add them
+                        const projectedShiftLoad = isCurrentlyAssigned
+                          ? currentLiveShiftLoad
+                          : currentLiveShiftLoad + 1;
 
-                        const currentPercent = Math.min(100, (baseTotal / capacity) * 100);
-                        const projectedPercent = Math.min(100, (projectedTotal / capacity) * 100);
+                        const currentPercent = Math.min(100, (baseShiftLoad / capacity) * 100);
+                        const projectedPercent = Math.min(100, (projectedShiftLoad / capacity) * 100);
 
-                        const availableSeats = Math.max(0, capacity - projectedTotal);
-                        const isFull = (shift === "Morning" ? busLoad.morning : busLoad.evening) >= capacity;
+                        const availableSeats = Math.max(0, capacity - projectedShiftLoad);
+                        const isFull = !isCurrentlyAssigned && currentLiveShiftLoad >= capacity;
 
                         // Combined stops for the bus, normalized properties
                         const busStops = (bus.route?.stops || bus.stops || []).map((s: any) => ({
@@ -896,13 +936,13 @@ export default function ReassignmentPanel({
                               <div>
                                 <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-zinc-500 font-bold mb-1">Current Load</div>
                                 <div className="text-sm font-medium text-slate-700 dark:text-zinc-300">
-                                  {currentPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs">({baseTotal})</span>
+                                  {currentPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs">({baseShiftLoad}/{capacity})</span>
                                 </div>
                               </div>
                               <div className="text-right">
                                 <div className="text-[10px] uppercase tracking-wider text-blue-600 dark:text-blue-400 font-bold mb-1">Projected</div>
                                 <div className="text-sm font-bold text-slate-900 dark:text-white">
-                                  {projectedPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs font-normal">({projectedTotal})</span>
+                                  {projectedPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs font-normal">({projectedShiftLoad}/{capacity})</span>
                                 </div>
                               </div>
                             </div>
@@ -924,7 +964,7 @@ export default function ReassignmentPanel({
                                   </label>
                                   {bus.shift?.toLowerCase() === "both" ? (
                                     <Select
-                                      value={busShiftSelections[bus.id] || "Morning"}
+                                      value={busShiftSelections[bus.id] || studentDefaultShift}
                                       onValueChange={(val: "Morning"|"Evening") => setBusShiftSelections(prev => ({ ...prev, [bus.id]: val }))}
                                     >
                                       <SelectTrigger 
@@ -1013,7 +1053,7 @@ export default function ReassignmentPanel({
                                       [activeStudent!.id]: {
                                         busId: bus.id,
                                         stop_name: activeStudent!.stop_name || "",
-                                        shift: bus.shift?.toLowerCase() === "both" ? (busShiftSelections[bus.id] || "Morning") : (bus.shift?.toLowerCase() === "evening" ? "Evening" : "Morning")
+                                        shift: targetShiftForBus
                                       }
                                     }));
                                     setActiveStudentId(null);

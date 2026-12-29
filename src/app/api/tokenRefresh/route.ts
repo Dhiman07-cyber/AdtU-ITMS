@@ -1,61 +1,25 @@
 /**
  * POST /api/tokenRefresh
- * 
- * Accepts a refreshed FCM token from the client.
- * Called when the FCM SDK on the client returns a new token
- * (e.g. after onTokenRefresh event).
- * 
- * Body: { token: string, platform?: string }
- * Auth: Bearer <Firebase ID Token>
+ *
+ * Accepts a refreshed FCM token from the authenticated active user.
+ * Hardened via withSecurity: enforces active moderator/driver gates, CSRF,
+ * distributed rate limiting, Zod validation, and sanitized errors.
  */
 
-import { adminAuth } from '@/lib/firebase-admin';
-import { resolveUserRole } from '@/lib/security/role-cache';
-import { isValidTokenFormat,saveToken } from '@/lib/services/fcm-token-service';
-import { NextRequest,NextResponse } from 'next/server';
+import { withSecurity } from '@/lib/security/api-security';
+import { RateLimits } from '@/lib/security/rate-limiter';
+import { isValidTokenFormat, saveToken } from '@/lib/services/fcm-token-service';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
 
-export async function POST(request: NextRequest) {
-  try {
-    // 1. Extract Bearer token
-    const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json(
-        { success: false, error: 'Authorization header required' },
-        { status: 401 }
-      );
-    }
+const TokenRefreshSchema = z.object({
+  token: z.string().min(100).max(4096).regex(/^\S+$/, 'Invalid FCM token format'),
+  platform: z.enum(['web', 'android', 'ios']).optional().default('web'),
+});
 
-    const idToken = authHeader.substring(7);
-
-    // 2. Verify ID token
-    if (!adminAuth) {
-      return NextResponse.json(
-        { success: false, error: 'Server not initialized' },
-        { status: 500 }
-      );
-    }
-
-    let decodedToken;
-    try {
-      decodedToken = await adminAuth.verifyIdToken(idToken);
-    } catch {
-      return NextResponse.json(
-        { success: false, error: 'Invalid or expired token' },
-        { status: 401 }
-      );
-    }
-
-    const uid = decodedToken.uid;
-
-    // 3. Parse body
-    const { token, platform } = await request.json();
-
-    if (!token) {
-      return NextResponse.json(
-        { success: false, error: 'Missing FCM token' },
-        { status: 400 }
-      );
-    }
+export const POST = withSecurity(
+  async (_request, { auth, body }) => {
+    const { token, platform } = body as z.infer<typeof TokenRefreshSchema>;
 
     if (!isValidTokenFormat(token)) {
       return NextResponse.json(
@@ -64,34 +28,28 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 4. Determine user role
-    const roleData = await resolveUserRole(uid);
-
-    if (!roleData.role) {
+    if (!auth.role) {
       return NextResponse.json(
         { success: false, error: 'User not found' },
         { status: 404 }
       );
     }
 
-    // 5. Save refreshed token
-    const result = await saveToken(uid, 'students', token, platform || 'web');
-
+    const result = await saveToken(auth.uid, 'students', token, platform || 'web');
     if (!result.success) {
+      console.error('[tokenRefresh] saveToken failed:', result.error);
       return NextResponse.json(
-        { success: false, error: result.error },
+        { success: false, error: 'Failed to save refreshed token' },
         { status: 500 }
       );
     }
 
-    console.log(`FCM token refreshed for ${uid}`);
     return NextResponse.json({ success: true });
-
-  } catch (error: any) {
-    console.error('Error in tokenRefresh:', error?.message || error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to refresh token' },
-      { status: 500 }
-    );
+  },
+  {
+    requiredRoles: ['student', 'driver', 'moderator', 'admin'],
+    schema: TokenRefreshSchema,
+    rateLimit: RateLimits.CREATE,
+    allowBodyToken: false,
   }
-}
+);

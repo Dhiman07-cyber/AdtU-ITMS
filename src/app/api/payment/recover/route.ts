@@ -90,7 +90,7 @@ const RecoverQuerySchema = z.object({
 });
 
 export const GET = withSecurity(
-    async (request, { auth, body }) => {
+    async (request, { auth, body, requestId }) => {
         // withSecurity for GET passes validated query parameters in body
         const { orderId: queryOrderId, paymentId: queryPaymentId, studentUid: queryStudentUid } = body as z.infer<typeof RecoverQuerySchema>;
         const requesterUid = auth.uid;
@@ -102,6 +102,12 @@ export const GET = withSecurity(
 
         if (!isStaff && queryStudentUid && queryStudentUid !== requesterUid) {
             return NextResponse.json({ error: 'Forbidden: Cannot recover payments for other students' }, { status: 403 });
+        }
+
+        if (requesterRole === 'moderator' && targetUid !== requesterUid) {
+            const { requireModeratorPermission } = await import('@/lib/security/moderator-permissions');
+            const denied = await requireModeratorPermission(auth, 'payments', 'canApproveOfflinePayment', requestId);
+            if (denied) return denied;
         }
 
         // 2. Collect current repository states & allowed ownership lists

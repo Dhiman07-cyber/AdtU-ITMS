@@ -79,10 +79,10 @@ export default function EditDriverPage({ params }: { params: Promise<{ id: strin
     shift: 'Both',
   });
 
-  // Debounced storage to prevent input lag
+  // Debounced storage to prevent input lag (exclude sensitive government IDs & contact PII)
   const storage = useDebouncedStorage<DriverFormData>('driverEditFormData', {
     debounceMs: 500,
-    excludeFields: ['profilePhoto'],
+    excludeFields: ['profilePhoto', 'email', 'aadharNumber', 'licenseNumber', 'dob', 'phone', 'alternatePhone', 'address'],
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [result, setResult] = useState<{ success?: boolean; error?: string } | null>(null);
@@ -228,35 +228,37 @@ export default function EditDriverPage({ params }: { params: Promise<{ id: strin
   useEffect(() => {
     if (!formData.busId || formData.routeId?.toLowerCase() === 'reserved' || formData.routeId?.toLowerCase() === 'none') {
       setAvailableShifts(['Morning', 'Evening', 'Both']);
+      setConflictDriver(null);
       return;
     }
 
-    const existingDriver = driversList.find(d => 
-      (d.busId === formData.busId || d.busId === formData.busId) && 
-      !d.isReserved && 
+    const selectedBus = buses.find(b => b.id === formData.busId || b.busId === formData.busId);
+    const busShiftNorm = (selectedBus?.shift || 'Both').toLowerCase();
+    const busAllowedShifts = busShiftNorm === 'morning'
+      ? ['Morning']
+      : busShiftNorm === 'evening'
+        ? ['Evening']
+        : ['Morning', 'Evening', 'Both'];
+
+    const existingDriver = driversList.find(d =>
+      (d.busId === formData.busId || d.assignedBusId === formData.busId) &&
+      !d.isReserved &&
       (d.driverId || d.id) !== driverId
     );
 
     if (existingDriver) {
       const existingShift = (existingDriver.shift || '').toLowerCase();
-      
-      // Update available shifts base on what's occupied
-      if (existingShift === 'both') {
-        // Bus is fully covered, but we allow editing if user confirms later
-        setAvailableShifts(['Morning', 'Evening']); 
-        setConflictDriver(existingDriver);
-      } else if (existingShift === 'morning') {
-        setAvailableShifts(['Morning', 'Evening']);
-        setConflictDriver(null);
-      } else if (existingShift === 'evening') {
-        setAvailableShifts(['Morning', 'Evening']);
-        setConflictDriver(null);
-      }
+      const nextShifts = busAllowedShifts.filter(s => s !== 'Both');
+      setAvailableShifts(nextShifts.length ? nextShifts : busAllowedShifts);
+      setConflictDriver(existingShift === 'both' ? existingDriver : null);
     } else {
-      setAvailableShifts(['Morning', 'Evening', 'Both']);
+      setAvailableShifts(busAllowedShifts);
+      if (busAllowedShifts.length === 1 && formData.shift !== busAllowedShifts[0]) {
+        setFormData(prev => ({ ...prev, shift: busAllowedShifts[0] }));
+      }
       setConflictDriver(null);
     }
-  }, [formData.busId, driversList, driverId]);
+  }, [formData.busId, formData.routeId, driversList, driverId, buses]);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};

@@ -10,22 +10,24 @@ import {
   validateAcademicPolicy,
 } from '@/domains/calendar/services/academic-policy.service';
 import { verifyApiAuth } from '@/lib/security/api-auth';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(request: NextRequest) {
   const auth = await verifyApiAuth(request, ['admin']);
   if (!auth.authenticated) return auth.response;
+  const rl = await applyRateLimit(createRateLimitId(auth.uid, 'academic-policy-revisions-get'), RateLimits.ADMIN);
+  if (!rl.allowed) {
+    return NextResponse.json({ error: 'Too many requests.' }, { status: 429, headers: rl.headers });
+  }
   const cycleStartYear = Number(request.nextUrl.searchParams.get('cycleStartYear'));
   if (!Number.isInteger(cycleStartYear) || cycleStartYear < 2000 || cycleStartYear > 2200) {
     return NextResponse.json({ error: 'A valid academic cycle start year is required.' }, { status: 400 });
   }
 
   try {
-    // Promote matured revisions, prune unreferenced backups beyond Active + 2,
-    // sync system_settings.deadline, and send due notifications once.
-    await dispatchDueAcademicPolicyNotifications(cycleStartYear);
-
+    // M5 FIX: Keep GET read-only (promotion & notification dispatch are driven by /api/cron/config-activation).
     const db = getSupabaseServer();
     const [{ data: revisions, error }, { data: unbound, count, error: reconciliationError }, { data: boundApps, error: boundError }] = await Promise.all([
       db.from('academic_policy_revisions')
@@ -83,6 +85,10 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = await verifyApiAuth(request, ['admin']);
   if (!auth.authenticated) return auth.response;
+  const rl = await applyRateLimit(createRateLimitId(auth.uid, 'academic-policy-revisions-post'), RateLimits.CREATE);
+  if (!rl.allowed) {
+    return NextResponse.json({ error: 'Too many requests.' }, { status: 429, headers: rl.headers });
+  }
 
   try {
     const body = await request.json();

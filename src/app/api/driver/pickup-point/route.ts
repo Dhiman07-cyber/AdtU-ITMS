@@ -77,12 +77,27 @@ export const GET = withSecurity(
       return NextResponse.json({ error: 'The temporary pickup location has expired' }, { status: 410 });
     }
 
+    if (point.noLocation) {
+      return NextResponse.json({
+        success: true,
+        point: {
+          flagId: point.flagId,
+          lat: null,
+          lng: null,
+          locationAvailable: false,
+        },
+      });
+    }
+
     return NextResponse.json({
       success: true,
       point: {
         flagId: point.flagId,
         lat: point.lat,
         lng: point.lng,
+        ...(point.accuracy !== undefined ? { accuracy: point.accuracy } : {}),
+        ...(point.approximate ? { approximate: true } : {}),
+        locationAvailable: true,
       },
     });
   },

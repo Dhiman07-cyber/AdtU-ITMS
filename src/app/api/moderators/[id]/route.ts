@@ -1,5 +1,7 @@
 import { getModeratorById } from '@/domains/identity';
 import { verifyApiAuth } from '@/lib/security/api-auth';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
+import { UIDSchema, validateInput } from '@/lib/security/validation-schemas';
 import { NextResponse } from 'next/server';
 
 // Define types for our data
@@ -26,7 +28,21 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const auth = await verifyApiAuth(request, ['admin', 'moderator']);
     if (!auth.authenticated) return auth.response;
 
+    const rl = await applyRateLimit(createRateLimitId(auth.uid, 'moderator-detail'), RateLimits.READ);
+    if (!rl.allowed) {
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: rl.headers });
+    }
+
     const { id } = await params;
+    const uidCheck = validateInput(UIDSchema, id);
+    if (!uidCheck.success) {
+      return NextResponse.json({ error: 'Invalid moderator ID' }, { status: 400 });
+    }
+
+    // M-1 FIX: Enforce parity with RLS moderator_profiles_select (self or admin only)
+    if (auth.role === 'moderator' && auth.uid !== id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
     // Read from PostgreSQL (single source of truth)
     const modData = await getModeratorById(id);

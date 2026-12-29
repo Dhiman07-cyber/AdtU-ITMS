@@ -152,9 +152,9 @@ describe('Identity, RBAC, QR Scanner & Ops Chaos Verification Suite', () => {
         busId: 'bus_04',
       });
 
-      // Token is base64url encoded with version byte 2 (128-bit HMAC)
+      // Token is base64url encoded with version byte 3 (HKDF-SHA256 + 128-bit HMAC)
       const tokenBuffer = Buffer.from(token, 'base64url');
-      expect(tokenBuffer[0]).toBe(2);
+      expect(tokenBuffer[0]).toBe(3);
       expect(quickValidateQRToken(token)).toBe(true);
 
       const decrypted = decryptQRCodeData(token);

@@ -1,0 +1,185 @@
+name: Build COOL ITMS Android APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.vscode/**'
+      - 'LICENSE'
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Remote HTTPS URL loaded by the COOL ITMS app'
+        required: false
+        default: 'https://adtu-itms.vercel.app'
+      release_tag:
+        description: 'Optional custom GitHub Release tag (defaults to cool-itms-<year>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-apk:
+    name: Build & Release COOL ITMS APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android API 36 & Build Tools
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci --prefer-offline
+
+      - name: Sync Capacitor Android project
+        env:
+          CAPACITOR_SERVER_URL: ${{ inputs.server_url || vars.CAPACITOR_SERVER_URL || 'https://adtu-itms.vercel.app' }}
+        run: |
+          echo "Syncing COOL ITMS with server URL: $CAPACITOR_SERVER_URL"
+          npx cap sync android
+          chmod +x android/gradlew
+
+      - name: Determine release metadata
+        id: meta
+        env:
+          CUSTOM_TAG: ${{ inputs.release_tag }}
+          SERVER_URL: ${{ inputs.server_url || vars.CAPACITOR_SERVER_URL || 'https://adtu-itms.vercel.app' }}
+        run: |
+          YEAR="$(date -u +%Y)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="${CUSTOM_TAG:-cool-itms-${YEAR}}"
+          echo "year=$YEAR" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "server_url=$SERVER_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Check optional release signing secrets
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Android APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$PWD/app/release.keystore" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Clean temporary keystore
+        if: always() && steps.signing.outputs.signed == 'true'
+        run: rm -f android/app/release.keystore
+
+      - name: Package APK and checksum
+        id: pkg
+        run: |
+          mkdir -p dist-apk
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            SRC_APK="android/app/build/outputs/apk/release/app-release.apk"
+            BUILD_TYPE="signed-release"
+          else
+            SRC_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+            BUILD_TYPE="debug"
+          fi
+
+          if [ ! -f "$SRC_APK" ]; then
+            echo "APK not found at $SRC_APK"
+            exit 1
+          fi
+
+          cp "$SRC_APK" "dist-apk/COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk"
+          cp "$SRC_APK" "dist-apk/COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk"
+          (cd dist-apk && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist-apk
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: COOL-ITMS-android-apk-${{ steps.meta.outputs.short_sha }}
+          path: dist-apk/*
+          retention-days: 30
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: COOL ITMS Android APK (${{ steps.meta.outputs.year }})
+          make_latest: 'true'
+          draft: false
+          prerelease: false
+          body: |
+            ## COOL ITMS — Android APK (${{ steps.meta.outputs.year }})
+
+            - **Download:** `COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk` (always updated to the latest build)
+            - **Snapshot:** `COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk`
+            - **Build type:** `${{ steps.pkg.outputs.build_type }}`
+            - **Commit:** `${{ steps.meta.outputs.short_sha }}`
+            - **Target URL:** `${{ steps.meta.outputs.server_url }}`
+
+            ### Install on Android
+            1. Download **`COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk`** on your phone.
+            2. Open the downloaded file and allow **"Install from this source"** when prompted.
+            3. Launch **COOL ITMS** and grant Location / Notifications / Camera permissions as needed.
+
+            > Check `SHA256SUMS.txt` to verify download integrity.
+          files: |
+            dist-apk/COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk
+            dist-apk/COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk
+            dist-apk/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

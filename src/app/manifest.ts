@@ -2,8 +2,8 @@ import { APP_NAME, isProduction } from '@/lib/app-config';
 import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
-    const icon512Png = isProduction ? '/icons/adtu-itms-512.png' : '/icons/icon-dev-512x512.png';
-    const icon192Png = isProduction ? '/icons/icon-192x192.png' : '/icons/icon-dev-192x192.png';
+    const iconSrc = isProduction ? '/adtu-itms-logo.png' : '/adtu-logo.png';
+    const iconSize = isProduction ? '1024x1024' : '512x512';
 
     return {
         name: APP_NAME,
@@ -16,14 +16,14 @@ export default function manifest(): MetadataRoute.Manifest {
         orientation: 'portrait-primary',
         icons: [
             {
-                src: icon512Png,
-                sizes: '512x512',
+                src: iconSrc,
+                sizes: iconSize,
                 type: 'image/png',
                 purpose: 'any'
             },
             {
-                src: icon192Png,
-                sizes: '192x192',
+                src: isProduction ? '/icons/icon-192x192.png' : '/adtu-logo.png',
+                sizes: isProduction ? '192x192' : '512x512',
                 type: 'image/png',
                 purpose: 'any'
             }
@@ -35,14 +35,14 @@ export default function manifest(): MetadataRoute.Manifest {
                 short_name: 'Track',
                 description: 'Track your bus in real-time',
                 url: '/student/track-bus',
-                icons: [{ src: icon192Png, sizes: '192x192' }]
+                icons: [{ src: iconSrc, sizes: '192x192' }]
             },
             {
                 name: 'Live Tracking',
                 short_name: 'Live',
                 description: 'Driver live tracking',
                 url: '/driver/live-tracking',
-                icons: [{ src: icon192Png, sizes: '192x192' }]
+                icons: [{ src: iconSrc, sizes: '192x192' }]
             }
         ],
         prefer_related_applications: false,

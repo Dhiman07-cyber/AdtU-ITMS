@@ -202,6 +202,6 @@ const _get = async () => {
 };
 
 export const GET = withSecurity(_get, {
-  requiredRoles: ['admin', 'moderator'],
+  requiredRoles: ['admin'],
   rateLimit: RateLimits.ADMIN,
 });

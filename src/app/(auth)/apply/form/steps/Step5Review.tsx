@@ -4,7 +4,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useAppName } from '@/hooks/useAppName';
 import { ArrowLeft,Award,BookOpen,Calendar,CreditCard,Download,Loader2,Mail,MapPin,Send,Shield,User } from 'lucide-react';
 import Image from 'next/image';
-import React,{ useRef } from 'react';
+import Link from 'next/link';
+import React,{ useMemo,useRef } from 'react';
 import { toast } from 'sonner';
 import { ReviewStepProps } from './types';
 
@@ -23,6 +24,27 @@ export default function Step5Review({
 }: ReviewStepProps) {
   const reviewRef = useRef<HTMLDivElement>(null);
   const appName = useAppName();
+
+  // DPDP Act 2023 § 9: Determine accurately from DOB whether applicant is under 18
+  const isMinorApplicant = useMemo(() => {
+    if (formData?.dob) {
+      const birth = new Date(formData.dob);
+      if (!Number.isNaN(birth.getTime())) {
+        const today = new Date();
+        let years = today.getFullYear() - birth.getFullYear();
+        const mDiff = today.getMonth() - birth.getMonth();
+        if (mDiff < 0 || (mDiff === 0 && today.getDate() < birth.getDate())) {
+          years--;
+        }
+        return years < 18;
+      }
+    }
+    const parsedAge = Number(formData?.age);
+    return Number.isFinite(parsedAge) && parsedAge > 0 && parsedAge < 18;
+  }, [formData?.dob, formData?.age]);
+
+  const minorConsentSatisfied = !isMinorApplicant || Boolean(formData?.parentalConsentAccepted);
+  const canFinalize = Boolean(declarationAgreed && minorConsentSatisfied);
 
   const handleDownloadPdf = async () => {
     if (!declarationAgreed) return;
@@ -611,12 +633,42 @@ export default function Step5Review({
         </div>
       </div>
 
-      <div className="pt-2">
+      <div className="pt-2 space-y-3">
+        {isMinorApplicant && (
+          <div
+            onClick={(e) => {
+              const target = e.target as HTMLElement;
+              if (target.closest('button[role="checkbox"]') || target.closest('label') || target.closest('a')) {
+                return;
+              }
+              handleInputChange('parentalConsentAccepted', !Boolean(formData.parentalConsentAccepted));
+            }}
+            className="flex items-start space-x-3 bg-amber-50/90 dark:bg-amber-500/10 p-4 sm:p-6 rounded-2xl border border-amber-300/80 dark:border-amber-500/30 transition-colors hover:bg-amber-100/70 dark:hover:bg-amber-500/15 cursor-pointer select-none"
+          >
+            <Checkbox
+              id="parental-consent"
+              checked={Boolean(formData.parentalConsentAccepted)}
+              onCheckedChange={(checked: boolean) => {
+                handleInputChange('parentalConsentAccepted', Boolean(checked));
+              }}
+              className="mt-1.5 border-amber-500 dark:border-amber-400 bg-white dark:bg-slate-950/80 data-[state=checked]:bg-amber-600 data-[state=checked]:border-amber-600 h-5 w-5 rounded-md transition-colors focus-visible:ring-amber-500 focus-visible:ring-offset-0 focus-visible:ring-2 cursor-pointer"
+            />
+            <div className="grid gap-1.5 leading-tight">
+              <label htmlFor="parental-consent" className="text-sm font-bold text-amber-950 dark:text-amber-200 cursor-pointer select-none">
+                Parent / Guardian Consent Self-Declaration (Under-18 Applicant)
+              </label>
+              <p className="text-xs text-amber-900/90 dark:text-amber-200/80 leading-relaxed font-medium">
+                I declare that my parent or lawful guardian ({formData.parentName || 'Parent/Guardian'}, {formData.parentPhone || 'phone provided above'}) has reviewed this application and consented to Assam down town University processing my personal and transit data for university bus services. Note: This self-declaration is recorded with a timestamp and may require independent parent/guardian verification by the university Transport Office before activation.
+              </p>
+            </div>
+          </div>
+        )}
+
         <div 
           onClick={(e) => {
             const target = e.target as HTMLElement;
-            // If click is on the checkbox itself or the label, let standard event behavior handle it
-            if (target.closest('button[role="checkbox"]') || target.closest('label')) {
+            // If click is on the checkbox itself, label, or policy link, let standard event behavior handle it
+            if (target.closest('button[role="checkbox"]') || target.closest('label') || target.closest('a')) {
               return;
             }
             
@@ -653,7 +705,25 @@ export default function Step5Review({
               Final Declaration
             </label>
             <p className="text-xs text-slate-600 dark:text-slate-500 leading-relaxed font-medium">
-              I certify that the information provided above is true and accurate to the best of my knowledge. I understand that any false statement may result in the immediate cancellation of my bus service privileges.
+              I certify that the information provided above is true and accurate to the best of my knowledge, and I agree to the{' '}
+              <Link
+                href="/terms-and-conditions"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-rose-700 dark:text-blue-400 hover:text-rose-800 dark:hover:text-blue-300"
+              >
+                Terms &amp; Conditions
+              </Link>{' '}
+              and{' '}
+              <Link
+                href="/privacy-policy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-rose-700 dark:text-blue-400 hover:text-rose-800 dark:hover:text-blue-300"
+              >
+                Privacy Policy
+              </Link>
+              . I understand that any false statement may result in the immediate cancellation of my bus service privileges.
             </p>
           </div>
         </div>
@@ -673,13 +743,17 @@ export default function Step5Review({
           <Button
             variant="outline"
             onClick={() => {
+              if (!minorConsentSatisfied) {
+                toast.error("Please confirm Parent / Guardian Consent (required for applicants under 18).");
+                return;
+              }
               if (!declarationAgreed) {
                 toast.error("Please read and accept the final declaration checkbox to enable PDF download.");
                 return;
               }
               handleDownloadPdf();
             }}
-            className={`border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 h-11 px-6 font-semibold rounded-xl transition-colors flex items-center gap-2 ${!declarationAgreed ? 'opacity-50 cursor-not-allowed' : ''}`}
+            className={`border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 h-11 px-6 font-semibold rounded-xl transition-colors flex items-center gap-2 ${!canFinalize ? 'opacity-50 cursor-not-allowed' : ''}`}
           >
             <Download className="w-4 h-4" />
             Download PDF
@@ -687,6 +761,10 @@ export default function Step5Review({
 
           <Button
             onClick={() => {
+              if (!minorConsentSatisfied) {
+                toast.error("Please confirm Parent / Guardian Consent (required for applicants under 18).");
+                return;
+              }
               if (!declarationAgreed) {
                 toast.error("Please read and accept the final declaration checkbox before submitting your application.");
                 return;
@@ -694,7 +772,7 @@ export default function Step5Review({
               handleSubmitApplication();
             }}
             disabled={submitting}
-            className={`bg-rose-600 hover:bg-rose-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold h-11 px-8 rounded-xl transition-colors flex items-center gap-2 group ${!declarationAgreed ? 'opacity-50 cursor-not-allowed' : ''}`}
+            className={`bg-rose-600 hover:bg-rose-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold h-11 px-8 rounded-xl transition-colors flex items-center gap-2 group ${!canFinalize ? 'opacity-50 cursor-not-allowed' : ''}`}
           >
             {submitting ? (
               <><Loader2 className="h-5 w-5 animate-spin" /> Finalizing...</>

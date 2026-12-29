@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/auth-context";
+import { formatBlockRemaining } from "@/lib/pickup-blocks";
 import { getGuwahatiPmtilesUrl } from "@/lib/maps/guwahati-pmtiles";
 import { isWithinGuwahatiBounds } from "@/lib/maps/location-display-guards";
 import { ensurePmtilesProtocolRegistered } from "@/lib/maps/pmtiles-protocol";
@@ -22,7 +23,6 @@ import {
   Clock,
   Compass,
   Gauge,
-  Layers,
   MapPin,
   Maximize2,
   Minimize2,
@@ -34,17 +34,12 @@ import {
   Search,
   Shield,
   Sun,
+  Unlock,
   Users,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
-import {
-  alignBusPositionToRoute,
-  createInitialAlignmentState,
-  type RouteAlignmentState,
-} from "@/lib/maps/route-alignment-engine";
-import { getCanonicalRouteGeometry } from "@/domains/route/data/canonical-route-geometries";
 import { cn } from "@/lib/utils";
 import { AnimatePresence, motion } from "motion/react";
 import React, { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react";
@@ -215,19 +210,29 @@ function buildVectorStyle(pmtilesUrl: string, isDark: boolean) {
 /**
  * Creates high-fidelity animated top-down DOM marker for active bus (zero circular container or aura)
  */
-function getFleetBusSvg(status: FleetBusLiveStatus["locationStatus"], busId: string) {
-  let c1 = "#facc15";
-  let c2 = "#ca8a04";
-  if (status === "STALE") {
-    c1 = "#f59e0b";
-    c2 = "#d97706";
-  } else if (status === "NO_SIGNAL") {
-    c1 = "#ef4444";
-    c2 = "#dc2626";
+const FLEET_BUS_PALETTE: ReadonlyArray<[string, string]> = [
+  ["#facc15", "#ca8a04"], // Yellow
+  ["#3b82f6", "#1d4ed8"], // Blue
+  ["#22c55e", "#15803d"], // Green
+  ["#ef4444", "#b91c1c"], // Red
+  ["#f97316", "#c2410c"], // Orange
+  ["#14b8a6", "#0f766e"], // Teal
+];
+
+function getBusColorPair(busId: string): [string, string] {
+  let hash = 0;
+  for (let i = 0; i < busId.length; i++) {
+    hash = (hash * 31 + busId.charCodeAt(i)) >>> 0;
   }
+  return FLEET_BUS_PALETTE[hash % FLEET_BUS_PALETTE.length];
+}
+
+function getFleetBusSvg(status: FleetBusLiveStatus["locationStatus"], busId: string) {
+  const [c1, c2] = getBusColorPair(busId);
+  const svgOpacity = status === "NO_SIGNAL" ? ' opacity="0.72"' : "";
   const gradId = `fleetBusGrad_${busId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   return `
-<svg width="28" height="50" viewBox="0 0 44 80" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4));">
+<svg width="28" height="50" viewBox="0 0 44 80" fill="none" xmlns="http://www.w3.org/2000/svg"${svgOpacity} style="filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4));">
   <!-- Vehicle Body Drop Shadow / Ambient -->
   <rect x="5" y="3" width="34" height="74" rx="10" fill="rgba(0,0,0,0.2)"/>
   <!-- Main Bus Chassis -->
@@ -236,9 +241,6 @@ function getFleetBusSvg(status: FleetBusLiveStatus["locationStatus"], busId: str
   <path d="M10 16 C10 11 15 8 22 8 C29 8 34 11 34 16 L33 22 C33 22 28 20 22 20 C16 20 11 22 11 22 Z" fill="#38bdf8"/>
   <!-- Front Windshield Reflection -->
   <path d="M13 14 Q22 10 31 14" stroke="rgba(255,255,255,0.7)" stroke-width="1.5" stroke-linecap="round"/>
-  <!-- Side Mirrors -->
-  <rect x="2" y="16" width="4" height="7" rx="2" fill="#0f172a" stroke="#ffffff" stroke-width="0.8"/>
-  <rect x="38" y="16" width="4" height="7" rx="2" fill="#0f172a" stroke="#ffffff" stroke-width="0.8"/>
   <!-- Rooftop A/C unit -->
   <rect x="13" y="29" width="18" height="24" rx="3.5" fill="rgba(255,255,255,0.25)" stroke="rgba(255,255,255,0.5)" stroke-width="1"/>
   <!-- Rooftop Vent Slats -->
@@ -247,12 +249,12 @@ function getFleetBusSvg(status: FleetBusLiveStatus["locationStatus"], busId: str
   <line x1="16" y1="47" x2="28" y2="47" stroke="rgba(255,255,255,0.6)" stroke-width="1.2" stroke-linecap="round"/>
   <!-- Rear Window -->
   <rect x="11" y="66" width="22" height="4" rx="1.5" fill="#38bdf8" opacity="0.85"/>
-  <!-- Front Headlights (Warm White / Yellow Glow) -->
-  <rect x="8" y="2.5" width="6" height="2" rx="1" fill="#fef08a"/>
-  <rect x="30" y="2.5" width="6" height="2" rx="1" fill="#fef08a"/>
-  <!-- Tail Lights (Ruby Red) -->
-  <rect x="8" y="72.5" width="6" height="2" rx="1" fill="#ef4444"/>
-  <rect x="30" y="72.5" width="6" height="2" rx="1" fill="#ef4444"/>
+  <!-- Front Headlights (flush along front rounded bumper) -->
+  <path d="M9.5 4.2 Q11.8 2.1 15.2 2" stroke="#fef08a" stroke-width="1.3" stroke-linecap="round" fill="none"/>
+  <path d="M34.5 4.2 Q32.2 2.1 28.8 2" stroke="#fef08a" stroke-width="1.3" stroke-linecap="round" fill="none"/>
+  <!-- Tail Lights (flush along rear rounded bumper) -->
+  <path d="M9.5 71.8 Q11.8 73.9 15.2 74" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round" fill="none"/>
+  <path d="M34.5 71.8 Q32.2 73.9 28.8 74" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round" fill="none"/>
   <defs>
     <linearGradient id="${gradId}" x1="6" y1="2" x2="38" y2="74" gradientUnits="userSpaceOnUse">
       <stop stop-color="${c1}"/>
@@ -341,13 +343,11 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Map<string, MapLibreMarker>>(new Map());
   const campusMarkerRef = useRef<MapLibreMarker | null>(null);
-  const fleetAlignmentStatesRef = useRef<Map<string, RouteAlignmentState>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const busesRef = useRef<FleetBusLiveStatus[]>([]);
 
   const [buses, setBuses] = useState<FleetBusLiveStatus[]>([]);
   const [selectedBusId, setSelectedBusId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"ALL" | "MOVING" | "IDLE">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -356,6 +356,27 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [mapTheme, setMapTheme] = useState<"dark" | "light">("dark");
+
+  type FleetBlockRecord = {
+    driver_uid: string;
+    student_uid: string;
+    active: boolean;
+    reason: string;
+    updated_at: string;
+    expires_at: string | null;
+    status: "active" | "expired" | "unblocked";
+    studentName: string;
+    driverName: string;
+    busId: string | null;
+    busNumber: string | null;
+  };
+  const [rightTab, setRightTab] = useState<"trips" | "blocks">("trips");
+  const [blocks, setBlocks] = useState<FleetBlockRecord[]>([]);
+  const [blocksLoading, setBlocksLoading] = useState(false);
+  const [blocksLoaded, setBlocksLoaded] = useState(false);
+  const [blocksError, setBlocksError] = useState<string | null>(null);
+  const [canUnblockBlocks, setCanUnblockBlocks] = useState(false);
+  const [unblockingKey, setUnblockingKey] = useState<string | null>(null);
 
   const subscribedBusesRef = useRef(new Set<string>());
   const wsAuthenticatedRef = useRef(false);
@@ -409,6 +430,82 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
       }
     }
   }, [user]);
+
+  const fetchBlocks = useCallback(async (isManual = false) => {
+    if (!user) return;
+    if (isManual) setRefreshing(true);
+    setBlocksLoading(true);
+    setBlocksError(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch("/api/dispatch/pickup-review", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setBlocksError(err.error || "Failed to load pickup blocks");
+        return;
+      }
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data?.blocks)) {
+        setBlocks(json.data.blocks);
+        setCanUnblockBlocks(Boolean(json.data.canUnblock));
+        setBlocksLoaded(true);
+      } else {
+        setBlocksError("Failed to load pickup blocks");
+      }
+    } catch {
+      setBlocksError("Failed to load pickup blocks");
+    } finally {
+      setBlocksLoading(false);
+      if (isManual) setRefreshing(false);
+    }
+  }, [user]);
+
+  const handleUnblockFromFleet = useCallback(async (driverUid: string, studentUid: string) => {
+    if (!user) return;
+    const key = `${driverUid}:${studentUid}`;
+    setUnblockingKey(key);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch("/api/dispatch/pickup-review", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: "unblock_student",
+          driverUid,
+          studentUid,
+          reason: `Unblocked by ${role} from Fleet Map`,
+        }),
+      });
+      if (res.ok) {
+        setBlocks((prev) =>
+          prev.map((b) =>
+            b.driver_uid === driverUid && b.student_uid === studentUid
+              ? { ...b, active: false, status: "unblocked", expires_at: null, updated_at: new Date().toISOString() }
+              : b
+          )
+        );
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setBlocksError(err.error || "Failed to unblock student");
+      }
+    } catch {
+      setBlocksError("Failed to unblock student");
+    } finally {
+      setUnblockingKey(null);
+    }
+  }, [user, role]);
+
+  // Lazy fetch pickup blocks only when the Blocks tab is opened
+  useEffect(() => {
+    if (rightTab === "blocks" && !blocksLoaded && !blocksLoading) {
+      void fetchBlocks(false);
+    }
+  }, [rightTab, blocksLoaded, blocksLoading, fetchBlocks]);
 
   // Initial authoritative fleet fetch + resilient 8-second background polling
   useEffect(() => {
@@ -656,77 +753,7 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
     };
   }, []);
 
-  // Update selected route line layer on MapLibre
-  useEffect(() => {
-    if (!mapRef.current || !mapLoaded) return;
-    const map = mapRef.current;
-
-    const renderRoute = () => {
-      const selectedBus = buses.find((b) => b.busId === selectedBusId);
-      const routeGeom = selectedBus?.routeId ? getCanonicalRouteGeometry(selectedBus.routeId) : null;
-      const coords = routeGeom && routeGeom.length >= 2 ? routeGeom.map((pt) => [pt.lng, pt.lat]) : [];
-
-      const sourceId = "selected-route-line-source";
-      const layerCasingId = "selected-route-casing";
-      const layerLineId = "selected-route-line";
-
-      if (!map.getSource(sourceId)) {
-        map.addSource(sourceId, {
-          type: "geojson",
-          data: {
-            type: "Feature",
-            properties: {},
-            geometry: {
-              type: "LineString",
-              coordinates: coords,
-            },
-          },
-        });
-
-        map.addLayer({
-          id: layerCasingId,
-          type: "line",
-          source: sourceId,
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": "#0369a1",
-            "line-width": 7,
-            "line-opacity": 0.5,
-          },
-        });
-
-        map.addLayer({
-          id: layerLineId,
-          type: "line",
-          source: sourceId,
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": "#38bdf8",
-            "line-width": 3.5,
-            "line-opacity": 0.95,
-          },
-        });
-      } else {
-        const src = map.getSource(sourceId) as maplibregl.GeoJSONSource;
-        src.setData({
-          type: "Feature",
-          properties: {},
-          geometry: {
-            type: "LineString",
-            coordinates: coords,
-          },
-        });
-      }
-    };
-
-    if (!map.isStyleLoaded()) {
-      map.once("style.load", renderRoute);
-    } else {
-      renderRoute();
-    }
-  }, [selectedBusId, buses, mapLoaded, mapTheme]);
-
-  // Update bus markers when telemetry changes
+  // Update bus markers directly from live GPS telemetry (no static route geometry)
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
     const map = mapRef.current;
@@ -738,32 +765,8 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
       const markerId = bus.busId;
       currentMarkerIds.add(markerId);
 
-      let alignState = fleetAlignmentStatesRef.current.get(markerId);
-      if (!alignState) {
-        alignState = createInitialAlignmentState();
-        fleetAlignmentStatesRef.current.set(markerId, alignState);
-      }
-
-      const routeGeom = getCanonicalRouteGeometry(bus.routeId);
-      let targetLat = bus.location.lat;
-      let targetLng = bus.location.lng;
-
-      if (routeGeom && routeGeom.length >= 2) {
-        const aligned = alignBusPositionToRoute(
-          {
-            lat: bus.location.lat,
-            lng: bus.location.lng,
-            heading: bus.location.heading,
-            speed: bus.location.speed,
-            accuracy: bus.location.accuracy,
-          },
-          routeGeom,
-          alignState,
-          bus.routeId || markerId
-        );
-        targetLat = aligned.displayPoint.lat;
-        targetLng = aligned.displayPoint.lng;
-      }
+      const targetLat = bus.location.lat;
+      const targetLng = bus.location.lng;
 
       if (!isWithinGuwahatiBounds(targetLat, targetLng)) {
         // Never clamp out-of-bounds bus markers to the Guwahati map border.
@@ -809,7 +812,6 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
       if (!currentMarkerIds.has(id)) {
         marker.remove();
         markersRef.current.delete(id);
-        fleetAlignmentStatesRef.current.delete(id);
       }
     });
   }, [buses, selectedBusId, mapLoaded]);
@@ -829,25 +831,16 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
     };
   }, [buses]);
 
-  // Filtered active buses list
+  // Active buses list filtered only by search query (no All/Moving/Idle tabs)
   const filteredBuses = useMemo(() => {
-    return buses.filter((b) => {
-      const isMoving = (b.location?.speed ?? 0) > 2;
-      const matchesFilter =
-        filter === "ALL" ||
-        (filter === "MOVING" && isMoving) ||
-        (filter === "IDLE" && !isMoving);
-
-      const query = searchQuery.trim().toLowerCase();
-      const matchesSearch =
-        query === "" ||
-        b.busNumber.toLowerCase().includes(query) ||
-        (b.routeName && b.routeName.toLowerCase().includes(query)) ||
-        (b.driverName && b.driverName.toLowerCase().includes(query));
-
-      return matchesFilter && matchesSearch;
-    });
-  }, [buses, filter, searchQuery]);
+    const query = searchQuery.trim().toLowerCase();
+    if (query === "") return buses;
+    return buses.filter((b) =>
+      b.busNumber.toLowerCase().includes(query) ||
+      (b.routeName && b.routeName.toLowerCase().includes(query)) ||
+      (b.driverName && b.driverName.toLowerCase().includes(query))
+    );
+  }, [buses, searchQuery]);
 
   const selectedBus = useMemo(() => {
     return buses.find((b) => b.busId === selectedBusId) || null;
@@ -971,18 +964,6 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
             >
               {stats.activeTrips} Active {stats.activeTrips === 1 ? "Bus" : "Buses"}
             </span>
-            <div className={cn("flex items-center border-l border-white/10", isFullScreen ? "pl-3 gap-2" : "pl-2 gap-1.5")}>
-              <span
-                className={cn(
-                  "rounded-full shrink-0",
-                  isFullScreen ? "w-2.5 h-2.5" : "w-2 h-2",
-                  wsConnected ? "bg-emerald-400" : loading ? "bg-amber-400 animate-pulse" : "bg-emerald-400"
-                )}
-              />
-              <span className={cn("text-slate-400 font-medium hidden sm:inline", isFullScreen ? "text-xs" : "text-[10px]")}>
-                {wsConnected ? "Live GPS" : loading ? "Connecting..." : "Live Sync"}
-              </span>
-            </div>
           </div>
 
           {/* Action buttons (Theme toggle & Fullscreen toggle) - hidden on mobile, visible on lg */}
@@ -1038,8 +1019,7 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               className="absolute bottom-3.5 left-3.5 right-3.5 sm:right-auto sm:w-96 z-20 pointer-events-auto"
             >
-              <Card className="bg-[#0c0e1a] border border-sky-500/40 text-white shadow-xl rounded-2xl overflow-hidden">
-                <div className="h-0.5 bg-sky-500/80" />
+              <Card className="bg-[#0c0e1a] border border-white/10 text-white shadow-xl rounded-2xl overflow-hidden py-0 gap-0">
                 <CardContent className="p-4 space-y-3.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-2.5">
@@ -1047,14 +1027,9 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
                         <Bus className="w-5 h-5" />
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-bold text-base text-white tracking-tight">
-                            Bus {selectedBus.busNumber}
-                          </h4>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                            Active Trip
-                          </span>
-                        </div>
+                        <h4 className="font-bold text-base text-white tracking-tight">
+                          Bus {selectedBus.busNumber}
+                        </h4>
                         <p className="text-xs text-slate-400 truncate max-w-[210px]">
                           {selectedBus.routeName || "In Transit"}
                         </p>
@@ -1093,7 +1068,13 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
                   </div>
 
                   {/* Driver & Details */}
-                  <div className="space-y-1.5 text-xs border-t border-white/10 pt-2.5 text-slate-300">
+                  <div className="space-y-3 text-xs border-t border-white/10 pt-3 text-slate-300">
+                    {selectedBus.shift && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Shift:</span>
+                        <span className="font-medium text-white capitalize">{selectedBus.shift}</span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400">Assigned Driver:</span>
                       <span className="font-medium text-white">{selectedBus.driverName || "On Duty"}</span>
@@ -1115,15 +1096,6 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
                       <span className="font-medium text-slate-200">
                         {selectedBus.currentMembers ?? 0} / {selectedBus.capacity ?? 55} passengers
                       </span>
-                    </div>
-                    {/* Occupancy Bar */}
-                    <div className="w-full bg-white/10 rounded-full h-1.5 overflow-hidden">
-                      <div
-                        className="bg-sky-500 h-full rounded-full transition-all duration-500"
-                        style={{
-                          width: `${Math.min(100, Math.round(((selectedBus.currentMembers ?? 0) / (selectedBus.capacity ?? 55)) * 100))}%`,
-                        }}
-                      />
                     </div>
                   </div>
                 </CardContent>
@@ -1232,57 +1204,187 @@ export default function FleetMap({ role = "admin" }: { role?: "admin" | "moderat
         }`}
       >
         {/* PANEL HEADER */}
-        <div className="p-4 border-b border-slate-200 dark:border-white/10 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-              <h3 className="font-semibold text-sm text-slate-900 dark:text-white tracking-wide">Active Buses</h3>
+        <div className="p-3.5 border-b border-slate-200 dark:border-white/10 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="Fleet panel view"
+              className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/10 flex-1 min-w-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "trips"}
+                onClick={() => setRightTab("trips")}
+                className={cn(
+                  "flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate",
+                  rightTab === "trips"
+                    ? "bg-white dark:bg-[#161d36] text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                )}
+              >
+                Active Trips ({stats.activeTrips})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "blocks"}
+                onClick={() => setRightTab("blocks")}
+                className={cn(
+                  "flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate",
+                  rightTab === "blocks"
+                    ? "bg-white dark:bg-[#161d36] text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                )}
+              >
+                Blocks
+              </button>
             </div>
             <Button
               variant="outline"
               size="sm"
-              onClick={() => fetchFleetStatus(true)}
-              disabled={refreshing}
-              className="h-7 px-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 hover:text-slate-900 border-slate-200 dark:bg-white/[0.05] dark:hover:bg-white/10 dark:text-slate-200 dark:hover:text-white dark:border-white/15 text-[11px] font-semibold rounded-lg flex items-center gap-1.5 transition-colors duration-150 shadow-sm cursor-pointer select-none"
-              title="Refresh Bus List"
+              onClick={() => (rightTab === "trips" ? fetchFleetStatus(true) : fetchBlocks(true))}
+              disabled={refreshing || (rightTab === "blocks" && blocksLoading)}
+              className="h-8 px-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 hover:text-slate-900 border-slate-200 dark:bg-white/[0.05] dark:hover:bg-white/10 dark:text-slate-200 dark:hover:text-white dark:border-white/15 text-[11px] font-semibold rounded-lg flex items-center gap-1.5 transition-colors duration-150 shadow-sm cursor-pointer select-none shrink-0"
+              title={rightTab === "trips" ? "Refresh Bus List" : "Refresh Blocks"}
             >
-              <RefreshCw className={cn("w-3 h-3 text-sky-600 dark:text-sky-400 transition-transform", refreshing && "animate-spin")} />
-              <span>{refreshing ? "Refreshing..." : "Refresh"}</span>
+              <RefreshCw className={cn("w-3 h-3 text-sky-600 dark:text-sky-400 transition-transform", (refreshing || (rightTab === "blocks" && blocksLoading)) && "animate-spin")} />
+              <span className="sr-only sm:not-sr-only">Refresh</span>
             </Button>
           </div>
 
-          {/* SEARCH INPUT */}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search bus, route, or driver..."
-              className="h-8 pl-8.5 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-white/10 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl focus:border-sky-500"
-            />
-          </div>
-
-          {/* FILTER TABS */}
-          <div className="grid grid-cols-3 gap-1 pt-1">
-            {(["ALL", "MOVING", "IDLE"] as const).map((f) => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                className={`text-[11px] py-1.5 rounded-lg font-medium transition-colors duration-150 ${
-                  filter === f
-                    ? "bg-sky-600 dark:bg-sky-500 text-white"
-                    : "bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:bg-white/[0.04] dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/[0.08]"
-                }`}
-              >
-                {f === "ALL" ? `All (${stats.activeTrips})` : f === "MOVING" ? `Moving (${stats.inMotion})` : `Idle (${stats.idle})`}
-              </button>
-            ))}
-          </div>
+          {rightTab === "trips" ? (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search bus, route, or driver..."
+                className="h-8 pl-8.5 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-white/10 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl focus:border-sky-500"
+              />
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+              Showing records from the last 7 days
+            </p>
+          )}
         </div>
 
-        {/* ACTIVE BUSES LIST */}
+        {/* PANEL BODY */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-2.5">
-          {loading ? (
+          {rightTab === "blocks" ? (
+            blocksLoading && !blocksLoaded ? (
+              <div className="p-6 text-center space-y-3">
+                <div className="w-7 h-7 rounded-full border-2 border-rose-400/30 border-t-rose-500 animate-spin mx-auto" />
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Loading pickup blocks...</p>
+              </div>
+            ) : blocksError && blocks.length === 0 ? (
+              <div className="p-5 text-center space-y-2.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40">
+                <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 mx-auto" />
+                <p className="text-xs text-rose-700 dark:text-rose-300">{blocksError}</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => fetchBlocks(true)}
+                  className="h-7 px-3 text-xs rounded-lg cursor-pointer"
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : blocks.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-2.5 select-none">
+                <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 flex items-center justify-center text-slate-500 dark:text-slate-400">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div className="space-y-1 max-w-[240px]">
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">No pickup blocks</h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    No driver-blocked pickup records in the last 7 days.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
+                {blocksError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+                    <span className="truncate">{blocksError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setBlocksError(null)}
+                      className="text-rose-600 dark:text-rose-300 hover:underline shrink-0 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+                {blocks.map((block) => {
+                  const key = `${block.driver_uid}:${block.student_uid}`;
+                  const isActive = block.status === "active";
+                  const isUnblocking = unblockingKey === key;
+                  const blockedTime = new Date(block.updated_at).toLocaleString([], {
+                    month: "short",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
+
+                  return (
+                    <div
+                      key={key}
+                      className={cn(
+                        "p-3 rounded-xl border space-y-2 transition-colors",
+                        isActive
+                          ? "bg-rose-50/75 border-rose-200 dark:bg-rose-950/20 dark:border-rose-900/50"
+                          : "bg-slate-50 border-slate-200 dark:bg-[#0d0f1d] dark:border-white/10"
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {block.studentName}
+                          </p>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                            Driver: {block.driverName}
+                            {block.busNumber ? ` · Bus ${block.busNumber}` : ""}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            "text-[10px] font-medium px-2 py-0.5 rounded-full shrink-0 border",
+                            isActive
+                              ? "bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-900/40 dark:text-rose-300 dark:border-rose-800/60"
+                              : "bg-slate-200/70 text-slate-600 border-slate-300/70 dark:bg-slate-800/70 dark:text-slate-400 dark:border-slate-700/50"
+                          )}
+                        >
+                          {isActive ? "Active" : block.status === "expired" ? "Expired" : "Unblocked"}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="truncate">
+                          {isActive && block.expires_at
+                            ? formatBlockRemaining(block.expires_at)
+                            : blockedTime}
+                        </span>
+                        {isActive && canUnblockBlocks && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isUnblocking}
+                            onClick={() => void handleUnblockFromFleet(block.driver_uid, block.student_uid)}
+                            className="h-7 px-2.5 text-[11px] font-medium rounded-lg bg-white hover:bg-rose-100/70 text-rose-700 border-rose-300 dark:bg-zinc-900 dark:hover:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800 cursor-pointer gap-1 shrink-0"
+                          >
+                            <Unlock className="w-3 h-3" />
+                            <span>{isUnblocking ? "Unblocking..." : "Unblock"}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            )
+          ) : loading ? (
             <div className="p-6 text-center space-y-3">
               <div className="w-8 h-8 rounded-full border-2 border-sky-400/30 border-t-sky-500 dark:border-t-sky-400 animate-spin mx-auto" />
               <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Loading bus locations...</p>

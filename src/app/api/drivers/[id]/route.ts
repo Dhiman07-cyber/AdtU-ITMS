@@ -1,8 +1,11 @@
 import { getDriverById,updateDriver } from '@/domains/identity';
 import { deleteUserAndData } from '@/lib/cleanup-helpers';
+import { clearDriverDisplayCache } from '@/lib/services/driver-display-cache';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { invalidateDriverStatusCache } from '@/lib/security/driver-status';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
+import { invalidateCachedRole } from '@/lib/security/role-cache';
+import { getSupabaseServer } from '@/lib/supabase-server';
 import { NextResponse } from 'next/server';
 
 // D6 Fleet — Driver CRUD API. Runtime owner: PostgreSQL (driver_profiles table).
@@ -25,8 +28,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
     const isStaffOrOwner = ['admin', 'moderator'].includes(auth.role) || auth.uid === id;
     if (!isStaffOrOwner) {
-      const { aadharNumber, licenseNumber, dob, address, emergencyContact, bankDetails, ...safeDriver } = driver as any;
-      return NextResponse.json({ driver: safeDriver });
+      // M-1 FIX: Strict non-PII allowlist for students and peer drivers (never expose email/phone/employeeId)
+      return NextResponse.json({
+        driver: {
+          uid: (driver as any).uid || id,
+          id: (driver as any).uid || id,
+          fullName: (driver as any).fullName || (driver as any).name || '',
+          name: (driver as any).fullName || (driver as any).name || '',
+          profilePhotoUrl: (driver as any).profilePhotoUrl || '',
+          busId: (driver as any).busId || (driver as any).assignedBusId || null,
+          routeId: (driver as any).routeId || (driver as any).assignedRouteId || null,
+          shift: (driver as any).shift || null,
+        },
+      });
     }
 
     return NextResponse.json({ driver });
@@ -64,6 +78,12 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       }
     }
     await updateDriver(id, data);
+    clearDriverDisplayCache();
+    if (data.fullName || data.name) {
+      const supabase = getSupabaseServer();
+      await supabase.from('users').update({ name: data.fullName || data.name, updated_at: new Date().toISOString() }).eq('uid', id);
+      invalidateCachedRole(id);
+    }
 
     const updated = await getDriverById(id);
     return NextResponse.json({ driver: updated });
@@ -87,8 +107,14 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     // F-DRV-02: Delegate to canonical atomic deletion (PG driver_profiles + users + bus unassign + Firebase Auth)
     const result = await deleteUserAndData(id, 'driver');
     invalidateDriverStatusCache(id);
+    clearDriverDisplayCache();
     if (!result.success) {
-      return NextResponse.json({ error: result.error || 'Failed to delete driver' }, { status: 500 });
+      const isConflict = Boolean(result.error && /active trip/i.test(result.error));
+      const isNotFound = result.error === 'User not found';
+      return NextResponse.json(
+        { error: isConflict || isNotFound ? result.error : 'Failed to delete driver' },
+        { status: isNotFound ? 404 : isConflict ? 409 : 500 }
+      );
     }
 
     return NextResponse.json({ success: true, message: 'Driver deleted successfully' });

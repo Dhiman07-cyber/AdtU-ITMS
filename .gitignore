@@ -38,6 +38,8 @@ Master Prompts
 *.p12
 *.pfx
 *.jks
+*.keystore
+dist-apk/
 serviceAccountKey.json
 firebase-adminsdk*.json
 *-credentials.json

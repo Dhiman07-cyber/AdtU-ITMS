@@ -3,14 +3,25 @@ import tls from 'node:tls';
 import { performance } from 'node:perf_hooks';
 import { metrics } from '@/lib/observability/metrics';
 
-export const PICKUP_TTL_SECONDS = 15 * 60;
+// Safety ceiling aligned with active trip lifetime (flags are deleted on trip end).
+export const PICKUP_TTL_SECONDS = 4 * 60 * 60;
 export interface PickupPoint {
   flagId: string;
   tripId: string;
   busId: string;
   studentUid: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
+  accuracy?: number;
+  approximate?: boolean;
+  noLocation?: boolean;
+}
+
+function isValidPickupRecord(point: PickupPoint | null, flagId: string): point is PickupPoint {
+  if (!point || point.flagId !== flagId) return false;
+  if (point.noLocation === true) return true;
+  return typeof point.lat === 'number' && Number.isFinite(point.lat)
+    && typeof point.lng === 'number' && Number.isFinite(point.lng);
 }
 
 // A separate non-persistent Redis is required for personal pickup locations.
@@ -67,6 +78,7 @@ class PickupConnection {
   private inFlight = 0;
   private closeReason: PickupFailure = 'disconnected';
   private checkingStorage?: Promise<void>;
+  private ephemeralVerifiedUntil = 0;
 
   constructor(endpoint: string) {
     let url: URL;
@@ -85,8 +97,10 @@ class PickupConnection {
       this.socket.once(url.protocol === 'rediss:' ? 'secureConnect' : 'connect', async () => {
         clearTimeout(timer);
         try {
-          if (url.password) {
-            const password = decodeURIComponent(url.password);
+          const password = url.password
+            ? decodeURIComponent(url.password)
+            : (process.env.PICKUP_REDIS_PASSWORD || undefined);
+          if (password) {
             const auth = url.username ? ['AUTH', decodeURIComponent(url.username), password] : ['AUTH', password];
             await this.send(auth);
           }
@@ -170,6 +184,9 @@ class PickupConnection {
   }
 
   assertEphemeral(): Promise<void> {
+    if (Date.now() < this.ephemeralVerifiedUntil) {
+      return Promise.resolve();
+    }
     if (!this.checkingStorage) {
       this.checkingStorage = this.command(['CONFIG', 'GET', 'save', 'appendonly']).then((config: string[]) => {
         const values = new Map<string, string>();
@@ -178,6 +195,9 @@ class PickupConnection {
           metrics.counter('pickup_redis_failures_total', 'Private Redis command failures', { command: 'CONFIG', reason: 'persistent_storage' });
           throw new PickupRuntimeError('persistent_storage');
         }
+        // Cache successful ephemeral verification for 60s per connection so morning
+        // waiting-flag bursts do not issue redundant CONFIG GET commands per student.
+        this.ephemeralVerifiedUntil = Date.now() + 60_000;
       }).finally(() => { this.checkingStorage = undefined; });
     }
     return this.checkingStorage;
@@ -222,7 +242,7 @@ export async function getPickupPoint(flagId: string): Promise<PickupPoint | null
   const raw = await pickupCommand(['GET', key(flagId)]);
   try {
     const point: PickupPoint | null = raw ? JSON.parse(raw) : null;
-    return point?.flagId === flagId && Number.isFinite(point.lat) && Number.isFinite(point.lng) ? point : null;
+    return isValidPickupRecord(point, flagId) ? point : null;
   } catch {
     return null;
   }
@@ -241,7 +261,7 @@ export async function getPickupPointsForBus(busId: string): Promise<Map<string, 
       try {
         const raw = points[position];
         const point: PickupPoint | null = raw ? JSON.parse(raw) : null;
-        if (point?.busId === busId && point.flagId === id && Number.isFinite(point.lat) && Number.isFinite(point.lng)) {
+        if (point?.busId === busId && isValidPickupRecord(point, id)) {
           result.set(id, point);
         } else {
           staleIds.push(id);

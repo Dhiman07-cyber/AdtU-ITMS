@@ -10,6 +10,11 @@ vi.mock('@/lib/security/rate-limiter', () => ({
   RateLimits: { READ: {} },
 }));
 
+const mockRequireModeratorPermission = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+vi.mock('@/lib/security/moderator-permissions', () => ({
+  requireModeratorPermission: (...args: any[]) => mockRequireModeratorPermission(...args),
+}));
+
 const mockGetAllPayments = vi.hoisted(() => vi.fn());
 const mockGetPaymentsByStudent = vi.hoisted(() => vi.fn());
 

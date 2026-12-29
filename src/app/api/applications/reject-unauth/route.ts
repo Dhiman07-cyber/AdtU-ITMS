@@ -1,4 +1,4 @@
-import { rejectUnauth } from '@/domains/application';
+import { getById as getApplicationById, rejectUnauth } from '@/domains/application';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
@@ -45,6 +45,15 @@ export const POST = withSecurity(
       'canReject'
     );
     if (permissionDenied) return permissionDenied;
+
+    // SECURITY: Prevent bypassing renewal payment rejection permissions via fresh application route
+    const targetApp = await getApplicationById(String(applicationId));
+    if (targetApp && (targetApp.applicationType === 'renewal' || targetApp.applicationType === 'renewal_after_soft_block')) {
+      return NextResponse.json(
+        { error: 'Renewal applications must be rejected via /api/renewal-requests/reject' },
+        { status: 400 }
+      );
+    }
 
     const result = await rejectUnauth(
       applicationId,

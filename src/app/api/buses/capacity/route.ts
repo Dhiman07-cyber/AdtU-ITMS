@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const { routeId, stop_name, busId: selectedBusId, shift } = body;
-    const resolved_stop_name = stop_name || body.stop_name || body.stop_name;
+    const resolved_stop_name = stop_name || body.stop_name || body.stopName || body.pickupPoint;
 
     if (!routeId || !resolved_stop_name) {
       return NextResponse.json({ error: 'routeId and stop_name are required' }, { status: 400 });

@@ -20,21 +20,44 @@ import crypto from 'crypto';
 // CONFIGURATION
 // ============================================================================
 
-// These should be environment variables in production
-const isEncryptionKeySet = !!(process.env.ENCRYPTION_SECRET_KEY || process.env.NEXTAUTH_SECRET);
-const isSigningKeySet = !!(process.env.SIGNING_SECRET_KEY || process.env.NEXTAUTH_SECRET);
+// Fail closed unless explicitly running in local development or test.
+// Unset NODE_ENV or staging must never silently fall back to ephemeral random keys.
+const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || !!process.env.VITEST;
+const isEncryptionKeySet = !isDevOrTest
+    ? !!process.env.ENCRYPTION_SECRET_KEY
+    : !!(process.env.ENCRYPTION_SECRET_KEY || process.env.NEXTAUTH_SECRET);
+const isSigningKeySet = !isDevOrTest
+    ? !!process.env.SIGNING_SECRET_KEY
+    : !!(process.env.SIGNING_SECRET_KEY || process.env.NEXTAUTH_SECRET);
 
-// Fallback to random key if not set, but track if we need to throw at runtime
-const ENCRYPTION_KEY = process.env.ENCRYPTION_SECRET_KEY || process.env.NEXTAUTH_SECRET || crypto.randomBytes(32).toString('hex');
-const SIGNING_KEY = process.env.SIGNING_SECRET_KEY || process.env.NEXTAUTH_SECRET || crypto.randomBytes(32).toString('hex');
+// Fallback to random key in local dev/test only; non-dev fails closed in checkKeys()
+const ENCRYPTION_KEY = process.env.ENCRYPTION_SECRET_KEY || (isDevOrTest ? process.env.NEXTAUTH_SECRET : undefined) || crypto.randomBytes(32).toString('hex');
+const SIGNING_KEY = process.env.SIGNING_SECRET_KEY || (isDevOrTest ? process.env.NEXTAUTH_SECRET : undefined) || crypto.randomBytes(32).toString('hex');
+
+// Graceful key-rotation verification keyrings (comma-separated previous secrets)
+function getPreviousKeys(envName: string): string[] {
+    return (process.env[envName] || '')
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+}
+
+function getEncryptionKeyring(): string[] {
+    return [ENCRYPTION_KEY, ...getPreviousKeys('ENCRYPTION_PREVIOUS_SECRET_KEYS')];
+}
+
+function getSigningKeyring(): string[] {
+    return [SIGNING_KEY, ...getPreviousKeys('SIGNING_PREVIOUS_SECRET_KEYS')];
+}
 
 function checkKeys() {
-    if (process.env.NODE_ENV === 'production') {
+    const devOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || !!process.env.VITEST;
+    if (!devOrTest) {
         if (!isEncryptionKeySet) {
-            throw new Error('ENCRYPTION_SECRET_KEY must be set in production');
+            throw new Error('ENCRYPTION_SECRET_KEY must be set outside development/test');
         }
         if (!isSigningKeySet) {
-            throw new Error('SIGNING_SECRET_KEY must be set in production');
+            throw new Error('SIGNING_SECRET_KEY must be set outside development/test');
         }
     }
 }
@@ -45,10 +68,10 @@ const IV_LENGTH = 16; // 128 bits for AES
 const AUTH_TAG_LENGTH = 16; // 128 bits for GCM
 const SALT_LENGTH = 16;
 const KEY_LENGTH = 32; // 256 bits for AES-256
-const ITERATION_COUNT = 100000; // PBKDF2 iterations
+const ITERATION_COUNT = 100000; // PBKDF2 iterations (legacy v2 decryption & password hashing)
 
 // Token expiration settings
-const QR_TOKEN_EXPIRY_MS = 24 * 60 * 60 * 1000; // 24 hours for QR codes
+export const QR_TOKEN_EXPIRY_MS = 24 * 60 * 60 * 1000; // Default 24h fallback when no session validUntil is provided
 const PAYMENT_TOKEN_EXPIRY_MS = 60 * 60 * 1000; // 1 hour for payment tokens
 
 // Key derivation LRU cache to prevent event-loop lockup on repeated field decryptions
@@ -91,6 +114,14 @@ function deriveKey(salt: Buffer, secret: string = ENCRYPTION_KEY): Buffer {
     return derived;
 }
 
+/**
+ * Fast, non-blocking HKDF-SHA256 key derivation for high-entropy server secrets (v3 QR tokens).
+ */
+function deriveFastKey(salt: Buffer, info: string = 'itms-qr-v3', secret: string = ENCRYPTION_KEY): Buffer {
+    checkKeys();
+    return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(secret, 'utf8'), salt, Buffer.from(info, 'utf8'), KEY_LENGTH));
+}
+
 export function clearDerivedKeyCache(): void {
     derivedKeyCache.clear();
 }
@@ -123,17 +154,23 @@ export function encryptQRCodeData(
         enrollmentId?: string;
         name?: string;
         busId?: string;
+        expiresAt?: number;
     } = {}
 ): string {
-    // Create payload
+    // Create payload — use explicit session validUntil timestamp when supplied so
+    // downloaded/printed passes remain valid for the student's active session.
     const now = Date.now();
+    const resolvedExpiresAt =
+        typeof metadata.expiresAt === 'number' && Number.isFinite(metadata.expiresAt) && metadata.expiresAt > now
+            ? metadata.expiresAt
+            : now + QR_TOKEN_EXPIRY_MS;
     const payload: QRCodePayload = {
         uid: studentUid,
         enrollmentId: metadata.enrollmentId,
         name: metadata.name?.split(' ')[0], // First name only for privacy
         busId: metadata.busId,
         issuedAt: now,
-        expiresAt: now + QR_TOKEN_EXPIRY_MS,
+        expiresAt: resolvedExpiresAt,
         version: 1
     };
 
@@ -144,8 +181,8 @@ export function encryptQRCodeData(
     const salt = crypto.randomBytes(SALT_LENGTH);
     const iv = crypto.randomBytes(IV_LENGTH);
 
-    // Derive key from salt
-    const key = deriveKey(salt);
+    // Derive per-token key using fast HKDF-SHA256 (v3 — zero event-loop blocking)
+    const key = deriveFastKey(salt, 'itms-qr-v3');
 
     // Encrypt with AES-256-GCM
     const cipher = crypto.createCipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
@@ -156,9 +193,8 @@ export function encryptQRCodeData(
     const authTag = cipher.getAuthTag();
 
     // Combine: version (1 byte) + salt (16 bytes) + iv (16 bytes) + authTag (16 bytes) + encrypted
-    // Combine: version (1 byte) + salt (16 bytes) + iv (16 bytes) + authTag (16 bytes) + encrypted
     const combined = Buffer.concat([
-        Buffer.from([2]), // Version 2 byte (128-bit HMAC signature)
+        Buffer.from([3]), // Version 3 byte (HKDF-SHA256 + 128-bit HMAC signature)
         salt,
         iv,
         authTag,
@@ -170,7 +206,7 @@ export function encryptQRCodeData(
     hmac.update(combined);
     const signature = hmac.digest();
 
-    // Combine with 16-byte (128-bit) signature (NEW-06)
+    // Combine with 16-byte (128-bit) signature
     const finalBuffer = Buffer.concat([combined, signature.subarray(0, 16)]);
 
     return finalBuffer.toString('base64url');
@@ -187,8 +223,8 @@ export function decryptQRCodeData(token: string): QRCodePayload | null {
         // Decode from base64url
         const buffer = Buffer.from(token, 'base64url');
 
-        // Minimum size check (header + salt + iv + authTag + min-encrypted + min-sig)
-        if (buffer.length < 1 + SALT_LENGTH + IV_LENGTH + AUTH_TAG_LENGTH + 8 + 1) {
+        // Minimum size check (header + salt + iv + authTag + 16-byte sig + min-encrypted)
+        if (buffer.length < 1 + SALT_LENGTH + IV_LENGTH + AUTH_TAG_LENGTH + 16 + 1) {
             console.warn('QR token too short');
             return null;
         }
@@ -199,13 +235,13 @@ export function decryptQRCodeData(token: string): QRCodePayload | null {
         const version = buffer[offset];
         offset += 1;
 
-        if (version !== 1 && version !== 2) {
+        // Only accept 128-bit HMAC versions: v2 (PBKDF2 legacy in-flight) and v3 (HKDF)
+        if (version !== 2 && version !== 3) {
             console.warn('Unsupported QR token version:', version);
             return null;
         }
 
-        // Version 2 uses 16-byte (128-bit) HMAC; Version 1 uses legacy 8-byte HMAC
-        const sigLength = version === 2 ? 16 : 8;
+        const sigLength = 16;
 
         const salt = buffer.subarray(offset, offset + SALT_LENGTH);
         offset += SALT_LENGTH;
@@ -220,31 +256,48 @@ export function decryptQRCodeData(token: string): QRCodePayload | null {
         const encryptedWithoutSig = buffer.subarray(offset, buffer.length - sigLength);
         const combinedWithoutSig = buffer.subarray(0, buffer.length - sigLength);
 
-        // Verify HMAC signature
-        const hmac = crypto.createHmac('sha256', SIGNING_KEY);
-        hmac.update(combinedWithoutSig);
-        const expectedSignature = hmac.digest().subarray(0, sigLength);
+        // Verify HMAC signature against active + previous signing keys (key rotation support)
+        let sigVerified = false;
+        for (const signingSecret of getSigningKeyring()) {
+            const hmac = crypto.createHmac('sha256', signingSecret);
+            hmac.update(combinedWithoutSig);
+            const expectedSignature = hmac.digest().subarray(0, sigLength);
+            if (signatureFromToken.length === expectedSignature.length && crypto.timingSafeEqual(signatureFromToken, expectedSignature)) {
+                sigVerified = true;
+                break;
+            }
+        }
 
-        if (signatureFromToken.length !== expectedSignature.length || !crypto.timingSafeEqual(signatureFromToken, expectedSignature)) {
+        if (!sigVerified) {
             console.warn('QR token signature verification failed - possible tampering');
             return null;
         }
 
-        // Derive key
-        const key = deriveKey(salt);
+        // Decrypt using active + previous encryption keys (key rotation support)
+        let decrypted: Buffer | null = null;
+        for (const encSecret of getEncryptionKeyring()) {
+            try {
+                const key = version === 3 ? deriveFastKey(salt, 'itms-qr-v3', encSecret) : deriveKey(salt, encSecret);
+                const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
+                decipher.setAuthTag(authTag);
+                let out = decipher.update(encryptedWithoutSig);
+                out = Buffer.concat([out, decipher.final()]);
+                decrypted = out;
+                break;
+            } catch {
+                // Try next key in rotation keyring
+            }
+        }
 
-        // Decrypt
-        const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-        decipher.setAuthTag(authTag);
-
-        let decrypted = decipher.update(encryptedWithoutSig);
-        decrypted = Buffer.concat([decrypted, decipher.final()]);
+        if (!decrypted) {
+            return null;
+        }
 
         // Parse payload
         const payload: QRCodePayload = JSON.parse(decrypted.toString('utf8'));
 
         // Check expiration
-        if (Date.now() > payload.expiresAt) {
+        if (!Number.isFinite(payload.expiresAt) || Date.now() > payload.expiresAt) {
             console.warn('QR token expired');
             return null;
         }
@@ -269,20 +322,23 @@ export function quickValidateQRToken(token: string): boolean {
         if (buffer.length < 50) return false;
 
         const version = buffer[0];
-        if (version !== 1 && version !== 2) return false;
+        if (version !== 2 && version !== 3) return false;
 
-        const sigLength = version === 2 ? 16 : 8;
+        const sigLength = 16;
         if (buffer.length < sigLength + 1) return false;
 
         const signatureFromToken = buffer.subarray(buffer.length - sigLength);
         const combinedWithoutSig = buffer.subarray(0, buffer.length - sigLength);
 
-        const hmac = crypto.createHmac('sha256', SIGNING_KEY);
-        hmac.update(combinedWithoutSig);
-        const expectedSignature = hmac.digest().subarray(0, sigLength);
-
-        if (signatureFromToken.length !== expectedSignature.length) return false;
-        return crypto.timingSafeEqual(signatureFromToken, expectedSignature);
+        for (const signingSecret of getSigningKeyring()) {
+            const hmac = crypto.createHmac('sha256', signingSecret);
+            hmac.update(combinedWithoutSig);
+            const expectedSignature = hmac.digest().subarray(0, sigLength);
+            if (signatureFromToken.length === expectedSignature.length && crypto.timingSafeEqual(signatureFromToken, expectedSignature)) {
+                return true;
+            }
+        }
+        return false;
     } catch {
         return false;
     }
@@ -349,19 +405,22 @@ export function verifySecurePaymentReference(reference: string): SecurePaymentDa
         const { signature, ...data } = decoded;
         if (!signature || typeof signature !== 'string') return null;
 
-        // Recreate signature
-        const hmac = crypto.createHmac('sha256', SIGNING_KEY);
-        hmac.update(JSON.stringify(data));
-        const fullExpected = hmac.digest('hex');
+        // Require full 32-char (128-bit) signature — reject 64-bit truncation downgrade
+        if (signature.length !== 32) return null;
 
-        // Support both 32-char (128-bit) and legacy 16-char (64-bit) references
-        const sigLen = signature.length;
-        if (sigLen !== 16 && sigLen !== 32) return null;
-        const expectedSignature = fullExpected.substring(0, sigLen);
-
-        const bufSig = Buffer.from(signature);
-        const bufExpected = Buffer.from(expectedSignature);
-        if (bufSig.length !== bufExpected.length || !crypto.timingSafeEqual(bufSig, bufExpected)) {
+        let verified = false;
+        const bufSig = Buffer.from(signature, 'utf8');
+        for (const signingSecret of getSigningKeyring()) {
+            const hmac = crypto.createHmac('sha256', signingSecret);
+            hmac.update(JSON.stringify(data));
+            const expectedSignature = hmac.digest('hex').substring(0, 32);
+            const bufExpected = Buffer.from(expectedSignature, 'utf8');
+            if (bufSig.length === bufExpected.length && crypto.timingSafeEqual(bufSig, bufExpected)) {
+                verified = true;
+                break;
+            }
+        }
+        if (!verified) {
             console.warn('Payment reference signature mismatch');
             return null;
         }
@@ -446,19 +505,23 @@ export function signData(data: object | string): string {
 }
 
 /**
- * Verify HMAC signature
+ * Verify HMAC signature (UTF-8 buffer-length safe + key-rotation aware)
  */
 export function verifySignature(data: object | string, signature: string): boolean {
-    const expectedSignature = signData(data);
-    // timingSafeEqual throws on length mismatch — a wrong-length signature is
-    // simply invalid, not an exceptional condition.
-    if (typeof signature !== 'string' || signature.length !== expectedSignature.length) {
+    if (typeof signature !== 'string') {
         return false;
     }
-    return crypto.timingSafeEqual(
-        Buffer.from(signature),
-        Buffer.from(expectedSignature)
-    );
+    checkKeys();
+    const dataString = typeof data === 'string' ? data : JSON.stringify(data);
+    const sigBuf = Buffer.from(signature, 'utf8');
+    for (const signingSecret of getSigningKeyring()) {
+        const expected = crypto.createHmac('sha256', signingSecret).update(dataString).digest('hex');
+        const expBuf = Buffer.from(expected, 'utf8');
+        if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // ============================================================================
@@ -564,17 +627,23 @@ export function decryptData(encryptedText: string): string | null {
 
         const encrypted = buffer.subarray(offset);
 
-        // Derive key
-        const key = deriveKey(salt);
+        // Try active + previous encryption keys (supports seamless key rotation)
+        for (const encSecret of getEncryptionKeyring()) {
+            try {
+                const key = deriveKey(salt, encSecret);
+                const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
+                decipher.setAuthTag(authTag);
 
-        // Decrypt
-        const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-        decipher.setAuthTag(authTag);
+                let decrypted = decipher.update(encrypted);
+                decrypted = Buffer.concat([decrypted, decipher.final()]);
 
-        let decrypted = decipher.update(encrypted);
-        decrypted = Buffer.concat([decrypted, decipher.final()]);
+                return decrypted.toString('utf8');
+            } catch {
+                // Try next key in rotation keyring
+            }
+        }
 
-        return decrypted.toString('utf8');
+        return null;
     } catch (error) {
         // Mismatched encryption key or corrupted payload: return null so caller falls back gracefully
         return null;

@@ -19,6 +19,7 @@
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { executeGpsRedisCommand } from '@/domains/gps/services/gps-redis-guard';
 import { publishRoleInvalidation } from '@/lib/security/role-cache-redis';
+import { registerRoleInvalidationListener } from '@/lib/security/role-cache';
 import { getBusIdVariations } from '@/lib/utils';
 
 export interface CachedStudentAssignment {
@@ -45,6 +46,21 @@ const REDIS_TTL_SECONDS = 300; // 5 minutes
 
 const assignmentL1Cache = new Map<string, { data: CachedStudentAssignment; expiresAtMs: number }>();
 const inFlightFetches = new Map<string, Promise<CachedStudentAssignment | null>>();
+
+// Cross-instance invalidation: evict local L1 entries whenever any Next.js node
+// broadcasts a role/status/assignment invalidation via Redis Pub/Sub.
+if (!(globalThis as any).__itmsStudentAssignInvalidationRegistered) {
+  (globalThis as any).__itmsStudentAssignInvalidationRegistered = true;
+  registerRoleInvalidationListener((uid: string) => {
+    if (uid === '*') {
+      assignmentL1Cache.clear();
+      inFlightFetches.clear();
+    } else if (uid) {
+      assignmentL1Cache.delete(uid);
+      inFlightFetches.delete(uid);
+    }
+  });
+}
 
 function cleanUid(rawUid: string): string {
   if (!rawUid) return '';
@@ -95,13 +111,23 @@ export async function getCachedStudentAssignment(rawUid: string): Promise<Cached
         // Fall through to database read on Redis failure
       }
 
-      // 4. Authoritative Read from PostgreSQL student_profiles
+      // 4. Authoritative Read from PostgreSQL student_profiles (parameterized .eq — zero .or() filter injection)
       const supabase = getSupabaseServer();
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('student_profiles')
         .select('*')
-        .or(`uid.eq.${uid},enrollment_id.eq.${uid}`)
+        .eq('uid', uid)
         .maybeSingle();
+
+      if (!error && !data) {
+        const fallbackRes = await supabase
+          .from('student_profiles')
+          .select('*')
+          .eq('enrollment_id', uid)
+          .maybeSingle();
+        data = fallbackRes.data;
+        error = fallbackRes.error;
+      }
 
       if (error) {
         console.error('[student-assignment-cache] PostgreSQL read error:', error.message);

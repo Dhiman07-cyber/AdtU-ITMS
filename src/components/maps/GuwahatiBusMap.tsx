@@ -2,7 +2,7 @@
 
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { cn, formatBusDisplay } from "@/lib/utils";
 import { MapPin,Maximize2,Minimize2,Moon,QrCode,Sun } from "lucide-react";
 import { useEffect,useRef,useState } from "react";
 import GuwahatiMap,{ type MapPoint } from "./GuwahatiMap";
@@ -30,6 +30,7 @@ interface GuwahatiBusMapProps {
   onShowQrCode?: () => void;
   currentLocation?: { lat: number; lng: number; accuracy?: number; heading?: number; speed?: number; timestamp?: string; busId?: string } | null;
   loading?: boolean;
+  onMapThemeChange?: (theme: "light" | "dark") => void;
 }
 
 function getDistanceText(pos1: { lat: number, lng: number } | null | undefined, pos2: { lat: number, lng: number } | null | undefined) {
@@ -67,6 +68,7 @@ export default function GuwahatiBusMap({
   onShowQrCode,
   currentLocation: busLocation,
   loading = false,
+  onMapThemeChange,
 }: GuwahatiBusMapProps) {
   const [fatal, setFatal] = useState(false);
   const [fatalMsg, setFatalMsg] = useState<string | null>(null);
@@ -89,10 +91,14 @@ export default function GuwahatiBusMap({
     }
   }, [globalTheme]);
 
+  useEffect(() => {
+    onMapThemeChange?.(mapTheme);
+  }, [mapTheme, onMapThemeChange]);
+
   const mapRef = useRef<any>(null);
 
   const distanceText = lastFixLabel
-    ? `GPS delayed · Last update ${lastFixLabel}`
+    ? "GPS delayed"
     : getDistanceText(studentLocation, busLocation);
 
   const handleToggleTheme = () => setMapTheme(prev => prev === "dark" ? "light" : "dark");
@@ -177,8 +183,9 @@ export default function GuwahatiBusMap({
 
   return (
     <div className={cn(
-      "relative w-full h-full rounded-3xl overflow-hidden shadow-2xl flex flex-col border transition-colors",
-      mapTheme === "dark" ? "bg-slate-900 border-white/5 text-white" : "bg-[#FCF6F0] border-rose-100/70 text-slate-800"
+      "relative w-full h-full overflow-hidden flex flex-col transition-colors",
+      isFullScreen ? "rounded-none" : "rounded-3xl border border-slate-200/80 dark:border-white/10 shadow-md",
+      mapTheme === "dark" ? "bg-zinc-950 text-white" : "bg-slate-50 text-slate-900"
     )}>
 
       {/* Absolute positioning so overlay UI floats perfectly */}
@@ -220,33 +227,60 @@ export default function GuwahatiBusMap({
 
       {isFullScreen ? (
         <>
-          {/* Full Screen Layout - Student */}
-          <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-start pointer-events-none gap-4">
+          {/* Full Screen Layout - Student (original sizings + mapTheme-driven black dark cards) */}
+          <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-stretch pointer-events-none gap-3">
             {/* Left: Bus Details Card */}
-            <div className="pointer-events-auto flex-1 bg-white/95 dark:bg-[#1a2236]/95 backdrop-blur-2xl rounded-[1.5rem] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.2)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)] border border-rose-200/80 dark:border-white/20 min-h-[168px] flex flex-col justify-between transition-all">
-
-
-              <div className="border-b border-black/5 dark:border-white/20 pb-3">
-                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-500 mb-0.5">Bus Tracker</p>
-
-                <p className="text-2xl font-black text-slate-900 dark:text-white truncate uppercase tracking-tight -mt-1">
-                  {busNumber || busLocation?.busId || busId || "AS-01-XXXX"}
+            <div className={cn(
+              "pointer-events-auto flex-1 min-w-0 backdrop-blur-2xl rounded-2xl p-3.5 shadow-[0_12px_32px_rgba(0,0,0,0.2)] border flex flex-col justify-between transition-colors",
+              mapTheme === "dark"
+                ? "bg-zinc-900/95 border-white/10 text-white"
+                : "bg-white/95 border-slate-200/80 text-slate-900"
+            )}>
+              <div className={cn(
+                "border-b pb-2 min-w-0",
+                mapTheme === "dark" ? "border-white/10" : "border-slate-100"
+              )}>
+                <p className="text-[11px] font-medium text-orange-500 leading-none mb-1">Bus tracker</p>
+                <p className={cn(
+                  "text-base font-bold truncate leading-tight",
+                  mapTheme === "dark" ? "text-white" : "text-slate-900"
+                )}>
+                  {formatBusDisplay(busId || busLocation?.busId, busNumber)}
                 </p>
               </div>
 
-              <div className="flex gap-4 mt-3">
-
-                <div className="flex-1 bg-emerald-500/10 p-2.5 rounded-2xl border border-emerald-500/20 flex flex-col justify-center min-w-0">
-
-                  <p className="text-[9px] font-black uppercase text-emerald-600/60 dark:text-emerald-400/60 mb-0.5">Distance</p>
-                  <p className="text-[13px] font-black text-emerald-600 dark:text-emerald-300">
+              <div className="flex gap-2.5 mt-2 min-w-0">
+                <div className={cn(
+                  "flex-1 px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center text-center min-w-0",
+                  mapTheme === "dark"
+                    ? "bg-white/[0.06] border-white/10"
+                    : "bg-slate-50 border-slate-100"
+                )}>
+                  <p className={cn(
+                    "text-[10px] font-medium leading-tight mb-0.5",
+                    mapTheme === "dark" ? "text-slate-400" : "text-slate-500"
+                  )}>Distance</p>
+                  <p className={cn(
+                    "text-xs font-semibold leading-tight w-full truncate",
+                    mapTheme === "dark" ? "text-slate-100" : "text-slate-900"
+                  )}>
                     {distanceText}
                   </p>
                 </div>
-                <div className="flex-1 bg-blue-500/10 p-2.5 rounded-2xl border border-blue-500/20 flex flex-col justify-center min-w-0">
-
-                  <p className="text-[9px] font-black uppercase text-blue-600/60 dark:text-blue-400/60 mb-0.5">Speed</p>
-                  <p className="text-[13px] font-black text-blue-600 dark:text-blue-300">
+                <div className={cn(
+                  "flex-1 px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center text-center min-w-0",
+                  mapTheme === "dark"
+                    ? "bg-blue-500/15 border-blue-400/20"
+                    : "bg-blue-50 border-blue-100"
+                )}>
+                  <p className={cn(
+                    "text-[10px] font-medium leading-tight mb-0.5",
+                    mapTheme === "dark" ? "text-blue-400" : "text-blue-600/80"
+                  )}>Speed</p>
+                  <p className={cn(
+                    "text-xs font-semibold truncate leading-tight w-full",
+                    mapTheme === "dark" ? "text-blue-300" : "text-blue-700"
+                  )}>
                     {(() => {
                       if (!busLocation) return "—";
                       const rawSpeed = speed !== undefined && speed !== null ? speed : (busLocation as any)?.speed;
@@ -260,19 +294,30 @@ export default function GuwahatiBusMap({
               </div>
             </div>
 
-            {/* Right buttons: Small screen, Theme Toggle, Bus Pass (Stacked Vertically) */}
-            <div className="flex flex-col gap-3 pointer-events-auto">
+            {/* Right buttons: Small screen, Bus Pass (height matches left card, balanced width) */}
+            <div className="flex flex-col justify-between gap-2 pointer-events-auto shrink-0">
               {onToggleFullScreen && (
-                <button title="Small Screen" onClick={onToggleFullScreen} className="w-12 h-12 bg-white/95 dark:bg-[#1a2236]/95 backdrop-blur-xl rounded-2xl shadow-xl border border-white/20 dark:border-white/40 flex items-center justify-center hover:scale-110 active:scale-90 transition-all text-slate-600 dark:text-slate-100">
+                <button
+                  type="button"
+                  title="Small Screen"
+                  onClick={onToggleFullScreen}
+                  className={cn(
+                    "w-14 flex-1 min-h-[44px] backdrop-blur-xl rounded-2xl shadow-xl border flex items-center justify-center hover:scale-105 active:scale-95 transition-all cursor-pointer",
+                    mapTheme === "dark"
+                      ? "bg-zinc-900/95 border-white/10 text-slate-100"
+                      : "bg-white/95 border-slate-200/80 text-slate-700"
+                  )}
+                >
                   <Minimize2 className="w-5 h-5" />
                 </button>
               )}
-              <button title="Theme Switcher" onClick={handleToggleTheme} className="w-12 h-12 bg-white/95 dark:bg-[#1a2236]/95 backdrop-blur-xl rounded-2xl shadow-xl border border-white/20 dark:border-white/40 flex items-center justify-center hover:scale-110 active:scale-90 transition-all outline-none">
-                {mapTheme === "dark" ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5 text-indigo-500" />}
-
-              </button>
               {onShowQrCode && (
-                <button title="My Bus Pass" onClick={onShowQrCode} className="w-12 h-12 bg-blue-600 rounded-2xl shadow-xl flex items-center justify-center hover:scale-110 active:scale-90 transition-all text-white border border-blue-400/30">
+                <button
+                  type="button"
+                  title="My Bus Pass"
+                  onClick={onShowQrCode}
+                  className="w-14 flex-1 min-h-[44px] bg-blue-600 hover:bg-blue-700 rounded-2xl shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-white border border-blue-400/30 cursor-pointer"
+                >
                   <QrCode className="w-6 h-6" />
                 </button>
               )}
@@ -280,30 +325,68 @@ export default function GuwahatiBusMap({
           </div>
 
           <div className="absolute bottom-4 left-4 right-4 z-20 flex flex-col pointer-events-none">
-            {/* Sub-bottom row 1: Current Location */}
-            <div className="flex justify-end mb-3">
-              <button onClick={() => mapRef.current?.recenter()} className="pointer-events-auto w-12 h-12 bg-white/95 dark:bg-[#1a2236]/95 backdrop-blur-xl rounded-2xl shadow-xl border border-white/20 dark:border-white/40 flex items-center justify-center hover:scale-110 active:scale-90 transition-all text-blue-500">
-                <MapPin className="w-5 h-5" />
+            {/* Sub-bottom row: Theme toggle (left) | +, −, Current Location stacked vertically (right) */}
+            <div className="flex justify-between items-end mb-3">
+              <button
+                type="button"
+                title="Theme Switcher"
+                onClick={handleToggleTheme}
+                className={cn(
+                  "pointer-events-auto w-12 h-12 backdrop-blur-xl rounded-2xl shadow-xl border flex items-center justify-center hover:scale-105 active:scale-95 transition-all cursor-pointer",
+                  mapTheme === "dark"
+                    ? "bg-zinc-900/95 border-white/10"
+                    : "bg-white/95 border-slate-200/80"
+                )}
+              >
+                {mapTheme === "dark" ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5 text-indigo-500" />}
               </button>
-            </div>
 
-            {/* Sub-bottom row 2: Zoom Controls */}
-            <div className="flex justify-end mb-4">
               <div className="flex flex-col gap-2 pointer-events-auto">
-                <button onClick={() => mapRef.current?.zoomIn()} className="w-12 h-12 bg-white/95 dark:bg-[#1a2236]/95 backdrop-blur-xl rounded-2xl shadow-xl border border-white/20 dark:border-white/40 flex items-center justify-center hover:scale-110 active:scale-90 transition-all text-slate-600 dark:text-slate-100 font-black text-xl">+</button>
-                <button onClick={() => mapRef.current?.zoomOut()} className="w-12 h-12 bg-white/95 dark:bg-[#1a2236]/95 backdrop-blur-xl rounded-2xl shadow-xl border border-white/20 dark:border-white/40 flex items-center justify-center hover:scale-110 active:scale-90 transition-all text-slate-600 dark:text-slate-100 font-black text-xl">−</button>
+                <button
+                  type="button"
+                  onClick={() => mapRef.current?.zoomIn()}
+                  title="Zoom in"
+                  className={cn(
+                    "w-12 h-12 backdrop-blur-xl rounded-2xl shadow-xl border flex items-center justify-center hover:scale-105 active:scale-95 transition-all font-black text-xl cursor-pointer",
+                    mapTheme === "dark"
+                      ? "bg-zinc-900/95 border-white/10 text-slate-100"
+                      : "bg-white/95 border-slate-200/80 text-slate-700"
+                  )}
+                >+</button>
+                <button
+                  type="button"
+                  onClick={() => mapRef.current?.zoomOut()}
+                  title="Zoom out"
+                  className={cn(
+                    "w-12 h-12 backdrop-blur-xl rounded-2xl shadow-xl border flex items-center justify-center hover:scale-105 active:scale-95 transition-all font-black text-xl cursor-pointer",
+                    mapTheme === "dark"
+                      ? "bg-zinc-900/95 border-white/10 text-slate-100"
+                      : "bg-white/95 border-slate-200/80 text-slate-700"
+                  )}
+                >−</button>
+                <button
+                  type="button"
+                  onClick={() => mapRef.current?.recenter()}
+                  title="Current location"
+                  className={cn(
+                    "w-12 h-12 backdrop-blur-xl rounded-2xl shadow-xl border flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-blue-500 cursor-pointer",
+                    mapTheme === "dark"
+                      ? "bg-zinc-900/95 border-white/10"
+                      : "bg-white/95 border-slate-200/80"
+                  )}
+                >
+                  <MapPin className="w-5 h-5" />
+                </button>
               </div>
             </div>
 
             {/* Bottom Action Button (Raise Waiting Flag) */}
             {primaryActionLabel && (
               <div className="pointer-events-auto w-full">
-                <Button onClick={primaryActionDisabled ? undefined : onPrimaryAction} disabled={primaryActionDisabled} className={`w-full h-16 text-xl font-black rounded-[1.5rem] shadow-[0_20px_50px_rgba(0,0,0,0.5)] border-b-4 border-black/20 transition-all active:translate-y-1 active:border-b-0 ${primaryActionColor === "red" ? "bg-red-600 hover:bg-red-700 text-white" :
-
-
+                <Button onClick={primaryActionDisabled ? undefined : onPrimaryAction} disabled={primaryActionDisabled} className={`w-full h-14 text-lg font-black rounded-xl shadow-[0_12px_32px_rgba(0,0,0,0.35)] border-b-4 border-black/20 transition-all active:translate-y-1 active:border-b-0 ${primaryActionColor === "red" ? "bg-red-600 hover:bg-red-700 text-white" :
                   primaryActionColor === "blue" ? "bg-blue-600 hover:bg-blue-700 text-white" :
                     primaryActionColor === "green" ? "bg-emerald-600 hover:bg-emerald-700 text-white" :
-                      primaryActionColor === "yellow" ? "bg-amber-400 text-slate-900" :
+                      primaryActionColor === "yellow" ? (mapTheme === "dark" ? "bg-amber-500 text-white" : "bg-amber-500 text-white") :
                         "bg-orange-500 hover:bg-orange-600 text-white"
                   }`}>
                   {loading ? "Initializing..." : primaryActionLabel}
@@ -314,29 +397,24 @@ export default function GuwahatiBusMap({
         </>
       ) : (
         <>
-          {/* Small Screen Layout - Student */}
-          {/* Top Left: Theme Toggle */}
-          <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-start pointer-events-none">
-            <button onClick={handleToggleTheme} className="pointer-events-auto w-10 h-10 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl shadow-lg border border-black/5 dark:border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all outline-none">
-              {mapTheme === "dark" ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5 text-indigo-500" />}
-
+          {/* Small Screen Layout - Student (aligned with driver theme colors) */}
+          <div className="absolute top-3 left-3 right-3 z-20 flex justify-between items-start pointer-events-none">
+            <button type="button" title="Toggle map theme" onClick={handleToggleTheme} className="pointer-events-auto w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all cursor-pointer">
+              {mapTheme === "dark" ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-500" />}
             </button>
-            {/* Right Top intentionally left blank per spec */}
           </div>
 
-          <div className="absolute bottom-4 left-4 right-4 z-20 flex justify-between items-end pointer-events-none">
-            {/* Bottom Left: Distance Text */}
-            <div className="pointer-events-auto px-4 py-2 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md shadow-lg border border-black/5 dark:border-white/10 rounded-2xl text-sm font-black text-slate-700 dark:text-slate-200 tracking-wider">
+          <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-between items-end pointer-events-none">
+            <div className="pointer-events-auto px-3.5 py-2 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-md border border-slate-200/80 dark:border-white/10 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-100">
               {distanceText}
             </div>
 
-            {/* Right Bottom: Current Location & Fullscreen */}
-            <div className="flex flex-col gap-3 pointer-events-none">
-              <button onClick={() => mapRef.current?.recenter()} className="pointer-events-auto w-10 h-10 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl shadow-lg border border-black/5 dark:border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-blue-500">
+            <div className="flex flex-col gap-1.5 pointer-events-none">
+              <button type="button" title="Current location" onClick={() => mapRef.current?.recenter()} className="pointer-events-auto w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all text-blue-600 dark:text-blue-400 cursor-pointer">
                 <MapPin className="w-4 h-4" />
               </button>
               {onToggleFullScreen && (
-                <button onClick={onToggleFullScreen} className="pointer-events-auto w-10 h-10 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl shadow-lg border border-black/5 dark:border-white/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-all text-slate-600 dark:text-slate-300">
+                <button type="button" title="Full screen" onClick={onToggleFullScreen} className="pointer-events-auto w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center active:scale-95 transition-all text-slate-700 dark:text-slate-200 cursor-pointer">
                   <Maximize2 className="w-4 h-4" />
                 </button>
               )}

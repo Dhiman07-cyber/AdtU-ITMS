@@ -11,6 +11,7 @@ import { metricsRegistry } from '@/lib/observability/metrics';
 import { nodeRuntimeCollector } from '@/lib/observability/infrastructure/node';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import * as net from 'node:net';
+import * as tls from 'node:tls';
 import crypto from 'crypto';
 
 export const dynamic = 'force-dynamic';
@@ -53,10 +54,12 @@ async function probeRedis(): Promise<{ usedMemory: number; totalCommands: number
   let host = 'redis';
   let port = 6379;
   let password = process.env.ITMS_REDIS_PASSWORD || '';
+  let useTls = false;
   try {
     const u = new URL(redisUrl);
     host = u.hostname || 'redis';
     port = parseInt(u.port || '6379', 10);
+    useTls = u.protocol === 'rediss:';
     if (u.password) password = decodeURIComponent(u.password);
   } catch {}
 
@@ -68,12 +71,15 @@ async function probeRedis(): Promise<{ usedMemory: number; totalCommands: number
     }, 1200);
 
     try {
-      socket = net.createConnection({ host, port }, () => {
+      const onConnect = () => {
         let cmd = '';
         if (password) cmd += `*2\r\n$4\r\nAUTH\r\n$${Buffer.byteLength(password)}\r\n${password}\r\n`;
         cmd += 'INFO memory\r\nINFO stats\r\nQUIT\r\n';
         socket.write(cmd);
-      });
+      };
+      socket = useTls
+        ? tls.connect({ host, port, servername: host }, onConnect)
+        : net.createConnection({ host, port }, onConnect);
 
       let buf = '';
       socket.on('data', (d) => { buf += d.toString(); });
@@ -185,7 +191,8 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (err: any) {
-    return new NextResponse(`# Error generating metrics: ${err.message}`, {
+    console.error('[metrics] Error generating metrics:', err?.message);
+    return new NextResponse('# Error generating metrics', {
       status: 500,
       headers: { 'Content-Type': 'text/plain' },
     });

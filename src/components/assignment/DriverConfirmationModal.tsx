@@ -15,6 +15,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { escapeCsvCell } from "@/lib/export-helpers";
 import type { ConfirmationTableRow } from "@/lib/services/net-assignment-service";
 import { cn } from "@/lib/utils";
 import { AnimatePresence,motion } from "motion/react";
@@ -107,7 +108,7 @@ export function DriverConfirmationModal({
             row.finalDriverImpact,
             row.status || "pending",
             row.infoTooltip
-        ].map(val => `"${String(val).replace(/"/g, '""')}"`).join(","));
+        ].map(escapeCsvCell).join(","));
 
         const csvContent = [headers.join(","), ...csvRows].join("\n");
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

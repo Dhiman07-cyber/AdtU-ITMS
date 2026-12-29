@@ -42,7 +42,7 @@ export const POST = withSecurity(
       const result = await submitFinal(uid, email || '', rawFormData, asRecord(body));
 
       if (!result.success) {
-        return NextResponse.json({ error: result.error }, { status: 409 });
+        return NextResponse.json({ error: result.error }, { status: result.status || 409 });
       }
 
       return NextResponse.json({

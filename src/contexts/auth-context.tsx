@@ -52,7 +52,8 @@ function setSessionHint(hint: 'student' | 'driver' | 'admin' | 'moderator' | 'ap
 
 /**
  * Get cached user data from localStorage
- * Used for instant UI on page load; real-time listeners update afterwards
+ * Used for instant UI on page load; real-time listeners update afterwards.
+ * Also sanitizes any legacy pre-hardening cache entries containing raw PII on read.
  */
 function getCachedUserData(): User | null {
   try {
@@ -70,7 +71,17 @@ function getCachedUserData(): User | null {
       return null;
     }
 
-    return JSON.parse(cached);
+    const parsed = JSON.parse(cached) as User;
+    if (parsed && typeof parsed === 'object') {
+      const sanitized = sanitizeUserDataForCache(parsed);
+      const rawKeys = Object.keys(parsed as unknown as Record<string, unknown>);
+      const sanitizedKeys = Object.keys(sanitized);
+      if (rawKeys.length !== sanitizedKeys.length || (!('isMinor' in (parsed as any)) && 'isMinor' in sanitized)) {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(sanitized));
+      }
+      return sanitized as unknown as User;
+    }
+    return null;
   } catch (error) {
 
     return null;
@@ -78,12 +89,50 @@ function getCachedUserData(): User | null {
 }
 
 /**
- * Save user data to localStorage cache
+ * Strip high-sensitivity PII before persisting instant-render shell cache to localStorage.
+ * Computes a non-PII `isMinor` boolean so analytics stay disabled for under-18 students
+ * without storing their actual date of birth in browser storage.
+ */
+function sanitizeUserDataForCache(data: User): Record<string, unknown> {
+  const raw = { ...(data as unknown as Record<string, unknown>) };
+  const dob = raw.dob || raw.dateOfBirth;
+  if (typeof dob === 'string' && dob.trim()) {
+    const birth = new Date(dob);
+    if (!Number.isNaN(birth.getTime())) {
+      const today = new Date();
+      let age = today.getFullYear() - birth.getFullYear();
+      const m = today.getMonth() - birth.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
+      raw.isMinor = age < 18;
+    }
+  }
+
+  const SENSITIVE_PII_FIELDS = [
+    'aadharNumber',
+    'aadhaarNumber',
+    'licenseNumber',
+    'dob',
+    'dateOfBirth',
+    'phone',
+    'phoneNumber',
+    'alternatePhone',
+    'altPhone',
+    'parentPhone',
+    'address',
+  ];
+  for (const key of SENSITIVE_PII_FIELDS) {
+    delete raw[key];
+  }
+  return raw;
+}
+
+/**
+ * Save user data to localStorage cache (with sensitive PII stripped)
  */
 function setCachedUserData(data: User | null): void {
   try {
     if (data) {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+      localStorage.setItem(CACHE_KEY, JSON.stringify(sanitizeUserDataForCache(data)));
       localStorage.setItem(CACHE_EXPIRY_KEY, (Date.now() + CACHE_DURATION).toString());
     } else {
       localStorage.removeItem(CACHE_KEY);
@@ -165,10 +214,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const releaseLoading = () => {
       authSettled = true;
       clearTimeout(authInitTimeout);
+      try {
+        document.documentElement.classList.remove('itms-boot-redirecting');
+      } catch {}
       if (isMounted) setLoading(false);
     };
 
-    const getIdTokenWithTimeout = (user: FirebaseUser, timeoutMs = 6000): Promise<string> => {
+    const getIdTokenWithTimeout = (user: FirebaseUser, timeoutMs = 5000): Promise<string> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       return Promise.race([
         getSafeIdToken(user),
@@ -180,7 +232,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     };
 
-    const fetchAuthUserWithTimeout = async (token: string, timeoutMs = 6000): Promise<Response> => {
+    const fetchAuthUserWithTimeout = async (token: string, timeoutMs = 5000): Promise<Response> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -195,13 +247,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     // Safety net: if IndexedDB persistence or /api/auth/user stalls on cold reopen/refresh,
-    // ALWAYS release the loading gate within 8s so no page can hang indefinitely on a skeleton.
+    // ALWAYS release the loading gate within 5s so no page can hang indefinitely on a skeleton.
     const authInitTimeout = setTimeout(() => {
       if (!authSettled && isMounted) {
         console.warn('⚠️ Auth initialization timed out; releasing loading gate.');
+        try {
+          document.documentElement.classList.remove('itms-boot-redirecting');
+        } catch {}
         setLoading(false);
       }
-    }, 8000);
+    }, 5000);
 
     // Guard against failed Firebase client init (auth === null) so loading never hangs forever.
     if (!auth) {
@@ -228,6 +283,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setUserData(cachedData);
             setNeedsApplication(false);
             setHasPendingApp(false);
+            if (cachedData.role === 'student' || cachedData.role === 'driver' || cachedData.role === 'admin' || cachedData.role === 'moderator') {
+              setSessionHint(cachedData.role);
+              try {
+                localStorage.removeItem(PENDING_APP_HINT_KEY);
+                localStorage.removeItem(NEEDS_APP_HINT_KEY);
+              } catch {}
+            }
             // Only check expiration for students (they have validUntil field)
             if (cachedData.role === 'student') {
               setIsExpired(checkIfExpired(cachedData.validUntil));
@@ -281,6 +343,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 try {
                   localStorage.removeItem(PENDING_APP_HINT_KEY);
                   localStorage.removeItem(NEEDS_APP_HINT_KEY);
+                  localStorage.removeItem('applicationState');
+                  localStorage.removeItem('applicationDraft');
                 } catch {}
 
                 // Only check expiration for students (they have validUntil field)
@@ -434,7 +498,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsExpired(false);
       setCurrentUser(null);
 
-      // Clear auth, student dashboard, and moderator permission caches (F-FE-03)
+      // Clear auth, student dashboard, QR pass tokens, passenger rosters, form drafts, and moderator permission caches
       setCachedUserData(null);
       setSessionHint(null);
       try {
@@ -448,12 +512,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {}
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
-          const modKeys: string[] = [];
+          const EXACT_SENSITIVE_KEYS = new Set([
+            'adtu_admin_dashboard_cache',
+            'adtu_moderator_dashboard_cache',
+            'driverFormData',
+            'driverEditFormData',
+            'adminStudentFormData',
+            'moderatorFormData',
+            'moderatorEditFormData',
+            'applicationDraft',
+            'paymentSessions',
+            'currentPaymentSession',
+            'itms_driver_offline_gps_queue',
+          ]);
+          const SENSITIVE_PREFIXES = [
+            'adtu_mod_perms_',
+            'itms_qr_pass_',
+            'itms_offline_roster_',
+            'adtu_admin_dashboard_',
+            'adtu_moderator_dashboard_',
+            'payment_receipt_',
+            'fcm_token_',
+          ];
+          const keysToPurge: string[] = [];
           for (let i = 0; i < window.localStorage.length; i++) {
             const k = window.localStorage.key(i);
-            if (k && k.startsWith('adtu_mod_perms_')) modKeys.push(k);
+            if (!k) continue;
+            if (EXACT_SENSITIVE_KEYS.has(k) || SENSITIVE_PREFIXES.some((p) => k.startsWith(p))) {
+              keysToPurge.push(k);
+            }
           }
-          modKeys.forEach((k) => window.localStorage.removeItem(k));
+          keysToPurge.forEach((k) => window.localStorage.removeItem(k));
         }
       } catch {}
 

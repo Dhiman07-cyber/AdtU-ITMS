@@ -35,11 +35,14 @@ const REQUIRED_PROD_ENV = [
   'CRON_SECRET',
 ] as const;
 
+import * as Sentry from '@sentry/nextjs';
 import { validateEnvironment } from './lib/env-validator';
 
-export function register(): void {
+export async function register(): Promise<void> {
   // Only the Node.js server runtime — skip edge runtime and the browser.
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+
+  await import('./sentry.server.config');
 
   const result = validateEnvironment();
   if (!result.valid) {
@@ -80,6 +83,12 @@ export async function onRequestError(
     routePath: context.routePath,
     renderType: context.renderType,
   });
+
+  try {
+    await Sentry.captureRequestError(err, request, context as any);
+  } catch (sentryErr) {
+    console.warn('[instrumentation] Sentry captureRequestError failed:', sentryErr);
+  }
 }
 
 

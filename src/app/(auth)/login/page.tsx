@@ -105,12 +105,7 @@ function LoginContent() {
         if (!isRedirectingRef.current) {
           setLoading(false);
         }
-        if (
-          result.error &&
-          result.error !== "Sign in was cancelled" &&
-          !result.error.includes("permission") &&
-          !result.error.includes("Missing or insufficient permissions")
-        ) {
+        if (result.error && result.error !== "Sign in was cancelled") {
           setError(result.error || "Failed to sign in");
         } else if (result.error === "Sign in was cancelled") {
           console.log("User cancelled sign-in process");
@@ -120,10 +115,7 @@ function LoginContent() {
       if (!isRedirectingRef.current) {
         setLoading(false);
       }
-      const message = err instanceof Error ? err.message : "";
-      if (!message.includes("permission")) {
-        setError("An unexpected error occurred");
-      }
+      setError("An unexpected error occurred. Please try again.");
       console.error(err);
     }
   };

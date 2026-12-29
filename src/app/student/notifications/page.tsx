@@ -9,7 +9,7 @@ import { useNotifications } from "@/contexts/NotificationContext";
 import { useToast } from "@/contexts/toast-context";
 import { Bell,Bus,Clock,Info,MapPin,RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect,useState } from "react";
+import { useEffect,useRef,useState } from "react";
 
 type TabType = 'all' | 'trip' | 'notice' | 'pickup' | 'dropoff' | 'announcement';
 
@@ -30,34 +30,35 @@ export default function StudentNotificationsPage() {
     refresh
   } = useNotifications();
 
+  const markedRef = useRef<Set<string>>(new Set());
+
   const handleRefresh = async () => {
     setIsRefreshing(true);
-    await refresh();
+    markedRef.current.clear();
+    refresh();
     addToast('Notifications refreshed', 'success');
     setIsRefreshing(false);
   };
 
-  // Automatically mark all received notifications as read when visiting the page
+  // Automatically mark all received notifications as read once when visiting the page
   useEffect(() => {
     if (loading || !currentUser) return;
 
-    const markAllVisibleAsRead = async () => {
-      const unreadReceived = allNotifications.filter(n =>
+    const unreadIds = allNotifications
+      .filter(n =>
         !n.isRead &&
         !n.isDeletedGlobally &&
-        n.sender.userId !== currentUser.uid
-      );
+        n.sender.userId !== currentUser.uid &&
+        !markedRef.current.has(n.id)
+      )
+      .map(n => n.id);
 
-      if (unreadReceived.length > 0) {
-        try {
-          await markAllAsRead(unreadReceived.map(n => n.id));
-        } catch (err) {
-          console.error('Error auto-marking notifications as read:', err);
-        }
-      }
-    };
+    if (unreadIds.length === 0) return;
 
-    markAllVisibleAsRead();
+    unreadIds.forEach(id => markedRef.current.add(id));
+    void markAllAsRead(unreadIds).catch((err) => {
+      console.error('Error auto-marking notifications as read:', err);
+    });
   }, [loading, allNotifications, currentUser, markAllAsRead]);
 
   // Filter notifications by type

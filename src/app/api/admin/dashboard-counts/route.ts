@@ -4,6 +4,7 @@ import * as routeService from '@/domains/route';
 import { adminDb } from '@/lib/firebase-admin';
 import { getCurrentBusFee } from '@/lib/bus-fee-service';
 import { withSecurity } from '@/lib/security/api-security';
+import { getModeratorPermissions } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { getSupabaseServer } from '@/lib/supabase-server';
@@ -113,10 +114,15 @@ export const GET = withSecurity(
         };
       });
 
-      // ── 5. Process Payments (Completed-only aggregation via getPaymentStats) ──
-      const onlinePayments = Number(paymentStats?.onlinePayments || 0);
-      const offlinePayments = Number(paymentStats?.offlinePayments || 0);
-      const totalRevenue = Number(paymentStats?.totalRevenue || 0);
+      // ── 5. Process Payments (M2 FIX: mask financial aggregates when moderator lacks payments.canViewTransactions) ──
+      let canViewPayments = auth.role === 'admin';
+      if (auth.role === 'moderator') {
+        const modPerms = await getModeratorPermissions(auth.uid);
+        canViewPayments = Boolean(modPerms?.payments?.canViewTransactions);
+      }
+      const onlinePayments = canViewPayments ? Number(paymentStats?.onlinePayments || 0) : 0;
+      const offlinePayments = canViewPayments ? Number(paymentStats?.offlinePayments || 0) : 0;
+      const totalRevenue = canViewPayments ? Number(paymentStats?.totalRevenue || 0) : 0;
 
       // ── 6. Config Dates ──
       const lifecycle = academicPolicy

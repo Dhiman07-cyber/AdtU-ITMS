@@ -1,6 +1,7 @@
 'use client';
 
-import React from 'react';
+import * as Sentry from '@sentry/nextjs';
+import React, { useEffect } from 'react';
 
 /**
  * Next.js 16 Global Error Boundary
@@ -14,6 +15,10 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    Sentry.captureException(error);
+  }, [error]);
+
   return (
     <html lang="en">
       <body className="bg-slate-900 text-white min-h-screen flex items-center justify-center p-6">

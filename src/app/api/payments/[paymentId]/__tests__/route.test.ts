@@ -1,19 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
-// 1. Mock firebase-admin verifyToken
-const mockVerifyToken = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/firebase-admin', () => ({
-  verifyToken: (...args: any[]) => mockVerifyToken(...args),
+const mockVerifyApiAuth = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/security/api-auth', () => ({
+  verifyApiAuth: (...args: any[]) => mockVerifyApiAuth(...args),
 }));
 
-// 2. Mock identity domain getUserById
-const mockGetUserById = vi.hoisted(() => vi.fn());
-vi.mock('@/domains/identity', () => ({
-  getUserById: (...args: any[]) => mockGetUserById(...args),
+const mockRequireModeratorPermission = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/security/moderator-permissions', () => ({
+  requireModeratorPermission: (...args: any[]) => mockRequireModeratorPermission(...args),
 }));
 
-// 3. Mock payment service getPaymentDetails
+const mockApplyRateLimit = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/security/rate-limiter', () => ({
+  RateLimits: { READ: { maxRequests: 100, windowMs: 60000 } },
+  createRateLimitId: (uid: string, key: string) => `${uid}:${key}`,
+  applyRateLimit: (...args: any[]) => mockApplyRateLimit(...args),
+}));
+
 const mockGetPaymentDetails = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/payment/payment.service', () => ({
   getPaymentDetails: (...args: any[]) => mockGetPaymentDetails(...args),
@@ -38,20 +42,30 @@ function makeParams(paymentId: string) {
 describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Guards', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockApplyRateLimit.mockResolvedValue({ allowed: true, remaining: 99, resetIn: 60000, headers: {} });
+    mockRequireModeratorPermission.mockResolvedValue(null);
   });
 
   it('1. Rejects request without Authorization header with 401 Unauthorized', async () => {
-    const req = makeRequest(); // no token
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: false,
+      response: NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 }),
+    });
+
+    const req = makeRequest();
     const res = await GET(req, makeParams('pay_123'));
     expect(res.status).toBe(401);
 
     const body = await res.json();
     expect(body.success).toBe(false);
-    expect(body.error).toBe('Unauthorized');
+    expect(body.error).toBe('Authentication required');
   });
 
   it('2. Rejects request with expired or invalid token with 401 Unauthorized', async () => {
-    mockVerifyToken.mockRejectedValue(new Error('Firebase ID token has expired.'));
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: false,
+      response: NextResponse.json({ success: false, error: 'Session expired. Please sign in again.' }, { status: 401 }),
+    });
 
     const req = makeRequest('expired_token_xyz');
     const res = await GET(req, makeParams('pay_123'));
@@ -59,28 +73,32 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
 
     const body = await res.json();
     expect(body.success).toBe(false);
-    expect(body.error).toContain('Invalid or expired authentication token');
+    expect(body.error).toContain('Session expired');
   });
 
-  it('3. Returns 404 when user is not found in identity domain', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'unknown_user_uid' });
-    mockGetUserById.mockResolvedValue(null);
+  it('3. Rejects unmapped / disallowed role via verifyApiAuth with 403 Forbidden', async () => {
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: false,
+      response: NextResponse.json({ success: false, error: 'Insufficient permissions' }, { status: 403 }),
+    });
 
-    const req = makeRequest('valid_token');
+    const req = makeRequest('valid_token_12345');
     const res = await GET(req, makeParams('pay_123'));
-    expect(res.status).toBe(404);
-
-    const body = await res.json();
-    expect(body.success).toBe(false);
-    expect(body.error).toBe('User not found');
+    expect(res.status).toBe(403);
+    expect(mockVerifyApiAuth).toHaveBeenCalledWith(req, ['admin', 'moderator', 'student']);
   });
 
   it('4. Returns 404 when payment record does not exist', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'admin_uid' });
-    mockGetUserById.mockResolvedValue({ uid: 'admin_uid', role: 'admin' });
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: true,
+      uid: 'admin_uid',
+      role: 'admin',
+      email: 'admin@adtu.ac.in',
+      name: 'Admin',
+    });
     mockGetPaymentDetails.mockResolvedValue(null);
 
-    const req = makeRequest('valid_token');
+    const req = makeRequest('valid_token_12345');
     const res = await GET(req, makeParams('non_existent_pay_id'));
     expect(res.status).toBe(404);
 
@@ -90,11 +108,16 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
   });
 
   it('5. IDOR Prevention: Rejects student attempting to view another student payment with 403 Forbidden', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'student_attacker_uid' });
-    mockGetUserById.mockResolvedValue({ uid: 'student_attacker_uid', role: 'student' });
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: true,
+      uid: 'student_attacker_uid',
+      role: 'student',
+      email: 'attacker@adtu.ac.in',
+      name: 'Attacker',
+    });
     mockGetPaymentDetails.mockResolvedValue({
       paymentId: 'pay_victim',
-      studentUid: 'student_victim_uid', // Belongs to different student
+      studentUid: 'student_victim_uid',
       studentName: 'Victim Student',
       studentId: 'VICTIM001',
       amount: 15000,
@@ -108,7 +131,7 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
       updatedAt: new Date('2026-07-01T10:00:00Z'),
     });
 
-    const req = makeRequest('student_token');
+    const req = makeRequest('student_token_12345');
     const res = await GET(req, makeParams('pay_victim'));
     expect(res.status).toBe(403);
 
@@ -117,36 +140,33 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
     expect(body.error).toBe('Access denied');
   });
 
-  it('6. Rejects non-staff, non-student roles (e.g. driver) with 403 Forbidden', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'driver_uid' });
-    mockGetUserById.mockResolvedValue({ uid: 'driver_uid', role: 'driver' });
-    mockGetPaymentDetails.mockResolvedValue({
-      paymentId: 'pay_123',
-      studentUid: 'stud_123',
-      amount: 15000,
-      method: 'Online',
-      status: 'Completed',
-      durationYears: 1,
-      sessionStartYear: 2026,
-      sessionEndYear: 2027,
-      validUntil: new Date('2027-06-30T00:00:00Z'),
-      createdAt: new Date('2026-07-01T10:00:00Z'),
-      updatedAt: new Date('2026-07-01T10:00:00Z'),
+  it('6. Rejects moderator lacking payments.canViewTransactions permission with 403 Forbidden', async () => {
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: true,
+      uid: 'mod_limited_uid',
+      role: 'moderator',
+      email: 'mod@adtu.ac.in',
+      name: 'Limited Moderator',
     });
+    mockRequireModeratorPermission.mockResolvedValue(
+      NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    );
 
-    const req = makeRequest('driver_token');
+    const req = makeRequest('mod_token_12345');
     const res = await GET(req, makeParams('pay_123'));
     expect(res.status).toBe(403);
-
-    const body = await res.json();
-    expect(body.success).toBe(false);
-    expect(body.error).toBe('Access denied');
+    expect(mockGetPaymentDetails).not.toHaveBeenCalled();
   });
 
   it('7. Allows student to view their own payment record (matching studentUid)', async () => {
     const ownStudentUid = 'student_owner_uid';
-    mockVerifyToken.mockResolvedValue({ uid: ownStudentUid });
-    mockGetUserById.mockResolvedValue({ uid: ownStudentUid, role: 'student' });
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: true,
+      uid: ownStudentUid,
+      role: 'student',
+      email: 'owner@adtu.ac.in',
+      name: 'Legitimate Owner',
+    });
     mockGetPaymentDetails.mockResolvedValue({
       paymentId: 'pay_own',
       studentUid: ownStudentUid,
@@ -163,7 +183,7 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
       updatedAt: new Date('2026-07-01T10:00:00Z'),
     });
 
-    const req = makeRequest('owner_token');
+    const req = makeRequest('owner_token_12345');
     const res = await GET(req, makeParams('pay_own'));
     expect(res.status).toBe(200);
 
@@ -175,8 +195,13 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
   });
 
   it('8. Allows admin to view any payment record (including Duplicate_Pending_Refund)', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'admin_uid' });
-    mockGetUserById.mockResolvedValue({ uid: 'admin_uid', role: 'admin' });
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: true,
+      uid: 'admin_uid',
+      role: 'admin',
+      email: 'admin@adtu.ac.in',
+      name: 'Admin',
+    });
     mockGetPaymentDetails.mockResolvedValue({
       paymentId: 'pay_duplicate_123',
       studentUid: 'student_abc',
@@ -193,7 +218,7 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
       updatedAt: new Date('2026-07-01T10:00:00Z'),
     });
 
-    const req = makeRequest('admin_token');
+    const req = makeRequest('admin_token_12345');
     const res = await GET(req, makeParams('pay_duplicate_123'));
     expect(res.status).toBe(200);
 
@@ -203,9 +228,14 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
     expect(body.data.amount).toBe(15000);
   });
 
-  it('9. Allows moderator to view any payment record with approver info', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'mod_uid' });
-    mockGetUserById.mockResolvedValue({ uid: 'mod_uid', role: 'moderator' });
+  it('9. Allows permitted moderator to view any payment record with approver info', async () => {
+    mockVerifyApiAuth.mockResolvedValue({
+      authenticated: true,
+      uid: 'mod_uid',
+      role: 'moderator',
+      email: 'mod@adtu.ac.in',
+      name: 'Staff Moderator',
+    });
     mockGetPaymentDetails.mockResolvedValue({
       paymentId: 'pay_offline_approved',
       studentUid: 'student_xyz',
@@ -229,7 +259,7 @@ describe('GET /api/payments/[paymentId] Authentication, Authorization & IDOR Gua
       },
     });
 
-    const req = makeRequest('mod_token');
+    const req = makeRequest('mod_token_12345');
     const res = await GET(req, makeParams('pay_offline_approved'));
     expect(res.status).toBe(200);
 

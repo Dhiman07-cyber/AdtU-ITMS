@@ -1,6 +1,7 @@
 /**
  * Waiting Flag Expiry Guard
- * Authoritative 15-minute TTL evaluator for student waiting flags.
+ * Evaluates waiting flag expiry against the trip-aligned expires_at boundary
+ * (no premature 15-minute mid-trip expiry; 4-hour fallback safety ceiling).
  * Handles valid ISO strings, missing/null values, and malformed (NaN) timestamps.
  */
 
@@ -9,7 +10,7 @@ export function isWaitingFlagExpired(
         expires_at?: string | null;
         created_at?: string | null;
     } | null | undefined,
-    ttlMs: number = 15 * 60 * 1000
+    ttlMs: number = 4 * 60 * 60 * 1000
 ): boolean {
     if (!flag) return true;
 

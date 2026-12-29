@@ -156,7 +156,7 @@ export async function pgQueryAuditEvents(
     query = query.lte('created_at', filters.to_date);
   }
   if (filters.search) {
-    const cleanSearch = filters.search.replace(/[%_,]/g, '');
+    const cleanSearch = filters.search.replace(/[%_,().\\]/g, '').trim();
     if (cleanSearch) {
       const term = `%${cleanSearch}%`;
       query = query.or(`action.ilike.${term},summary.ilike.${term},target_name.ilike.${term},actor_name.ilike.${term}`);

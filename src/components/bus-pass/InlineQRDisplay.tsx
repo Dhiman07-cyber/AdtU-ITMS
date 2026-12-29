@@ -16,6 +16,7 @@
  */
 
 import { Button } from "@/components/ui/button";
+import { loadCachedQrToken, saveCachedQrToken } from "@/lib/bus-pass/qr-cache";
 import { safeImageSrc } from "@/lib/security/url-sanitizer";
 import { cn, formatIdForDisplay } from "@/lib/utils";
 import {
@@ -24,6 +25,7 @@ import {
   Clock,
   Copy,
   Download,
+  Loader2,
   QrCode,
   RotateCw,
   Share2,
@@ -66,7 +68,71 @@ export default function InlineQRDisplay({
 }: InlineQRDisplayProps) {
   const [copiedId, setCopiedId] = useState(false);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [secureToken, setSecureToken] = useState<string | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState(false);
+  const [qrRetryNonce, setQrRetryNonce] = useState(0);
   const qrRef = useRef<HTMLDivElement>(null);
+
+  // Permanent-for-session opaque QR token (no raw UID, no 15-min rotation timer).
+  // Cached in localStorage so the downloaded/displayed QR stays identical & works offline.
+  useEffect(() => {
+    if (!isActive || !studentUid) {
+      setSecureToken(null);
+      setQrLoading(false);
+      setQrError(false);
+      return;
+    }
+
+    const cached = loadCachedQrToken(studentUid, validUntil);
+    if (cached) {
+      setSecureToken(cached);
+      setQrLoading(false);
+      setQrError(false);
+      return;
+    }
+
+    let cancelled = false;
+    setQrLoading(true);
+    setQrError(false);
+
+    const fetchSecureToken = async () => {
+      try {
+        const { auth } = await import("@/lib/firebase");
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken || cancelled) return;
+        const res = await fetch("/api/bus-pass/generate-secure-qr", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ studentUid }),
+        });
+        if (!res.ok) {
+          if (!cancelled) setQrError(true);
+          return;
+        }
+        const data = await res.json();
+        if (!cancelled && typeof data?.token === "string" && data.token.length > 60) {
+          setSecureToken(data.token);
+          saveCachedQrToken(studentUid, validUntil, data.token, data.expiresAt || null);
+          setQrError(false);
+        } else if (!cancelled) {
+          setQrError(true);
+        }
+      } catch {
+        if (!cancelled) setQrError(true);
+      } finally {
+        if (!cancelled) setQrLoading(false);
+      }
+    };
+
+    void fetchSecureToken();
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, studentUid, validUntil, qrRetryNonce]);
 
   const handleFlip = () => {
     setIsFlipped((prev) => !prev);
@@ -558,31 +624,59 @@ export default function InlineQRDisplay({
 
                     <div
                       ref={qrRef}
-                      className="relative rounded-2xl bg-white p-3 shadow-md border border-rose-100 dark:border-white/10 flex items-center justify-center"
+                      className="relative rounded-2xl bg-white p-3 shadow-md border border-rose-100 dark:border-white/10 flex items-center justify-center w-[219px] h-[219px]"
                     >
-                      <QRCodeCanvas
-                        value={studentUid || enrollmentId || "adtu-transit-pass"}
-                        size={195}
-                        level="H"
-                        includeMargin={false}
-                        imageSettings={{
-                          src: safeImageSrc(profilePhotoUrl, "/icons/icon-192x192.png"),
-                          height: 40,
-                          width: 40,
-                          excavate: true,
-                          crossOrigin: "anonymous",
-                        }}
-                      />
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <div className="w-[42px] h-[42px] rounded-full overflow-hidden border-2 border-white shadow bg-white flex items-center justify-center">
-                          <img
-                            src={safeImageSrc(profilePhotoUrl, "/icons/icon-192x192.png")}
-                            alt="Avatar"
-                            loading="eager"
-                            className="w-full h-full object-cover rounded-full"
+                      {secureToken ? (
+                        <>
+                          <QRCodeCanvas
+                            value={secureToken}
+                            size={195}
+                            level="M"
+                            includeMargin={false}
+                            imageSettings={{
+                              src: safeImageSrc(profilePhotoUrl, "/icons/icon-192x192.png"),
+                              height: 40,
+                              width: 40,
+                              excavate: true,
+                              crossOrigin: "anonymous",
+                            }}
                           />
+                          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                            <div className="w-[42px] h-[42px] rounded-full overflow-hidden border-2 border-white shadow bg-white flex items-center justify-center">
+                              <img
+                                src={safeImageSrc(profilePhotoUrl, "/icons/icon-192x192.png")}
+                                alt="Avatar"
+                                loading="eager"
+                                className="w-full h-full object-cover rounded-full"
+                              />
+                            </div>
+                          </div>
+                        </>
+                      ) : qrError ? (
+                        <div className="flex flex-col items-center justify-center text-center px-3 gap-2">
+                          <QrCode className="h-8 w-8 text-slate-400" />
+                          <p className="text-[11px] font-medium text-slate-600 leading-snug">
+                            Connect once to load your secure pass QR
+                          </p>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setQrRetryNonce((n) => n + 1);
+                            }}
+                            className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            Retry
+                          </button>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="flex flex-col items-center justify-center gap-2 text-slate-500">
+                          <Loader2 className="h-7 w-7 animate-spin text-blue-600" />
+                          <span className="text-[11px] font-medium">
+                            {qrLoading ? "Preparing pass…" : "Pass inactive"}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -654,8 +748,9 @@ export default function InlineQRDisplay({
             <Button
               type="button"
               onClick={handleDownloadQR}
+              disabled={isActive && !secureToken}
               variant="outline"
-              className="w-full h-11 rounded-xl bg-rose-50/70 dark:bg-white/[0.04] hover:bg-rose-100 dark:hover:bg-white/10 border-rose-200/80 dark:border-white/15 text-slate-800 dark:text-slate-200 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-sm cursor-pointer"
+              className="w-full h-11 rounded-xl bg-rose-50/70 dark:bg-white/[0.04] hover:bg-rose-100 dark:hover:bg-white/10 border-rose-200/80 dark:border-white/15 text-slate-800 dark:text-slate-200 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-sm cursor-pointer disabled:opacity-50"
             >
               <Download className="h-4 w-4 text-slate-600 dark:text-slate-300" />
               <span>Download</span>

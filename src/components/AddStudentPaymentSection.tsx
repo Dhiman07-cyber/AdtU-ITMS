@@ -51,17 +51,21 @@ export default function AddStudentPaymentSection({
     loadingBuses = false
 }: AddStudentPaymentSectionProps) {
 
-    // Enforce fixed values on mount and updates
+    // Enforce fixed 1-year duration; preserve active academic cycle year (including Jan-Jun previous start year)
+    const currentYear = new Date().getFullYear();
+    const startYearOptions = React.useMemo(() => {
+        const years = new Set<number>([currentYear, currentYear + 1]);
+        if (Number.isInteger(formData.sessionStartYear) && formData.sessionStartYear >= 2000 && formData.sessionStartYear <= 2200) {
+            years.add(formData.sessionStartYear);
+        }
+        return Array.from(years).sort((a, b) => a - b);
+    }, [currentYear, formData.sessionStartYear]);
+
     React.useEffect(() => {
-        const currentYear = new Date().getFullYear();
         if (formData.sessionDuration !== '1') {
             onFormChange('sessionDuration', '1');
         }
-        // User request: allow current year and next year
-        if (formData.sessionStartYear !== currentYear && formData.sessionStartYear !== currentYear + 1) {
-            onFormChange('sessionStartYear', currentYear);
-        }
-    }, [formData.sessionDuration, formData.sessionStartYear, onFormChange]);
+    }, [formData.sessionDuration, onFormChange]);
 
     // Calculate net payable amount - FIXED to 1 year as per requirements
     const durationYears = 1;
@@ -127,7 +131,13 @@ export default function AddStudentPaymentSection({
                                     <Select
                                         key={formData.shift}
                                         value={formData.shift}
-                                        onValueChange={(value) => onFormChange('shift', value)}
+                                        onValueChange={(value) => {
+                                            onFormChange('shift', value);
+                                            onFormChange('routeId', '');
+                                            onFormChange('busId', '');
+                                            onFormChange('pickupPoint', '');
+                                            onFormChange('busAssigned', '');
+                                        }}
                                     >
                                         <SelectTrigger className="h-9 bg-white dark:bg-blue-600/10 border-slate-300 dark:border-blue-500/20 text-slate-900 dark:text-gray-100 text-xs hover:border-blue-500/50 transition-colors cursor-pointer">
                                             <SelectValue placeholder="Select Shift" />
@@ -271,12 +281,11 @@ export default function AddStudentPaymentSection({
                                         <SelectValue placeholder="Select Year" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value={new Date().getFullYear().toString()}>
-                                            {new Date().getFullYear()}
-                                        </SelectItem>
-                                        <SelectItem value={(new Date().getFullYear() + 1).toString()}>
-                                            {new Date().getFullYear() + 1}
-                                        </SelectItem>
+                                        {startYearOptions.map((year) => (
+                                            <SelectItem key={year} value={year.toString()}>
+                                                {year}
+                                            </SelectItem>
+                                        ))}
                                     </SelectContent>
                                 </Select>
                                 <p className="text-[9px] text-slate-500 dark:text-gray-500 ml-1">Academic cycle start</p>

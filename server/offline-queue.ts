@@ -14,7 +14,11 @@ const queues = new Map<string, QueuedMessage[]>();
 const cleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [uid, messages] of queues) {
-    if (messages.length > 0 && now - messages[0].queuedAt > QUEUE_TTL) {
+    // Shift only expired head entries instead of discarding fresher events behind them
+    while (messages.length > 0 && now - messages[0].queuedAt > QUEUE_TTL) {
+      messages.shift();
+    }
+    if (messages.length === 0) {
       queues.delete(uid);
     }
   }

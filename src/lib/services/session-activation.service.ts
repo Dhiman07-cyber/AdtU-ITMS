@@ -54,6 +54,7 @@ import type { Bus } from '@/lib/types';
 import { Application } from '@/lib/types/application';
 import { DeadlineConfig } from '@/lib/types/deadline-config';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
+import { calculateValidUntilDate } from '@/lib/utils/date-utils';
 import { normalizeShift } from '@/lib/utils/shift-utils';
 import { readAuthoritativeFeeSnapshot, rupeesToPaise } from '@/lib/payment/fee-snapshot';
 
@@ -321,17 +322,16 @@ async function activateOne(
     authoritativeAmount = feeSnapshot.totalAmountPaise / 100;
   }
 
-  const anchorMonth = policyConfig.academicYear.anchorMonth;
-  const anchorDay = policyConfig.academicYear.anchorDay;
-  // Validity ends at the next anchor (session-end anchor).
-  const validUntilDate = new Date(Date.UTC(endYear, anchorMonth, anchorDay, 23, 59, 59, 999));
+  // Validity ends at the session-end anchor via the canonical deriveAcademicLifecycle helper
+  // (handles Jan 1 session start -> Dec 31 cleanly without granting an extra year).
+  const validUntilDate = calculateValidUntilDate(startYear, durationYears, policyConfig);
   const validUntil = validUntilDate.toISOString();
   const blockDates = computeBlockDatesFromValidUntil(validUntil, policyConfig);
 
   const nowIso = new Date().toISOString();
 
-  // Atomically claim application lease to prevent concurrent activation races (e.g. cron vs admin)
-  const lockId = `activation_${trigger}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  // Atomically claim application lease using CSPRNG UUID to prevent concurrent activation races
+  const lockId = `activation_${trigger}_${Date.now()}_${crypto.randomUUID().slice(0, 12)}`;
   const claimedApp = await applicationRepo.claimForActivation(appId, lockId).catch((err) => {
     console.warn(`[session-activation] Failed to claim lease for application ${appId}:`, err?.message || err);
     return null;
@@ -348,10 +348,10 @@ async function activateOne(
     return 'skipped';
   }
 
-  if (paymentMode === 'offline') {
-    try {
-      const Payment = await import('@/domains/payment');
-      await Payment.createOfflinePaymentAtApproval({
+  // Prepare offline payment payload; commit ONLY AFTER capacity & activation succeed
+  // (prevents orphaned Completed payments when bus capacity is full or activation aborts).
+  const pendingOfflinePaymentPayload = paymentMode === 'offline'
+    ? {
         paymentId: `offline_application_${appId}`,
         studentId: studentIdVal,
         studentUid: app.applicantUid,
@@ -370,17 +370,16 @@ async function activateOne(
         approverName: trigger === 'cron' ? 'System (Session Activation)' : 'Admin (Manual Session Activation)',
         approverEmpId: '',
         approverRole: trigger === 'cron' ? 'system' : 'admin',
-        purpose: appAny.applicationType === 'renewal' || appAny.application_type === 'renewal_after_soft_block'
+        purpose: (appAny.applicationType === 'renewal' || appAny.application_type === 'renewal_after_soft_block'
           ? 'renewal'
-          : 'new_registration',
-        metadata: { fee_snapshot: feeSnapshot, application_id: appId },
-      });
-    } catch (error) {
-      console.error('[session-activation] Offline payment ledger write failed before entitlement activation:', error);
-      await applicationRepo.releaseActivationClaim(appId, lockId).catch(() => {});
-      return { failed: 'Verified payment could not be recorded safely; student and transport activation were not committed' };
-    }
-  }
+          : 'new_registration') as 'renewal' | 'new_registration',
+        metadata: {
+          fee_snapshot: feeSnapshot,
+          application_id: appId,
+          entitlement_status: 'active',
+        },
+      }
+    : null;
 
   // Reusable activation helper for a target bus.
 
@@ -474,6 +473,15 @@ async function activateOne(
     }
 
     const approverName = trigger === 'cron' ? 'System (Session Activation)' : 'Admin (Manual Session Activation)';
+
+    if (pendingOfflinePaymentPayload) {
+      try {
+        const Payment = await import('@/domains/payment');
+        await Payment.createOfflinePaymentAtApproval(pendingOfflinePaymentPayload);
+      } catch (payErr) {
+        console.error('[session-activation] Post-activation offline payment ledger write failed:', payErr);
+      }
+    }
 
     if (paymentMode === 'online') {
       try {

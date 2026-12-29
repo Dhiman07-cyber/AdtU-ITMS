@@ -79,7 +79,10 @@ export const CancelBusFeeSchema = z.object({
 });
 
 export const InvalidTokensQuerySchema = z.object({
-    olderThan: z.string().optional().transform(v => parseInt(v || '30')),
+    olderThan: z.string().optional().transform(v => {
+        const parsed = parseInt(v || '30', 10);
+        return Number.isFinite(parsed) && parsed >= 1 && parsed <= 3650 ? parsed : 30;
+    }),
 });
 
 export const ReassignStudentsSchema = z.object({
@@ -136,6 +139,7 @@ export const CreateUserSchema = z.object({
     pickupPoint: z.string().max(200).optional(),
     stop_name: z.string().max(100).optional(),
     status: z.string().max(50).optional(),
+    opId: z.string().min(1).max(128).optional(),
 });
 
 export const AckWaitingSchema = z.object({
@@ -267,8 +271,15 @@ export const NotificationCreateSchema = z.object({
     targetBusIds: z.array(z.string().max(50)).max(50).optional(),
     targetRouteIds: z.array(z.string().max(50)).max(50).optional(),
     targetUserIds: z.array(UIDSchema).max(1000).optional(),
-    expiryAt: z.number().optional(),
+    expiryAt: z.number().finite().optional(),
     sendToAllRoles: z.boolean().optional(),
+    idempotencyKey: z.string().min(8).max(128).optional(),
+});
+
+export const NotificationUpdateSchema = z.object({
+    title: z.string().min(1).max(200).optional(),
+    content: z.string().min(1).max(5000),
+    metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 // ============================================================================
@@ -491,11 +502,16 @@ export const UpdateModeratorSchema = z.object({
 export const UpdatePermissionsSchema = z.object({
     permissions: z.object({
         students: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean(), canRevoke: z.boolean().optional() }),
-        drivers: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean(), canRevoke: z.boolean().optional() }),
+        drivers: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean(), canRevoke: z.boolean().optional(), canManagePickupBlocks: z.boolean().optional() }),
         buses: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean(), canReassign: z.boolean() }),
         routes: z.object({ canView: z.boolean(), canAdd: z.boolean(), canEdit: z.boolean(), canDelete: z.boolean() }),
         applications: z.object({ canView: z.boolean(), canApprove: z.boolean(), canReject: z.boolean(), canGenerateVerificationCode: z.boolean(), canAppearInModeratorList: z.boolean() }),
-        payments: z.object({ canApproveOfflinePayment: z.boolean(), canRejectOfflinePayment: z.boolean() }),
+        payments: z.object({
+            canApproveOfflinePayment: z.boolean(),
+            canRejectOfflinePayment: z.boolean(),
+            canViewPendingRenewals: z.boolean().optional(),
+            canViewTransactions: z.boolean().optional(),
+        }),
     }),
     status: z.enum(['active', 'inactive', 'suspended']).optional(),
 });

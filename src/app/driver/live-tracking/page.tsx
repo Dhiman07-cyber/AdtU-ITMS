@@ -20,8 +20,13 @@ import {
   registerDeviceSession,
   releaseDeviceSession
 } from "@/lib/session-device-service";
-import { formatIdForDisplay } from "@/lib/utils";
-import { Activity, AlertCircle, Bus, CheckCircle, Clock, Flag, Loader2, MapPin, Moon, Navigation, PlayCircle, Scan, StopCircle, Sun, Users, XCircle } from "lucide-react";
+import { formatBusDisplay, formatIdForDisplay } from "@/lib/utils";
+import {
+  BLOCK_DURATION_OPTIONS,
+  DEFAULT_BLOCK_DURATION_HOURS,
+  formatBlockRemaining,
+} from "@/lib/pickup-blocks";
+import { Activity, AlertCircle, Ban, Bus, Check, CheckCircle, Clock, Flag, Loader2, MapPin, Moon, Navigation, PlayCircle, Scan, StopCircle, Sun, Unlock, Users, X, XCircle } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -53,10 +58,13 @@ interface WaitingFlag {
   busId?: string;
   route_id?: string;
   routeId?: string;
-  stop_lat?: number;  // Supabase uses stop_lat/stop_lng
-  stop_lng?: number;
-  lat?: number;  // Keep for backward compatibility
-  lng?: number;
+  stop_lat?: number | null;  // Supabase / Redis ephemeral coords (may be null)
+  stop_lng?: number | null;
+  lat?: number | null;
+  lng?: number | null;
+  accuracy?: number | null;
+  location_available?: boolean;
+  location_approximate?: boolean;
   stop_name?: string;
   message?: string;
   status: 'waiting' | 'acknowledged' | 'boarded' | 'raised' | 'picked_up';
@@ -141,7 +149,10 @@ export default function DriverLiveTrackingPage() {
 
   // Waiting flags & driver-specific blocks
   const [waitingFlags, setWaitingFlags] = useState<WaitingFlag[]>([]);
-  const [blockedStudents, setBlockedStudents] = useState<Array<{ student_uid: string; studentName?: string; reason: string; updated_at?: string }>>([]);
+  const [blockedStudents, setBlockedStudents] = useState<Array<{ student_uid: string; studentName?: string; reason: string; updated_at?: string; expires_at?: string | null }>>([]);
+  const [blockingStudentUid, setBlockingStudentUid] = useState<string | null>(null);
+  const [selectedBlockHours, setSelectedBlockHours] = useState<number>(DEFAULT_BLOCK_DURATION_HOURS);
+  const [blockActionPendingUid, setBlockActionPendingUid] = useState<string | null>(null);
 
   // Refs
   const locationIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -162,12 +173,39 @@ export default function DriverLiveTrackingPage() {
   const latestOfflineCoordRef = useRef<QueuedGpsPoint | null>(null);
   const inFlightLocationAbortRef = useRef<AbortController | null>(null);
 
-  // Active Trip View Mode: 'map' (Interactive Navigation Map) or 'cockpit' (Telemetry & Pickup Queue Cockpit)
+  // Active Trip View Mode: 'map' or 'cockpit' (summary)
   const [tripViewMode, setTripViewMode] = useState<'cockpit' | 'map'>('map');
+  // Auto-accept waiting student requests after 5 seconds when enabled
+  const [autoAcceptRequests, setAutoAcceptRequests] = useState(false);
+  const autoAcceptTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   // End Trip Confirmation Dialog State
   const [showEndTripConfirm, setShowEndTripConfirm] = useState(false);
   // Map Full Screen State - Automatically syncs with trip status
   const [isFullScreenMap, setIsFullScreenMap] = useState(false);
+  const [driverMapTheme, setDriverMapTheme] = useState<'light' | 'dark'>('dark');
+  const fullscreenHistoryPushedRef = useRef(false);
+
+  // Phone back button exits full-screen map to Summary instead of leaving the page
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const activeFullscreen = tripActive && tripViewMode === 'map' && isFullScreenMap;
+    if (activeFullscreen && !fullscreenHistoryPushedRef.current) {
+      window.history.pushState({ itmsDriverMapFullscreen: true }, '');
+      fullscreenHistoryPushedRef.current = true;
+    }
+
+    const onPopState = () => {
+      if (activeFullscreen) {
+        fullscreenHistoryPushedRef.current = false;
+        setIsFullScreenMap(false);
+        setTripViewMode('cockpit');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [tripActive, tripViewMode, isFullScreenMap]);
 
   // Automatically sync with trip status
   useEffect(() => {
@@ -413,10 +451,6 @@ export default function DriverLiveTrackingPage() {
 
     if (isDesktop) {
       console.log("💻 Desktop detected - will use best available location");
-      addToast("Desktop mode: Click 'Allow' when browser asks for location permission.", "info");
-      // Continue with GPS attempt - browsers can still provide network-based location
-    } else {
-      addToast("Acquiring GPS location... Please allow location access.", "info");
     }
 
     console.log("🌍 Starting GPS tracking...");
@@ -436,7 +470,6 @@ export default function DriverLiveTrackingPage() {
           setAccuracy(gpsAccuracy);
 
           console.log("✅ Location obtained (lower accuracy):", { gpsAccuracy, speedKmh });
-          addToast("GPS tracking started (using network location)", "warning");
 
           // Start watching with lower accuracy
           watchIdRef.current = navigator.geolocation.watchPosition(
@@ -547,7 +580,6 @@ export default function DriverLiveTrackingPage() {
         } else if (error.code === error.POSITION_UNAVAILABLE || error.code === error.TIMEOUT) {
           // Position unavailable or timeout - try lower accuracy fallback
           console.log(" Trying network-based location...");
-          addToast("GPS unavailable, trying network location...", "warning");
           tryLowerAccuracy();
         } else {
           // Use default location (ADTU Campus)
@@ -556,7 +588,7 @@ export default function DriverLiveTrackingPage() {
           const defaultLng = 91.8615;
           setCurrentLocation({ lat: defaultLat, lng: defaultLng, accuracy: 500, isFallback: true } as any);
           setAccuracy(500);
-          addToast(" GPS timeout. Map updated to campus default.", "warning");
+          console.warn("GPS timeout. Map updated to campus default.");
         }
       },
       {
@@ -1341,6 +1373,10 @@ export default function DriverLiveTrackingPage() {
             console.log("🔄 Re-starting location tracking after screen wake...");
             startLocationTracking();
           }
+          // Flush any GPS points buffered while minimized / on a call
+          if (tripIdRef.current) {
+            flushOfflineQueue(tripIdRef.current).catch(() => {});
+          }
           // Send immediate location / heartbeat transmission upon return
           broadcastLocation();
         }
@@ -1526,7 +1562,6 @@ export default function DriverLiveTrackingPage() {
               : flag
           )
         );
-        addToast("Flag acknowledged - student location tracked until pickup", "success");
       } else {
         const err = await response.json().catch(() => ({}));
         addToast(err.error || "Failed to acknowledge flag", "error");
@@ -1584,30 +1619,46 @@ export default function DriverLiveTrackingPage() {
     }
   }, [currentUser, addToast]);
 
-  const handleBlockStudent = useCallback(async (studentUid: string, studentName?: string) => {
+  const handleBlockStudent = useCallback(async (studentUid: string, studentName?: string, durationHours: number = DEFAULT_BLOCK_DURATION_HOURS) => {
+    setBlockActionPendingUid(studentUid);
     try {
       const res = await authApiFetch(currentUser, '/api/driver/pickup-blocks', {
         method: 'POST',
-        body: JSON.stringify({ studentUid, reason: 'Blocked by driver from pickup queue' }),
+        body: JSON.stringify({ studentUid, reason: 'Blocked by driver from pickup queue', durationHours }),
       });
       if (res.ok) {
         const data = await res.json();
         setWaitingFlags((prev) => prev.filter((f) => (f.student_uid || f.studentUid) !== studentUid));
         setBlockedStudents((prev) => {
           const filtered = prev.filter((b) => b.student_uid !== studentUid);
-          return [data.block || { student_uid: studentUid, studentName: studentName || studentUid, reason: 'Blocked by driver from pickup queue' }, ...filtered];
+          return [
+            data.block || {
+              student_uid: studentUid,
+              studentName: studentName || studentUid,
+              reason: 'Blocked by driver from pickup queue',
+              updated_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + durationHours * 3600_000).toISOString(),
+            },
+            ...filtered,
+          ];
         });
-        addToast(`Blocked ${studentName || studentUid} from pickup queue (routed to dispatch review)`, "info");
+        setBlockingStudentUid(null);
+        setSelectedBlockHours(DEFAULT_BLOCK_DURATION_HOURS);
+        const durLabel = BLOCK_DURATION_OPTIONS.find((o) => o.hours === durationHours)?.label || `${durationHours}h`;
+        addToast(`Blocked ${studentName || studentUid} for ${durLabel}`, "info");
       } else {
         const err = await res.json().catch(() => ({}));
         addToast(err.error || "Failed to block student", "error");
       }
     } catch {
       addToast("Failed to block student", "error");
+    } finally {
+      setBlockActionPendingUid(null);
     }
   }, [currentUser, addToast]);
 
   const handleUnblockStudent = useCallback(async (studentUid: string) => {
+    setBlockActionPendingUid(studentUid);
     try {
       const res = await authApiFetch(currentUser, '/api/driver/pickup-blocks', {
         method: 'DELETE',
@@ -1622,6 +1673,8 @@ export default function DriverLiveTrackingPage() {
       }
     } catch {
       addToast("Failed to unblock student", "error");
+    } finally {
+      setBlockActionPendingUid(null);
     }
   }, [currentUser, addToast]);
 
@@ -1633,11 +1686,14 @@ export default function DriverLiveTrackingPage() {
 
     return waitingFlags
       .map((flag) => {
-        const targetLat = flag.stop_lat || flag.lat;
-        const targetLng = flag.stop_lng || flag.lng;
+        const rawLat = flag.stop_lat ?? flag.lat;
+        const rawLng = flag.stop_lng ?? flag.lng;
+        const hasCoords = typeof rawLat === 'number' && Number.isFinite(rawLat) && typeof rawLng === 'number' && Number.isFinite(rawLng);
+        const targetLat = hasCoords ? rawLat : null;
+        const targetLng = hasCoords ? rawLng : null;
         let distance: number | undefined = undefined;
 
-        if (curLat && curLng && targetLat && targetLng) {
+        if (curLat && curLng && targetLat !== null && targetLng !== null) {
           const R = 6371; // km
           const dLat = ((targetLat - curLat) * Math.PI) / 180;
           const dLon = ((targetLng - curLng) * Math.PI) / 180;
@@ -1651,18 +1707,62 @@ export default function DriverLiveTrackingPage() {
           distance = R * c;
         }
 
+        const isApprox = Boolean(hasCoords && (flag.location_approximate || (typeof flag.accuracy === 'number' && flag.accuracy > 150)));
         return {
           ...flag,
           distance,
           stop_lat: targetLat,
           stop_lng: targetLng,
-          accuracy: 50,
-          stop_name: flag.stop_name || undefined,
+          accuracy: flag.accuracy ?? null,
+          location_available: hasCoords,
+          location_approximate: isApprox,
+          stop_name: hasCoords
+            ? (isApprox ? 'Approximate location' : (flag.stop_name || 'Pickup location'))
+            : 'Location unavailable',
           status: flag.status as 'waiting' | 'acknowledged' | 'boarded' | 'raised',
         };
       })
       .sort((a, b) => (a.distance ?? 9999) - (b.distance ?? 9999));
   }, [waitingFlags, currentLocation?.lat, currentLocation?.lng]);
+
+  // Auto-accept unacknowledged waiting requests 5 seconds after arrival when enabled
+  useEffect(() => {
+    const timers = autoAcceptTimersRef.current;
+    if (!autoAcceptRequests || !tripActive) {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+      return;
+    }
+
+    const pendingIds = new Set<string>();
+    for (const st of formattedWaitingStudents) {
+      if (st.status !== 'acknowledged' && st.status !== 'boarded') {
+        pendingIds.add(st.id);
+        if (!timers.has(st.id)) {
+          const timer = setTimeout(() => {
+            timers.delete(st.id);
+            void handleAcknowledgeFlag(st.id);
+          }, 5000);
+          timers.set(st.id, timer);
+        }
+      }
+    }
+
+    // Clear timers for flags that are no longer pending
+    timers.forEach((timer, id) => {
+      if (!pendingIds.has(id)) {
+        clearTimeout(timer);
+        timers.delete(id);
+      }
+    });
+  }, [autoAcceptRequests, tripActive, formattedWaitingStudents]);
+
+  useEffect(() => {
+    return () => {
+      autoAcceptTimersRef.current.forEach((timer) => clearTimeout(timer));
+      autoAcceptTimersRef.current.clear();
+    };
+  }, []);
 
 
   if (loading && !busData) {
@@ -1769,299 +1869,307 @@ export default function DriverLiveTrackingPage() {
               }}
             />
 
-            {/* Standardized Active Trip Header Bar */}
-            <div className="relative z-20 px-3 sm:px-6 pt-3 pb-2.5 flex items-center justify-between gap-3 border-b border-white/10 bg-slate-50 dark:bg-[#0a0f1f]/90 backdrop-blur-md shrink-0">
-              {/* Left: Live Broadcast Pulse */}
-              <div className="flex items-center gap-2.5">
-                <span className="relative flex h-3 w-3">
-                  {hasLiveGps && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />}
-                  <span className={`relative inline-flex rounded-full h-3 w-3 ${hasLiveGps ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                </span>
-                <div className="flex flex-col">
-                  <span role="status" className={`text-[11px] font-black tracking-widest uppercase ${hasLiveGps ? 'text-emerald-500' : 'text-amber-600 dark:text-amber-400'}`}>
-                    {{
-                      live: 'Live GPS Broadcast',
-                      offline: 'GPS connection interrupted',
-                      rejected: 'GPS update rejected',
-                      stale: 'GPS location stale',
-                      waiting: 'Waiting for an accepted GPS fix',
-                    }[gpsStatus]}
-                  </span>
-                  <span className="text-[9px] text-slate-400 font-mono">
-                    {acceptedAt ? `Last accepted fix: ${new Date(acceptedAt).toLocaleTimeString()}` : 'Location has not reached dispatch yet'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Right: Integrated Segmented Switcher (Cockpit vs Map) */}
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0c101d] border border-white/10 shadow-inner">
-                <button
-                  type="button"
-                  onClick={() => setTripViewMode('cockpit')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    tripViewMode === 'cockpit'
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 font-black'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>Cockpit</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTripViewMode('map')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    tripViewMode === 'map'
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 font-black'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>Live Map</span>
-                </button>
-              </div>
-            </div>
-
-            {/* View Mode 1: Cockpit HUD */}
+            {/* Summary View (Battery saver) */}
             {tripViewMode === 'cockpit' ? (
-              <div className="flex-1 w-full min-h-0 overflow-y-auto px-3 sm:px-6 py-3 space-y-3.5 custom-scrollbar flex flex-col justify-between">
-                <div className="space-y-3.5">
-                  {/* Hero Vehicle & Speedometer Card */}
-                  <div className="bg-[#0c101d]/90 backdrop-blur-xl border border-white/10 rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-xl relative overflow-hidden">
-                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 via-cyan-400 to-indigo-500" />
-                    
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-                      {/* Left: Bus & Corridor Details */}
-                      <div className="space-y-2">
-                        <div className="flex items-center gap-2.5">
-                          <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400">
-                            <Bus className="h-5 w-5" />
-                          </div>
-                          <div>
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Active Vehicle</p>
-                            <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                              Bus {formatIdForDisplay(busData?.busNumber || busData?.bus_number || 'N/A')}
-                            </h2>
-                          </div>
-                        </div>
+              <div className="flex-1 w-full min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-4 custom-scrollbar flex flex-col justify-between bg-slate-50 dark:bg-zinc-950">
+                <div className="space-y-4">
+                  {/* Bus, Route & Speed Card */}
+                  <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs space-y-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">
+                        <Bus className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs text-slate-500 dark:text-zinc-400">Bus</p>
+                        <h2 className="text-lg font-semibold text-slate-900 dark:text-white truncate">
+                          {formatBusDisplay(busData?.id || busData?.busId, busData?.busNumber || busData?.bus_number)}
+                        </h2>
+                      </div>
+                    </div>
 
-                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 flex items-center justify-between">
-                          <div className="truncate mr-2">
-                            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Corridor</p>
-                            <p className="text-xs sm:text-sm font-bold text-blue-400 truncate">
-                              {routeData?.routeName || routeData?.route_name || 'Active Transit Corridor'}
-                            </p>
-                          </div>
-                          <span className="shrink-0 text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                            {busData?.shift || selectedShift || 'Regular'} Shift
-                          </span>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-800 flex items-center gap-2.5 min-w-0">
+                        <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">Route</p>
+                          <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
+                            {routeData?.routeName || routeData?.route_name || 'Assigned route'}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Right: Modern Digital Speedometer */}
-                      <div className="p-3 sm:p-4 rounded-xl sm:rounded-2xl bg-gradient-to-br from-blue-950/20 to-slate-900/60 border border-white/10 flex items-center justify-between">
-                        <div>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                            <Activity className="w-3.5 h-3.5 text-blue-400" />
-                            <span>Current Speed</span>
-                          </p>
-                          <div className="flex items-baseline gap-1.5 mt-1">
-                            <span className="text-3xl sm:text-4xl font-black text-white font-mono tracking-tight">
-                              {speed ? Math.round(speed) : 0}
-                            </span>
-                            <span className="text-xs font-bold text-blue-400">km/h</span>
-                          </div>
-                        </div>
-
-                        <div className="text-right space-y-1">
-                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                            speed && speed > 55
-                              ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                              : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                          }`}>
-                            {speed && speed > 55 ? "Slow Down" : "Safe Speed"}
-                          </span>
-                          <p className="text-[9px] text-slate-500 font-mono">
-                            Assam Transit Corridor
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-800 flex items-center gap-2.5 min-w-0">
+                        <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">Speed</p>
+                          <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
+                            {speed ? Math.round(speed) : 0} km/h
                           </p>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  {/* Waiting Students Queue Card */}
-                  <div className="bg-[#0c101d]/90 backdrop-blur-xl border border-white/10 rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-xl flex flex-col">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
-                        <Users className="w-4 h-4 text-amber-400" />
-                        <h3 className="text-xs font-black text-white uppercase tracking-wider">
-                          Waiting Students Queue ({formattedWaitingStudents.length})
+                  {/* Waiting Students Card */}
+                  <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs flex flex-col">
+                    <div className="flex items-center justify-between gap-3 mb-3 flex-nowrap">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <Users className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          Waiting students ({formattedWaitingStudents.length})
                         </h3>
                       </div>
-                      {formattedWaitingStudents.length > 0 ? (
-                        <span className="text-[10px] font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
-                          Live Pickup Queue
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoAcceptRequests}
+                        onClick={() => setAutoAcceptRequests((prev) => !prev)}
+                        className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-200 shrink-0 whitespace-nowrap cursor-pointer"
+                      >
+                        <span className="font-medium">Auto accept</span>
+                        <span
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                            autoAcceptRequests ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                              autoAcceptRequests ? 'translate-x-4.5' : 'translate-x-1'
+                            }`}
+                          />
                         </span>
-                      ) : (
-                        <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                          Corridor Clear
-                        </span>
-                      )}
+                      </button>
                     </div>
 
-                    <div className="space-y-2 overflow-y-auto max-h-[35vh] pr-1">
-                      {formattedWaitingStudents.length === 0 ? (
-                        <div className="py-8 px-4 flex flex-col items-center justify-center text-center rounded-2xl bg-white/[0.02] border border-white/5">
-                          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mb-3 shadow-inner">
-                            <CheckCircle className="w-6 h-6" />
-                          </div>
-                          <p className="text-sm font-bold text-white">All Corridor Stops Clear</p>
-                          <p className="text-xs text-slate-400 mt-1 max-w-sm leading-relaxed">
-                            No students are currently signaling for pickup along {routeData?.routeName || 'this corridor'}. Student pickup requests will alert you with audio chimes.
+                    <div className="space-y-2.5 overflow-y-auto max-h-[min(320px,38dvh)] pr-1 custom-scrollbar">
+                      {formattedWaitingStudents.length === 0 && blockedStudents.length === 0 ? (
+                        <div className="py-8 px-4 flex flex-col items-center justify-center text-center rounded-xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800">
+                          <CheckCircle className="w-6 h-6 text-emerald-500 mb-2" />
+                          <p className="text-sm font-medium text-slate-900 dark:text-white">No waiting students</p>
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 max-w-sm">
+                            Pickup requests will appear here when a student signals your bus.
                           </p>
                         </div>
                       ) : (
-                        formattedWaitingStudents.map((st) => (
-                          <div
-                            key={st.id}
-                            className="bg-white/[0.03] border border-white/10 rounded-2xl p-3 sm:p-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.05] transition-all"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <span className="text-sm font-black text-white truncate">
-                                  {st.student_name || 'Student'}
-                                </span>
-                                {st.status === 'acknowledged' && (
-                                  <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                                    Acked
-                                  </span>
+                        <>
+                          {formattedWaitingStudents.map((st) => {
+                            const uid = st.student_uid || st.studentUid || '';
+                            const isBlockingThis = blockingStudentUid === uid && uid !== '';
+                            const isPending = blockActionPendingUid === uid;
+                            const isAcknowledged = st.status === 'acknowledged';
+
+                            return (
+                              <div
+                                key={st.id}
+                                className="bg-slate-50/90 dark:bg-zinc-800/50 border border-slate-200 dark:border-zinc-700/80 rounded-xl p-3 space-y-2.5 transition-colors"
+                              >
+                                <div className="flex flex-col gap-2.5">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                        {st.student_name || 'Student'}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-slate-500 dark:text-zinc-400 flex items-center gap-1 mt-0.5 truncate">
+                                      <MapPin className="w-3 h-3 shrink-0 text-blue-500" />
+                                      <span className="truncate">{st.stop_name || 'Pickup location'}</span>
+                                      {typeof st.distance === 'number' && Number.isFinite(st.distance) && (
+                                        <span className="text-slate-400 dark:text-zinc-500 shrink-0">
+                                          · {st.distance < 1 ? `${Math.round(st.distance * 1000)}m` : `${st.distance.toFixed(1)}km`}
+                                        </span>
+                                      )}
+                                    </p>
+                                  </div>
+
+                                  <div className={`grid gap-1.5 ${isAcknowledged ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                                    {!isAcknowledged && (
+                                      <Button
+                                        size="sm"
+                                        onClick={() => handleAcknowledgeFlag(st.id)}
+                                        className="bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs h-8 px-2 rounded-lg cursor-pointer gap-1 w-full"
+                                      >
+                                        <Check className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Accept</span>
+                                      </Button>
+                                    )}
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handleDismissFlag(st.id)}
+                                      aria-label={`Reject ${st.student_name || 'student'}`}
+                                      className="bg-white hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700 font-medium text-xs h-8 px-2 rounded-lg cursor-pointer gap-1 w-full"
+                                    >
+                                      <X className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Reject</span>
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        if (isBlockingThis) {
+                                          setBlockingStudentUid(null);
+                                        } else {
+                                          setBlockingStudentUid(uid);
+                                          setSelectedBlockHours(DEFAULT_BLOCK_DURATION_HOURS);
+                                        }
+                                      }}
+                                      aria-label={`Block ${st.student_name || 'student'}`}
+                                      className="bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-300 dark:border-rose-800/60 font-medium text-xs h-8 px-2 rounded-lg cursor-pointer gap-1 w-full"
+                                    >
+                                      <Ban className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Block</span>
+                                    </Button>
+                                  </div>
+                                </div>
+
+                                {isBlockingThis && (
+                                  <div className="pt-2 border-t border-rose-200/70 dark:border-rose-900/50 flex flex-col gap-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                                        Block duration (default 3 hours)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setBlockingStudentUid(null)}
+                                        className="text-[11px] text-slate-500 hover:text-slate-700 dark:text-zinc-400 dark:hover:text-zinc-200 cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      {BLOCK_DURATION_OPTIONS.map((opt) => (
+                                        <button
+                                          key={opt.hours}
+                                          type="button"
+                                          onClick={() => setSelectedBlockHours(opt.hours)}
+                                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                                            selectedBlockHours === opt.hours
+                                              ? 'bg-rose-600 text-white border-rose-600'
+                                              : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-rose-300 dark:hover:border-rose-700'
+                                          }`}
+                                        >
+                                          {opt.shortLabel}
+                                        </button>
+                                      ))}
+                                      <Button
+                                        size="sm"
+                                        disabled={isPending}
+                                        onClick={() => void handleBlockStudent(uid, st.student_name, selectedBlockHours)}
+                                        className="ml-auto bg-rose-600 hover:bg-rose-700 text-white text-xs h-7 px-3 rounded-lg cursor-pointer"
+                                      >
+                                        {isPending ? 'Blocking...' : 'Confirm block'}
+                                      </Button>
+                                    </div>
+                                  </div>
                                 )}
                               </div>
-                              <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5 truncate">
-                                <MapPin className="w-3 h-3 shrink-0 text-blue-400" />
-                                <span>
-                                  {st.stop_name || 'Roadside Pickup'}
-                                  {typeof st.lat === 'number' && typeof st.lng === 'number'
-                                    ? ` (${st.lat.toFixed(4)}, ${st.lng.toFixed(4)})`
-                                    : ''}
-                                </span>
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {st.status !== 'acknowledged' && st.status !== 'boarded' && (
+                            );
+                          })}
+
+                          {blockedStudents.map((b) => {
+                            const isPending = blockActionPendingUid === b.student_uid;
+                            return (
+                              <div
+                                key={`blocked-${b.student_uid}`}
+                                className="bg-rose-50/85 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900/50 rounded-xl p-3 flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-semibold text-rose-950 dark:text-rose-100 truncate">
+                                      {b.studentName || b.student_uid}
+                                    </span>
+                                    <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300 bg-rose-100/90 dark:bg-rose-900/50 px-1.5 py-0.5 rounded-md shrink-0">
+                                      Blocked
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-rose-700/80 dark:text-rose-300/80 flex items-center gap-1 mt-0.5 truncate">
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    <span>{formatBlockRemaining(b.expires_at)}</span>
+                                  </p>
+                                </div>
                                 <Button
                                   size="sm"
-                                  onClick={() => handleAcknowledgeFlag(st.id)}
-                                  className="bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs h-9 px-3 rounded-xl border border-amber-400/30 cursor-pointer active:scale-95 shadow-sm"
+                                  variant="outline"
+                                  disabled={isPending}
+                                  onClick={() => void handleUnblockStudent(b.student_uid)}
+                                  className="bg-white hover:bg-rose-100/70 text-rose-700 border-rose-300 dark:bg-zinc-900 dark:hover:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800 font-medium text-xs h-8 px-3 rounded-lg cursor-pointer shrink-0 gap-1"
                                 >
-                                  Ack
+                                  <Unlock className="w-3.5 h-3.5" />
+                                  <span>{isPending ? 'Unblocking...' : 'Unblock'}</span>
                                 </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                onClick={() => handleMarkBoarded(st.id)}
-                                className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-9 px-3 rounded-xl border border-emerald-400/30 cursor-pointer active:scale-95 shadow-sm"
-                              >
-                                Boarded
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleDismissFlag(st.id)}
-                                className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs h-9 px-2.5 rounded-xl border border-white/15 cursor-pointer"
-                              >
-                                Dismiss
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleBlockStudent(st.student_uid || st.studentUid || '', st.student_name)}
-                                className="bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 font-bold text-xs h-9 px-2.5 rounded-xl border border-rose-500/30 cursor-pointer"
-                              >
-                                Block
-                              </Button>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                      {blockedStudents.length > 0 && (
-                        <div className="mt-3 pt-3 border-t border-white/10 space-y-2">
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
-                            Blocked from Queue ({blockedStudents.length})
-                          </p>
-                          {blockedStudents.map((b) => (
-                            <div key={b.student_uid} className="bg-rose-950/30 border border-rose-500/20 rounded-xl p-2.5 flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-white truncate">{b.studentName || b.student_uid}</p>
-                                <p className="text-[11px] text-rose-200/80 truncate">{b.reason}</p>
                               </div>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleUnblockStudent(b.student_uid)}
-                                className="bg-white/10 hover:bg-white/20 text-white text-xs h-8 px-2.5 rounded-lg border border-white/20 cursor-pointer shrink-0"
-                              >
-                                Unblock
-                              </Button>
-                            </div>
-                          ))}
-                        </div>
+                            );
+                          })}
+                        </>
                       )}
                     </div>
                   </div>
                 </div>
 
                 {/* Bottom Action Area */}
-                <div className="space-y-2.5 pt-3 border-t border-white/10">
-                  <div className="grid grid-cols-2 gap-3">
-                    <Button
-                      onClick={() => setIsScannerOpen(true)}
-                      className="h-14 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white rounded-2xl font-black text-base flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 active:scale-95 transition-all border border-blue-400/30 cursor-pointer"
-                    >
-                      <Scan className="w-5 h-5" />
-                      <span>Scan Pass</span>
-                    </Button>
+                <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-zinc-800">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <Button
                       onClick={() => setShowEndTripConfirm(true)}
-                      className="h-14 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white rounded-2xl font-black text-base flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 active:scale-95 transition-all border border-red-500/30 cursor-pointer"
+                      className="h-12 bg-red-600 hover:bg-red-700 text-white rounded-xl font-medium text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all cursor-pointer"
                     >
-                      <StopCircle className="w-5 h-5" />
+                      <StopCircle className="w-4 h-4" />
                       <span>End Trip</span>
+                    </Button>
+                    <Button
+                      onClick={() => setIsScannerOpen(true)}
+                      className="h-12 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-medium text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <Scan className="w-4 h-4" />
+                      <span>Scan Pass</span>
                     </Button>
                   </div>
 
                   <Button
-                    onClick={() => setTripViewMode('map')}
+                    onClick={() => {
+                      setIsFullScreenMap(true);
+                      setTripViewMode('map');
+                    }}
                     variant="outline"
-                    className="w-full h-11 bg-white/5 border-white/10 hover:bg-white/10 text-slate-300 hover:text-white font-bold text-xs rounded-xl cursor-pointer flex items-center justify-center gap-2"
+                    className="w-full h-11 bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 font-medium text-xs rounded-xl cursor-pointer flex items-center justify-center gap-2"
                   >
-                    <MapPin className="w-4 h-4 text-blue-400" />
-                    <span>Switch to Interactive Live Map View</span>
+                    <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    <span>Open Map</span>
                   </Button>
                 </div>
               </div>
             ) : (
-              /* View Mode 2: Interactive Live Map */
-              <div className="flex-1 w-full h-full min-h-[420px] relative flex flex-col">
-                <LiveTrackingDriverMap
-                  driverLocation={currentLocation}
-                  waitingStudents={formattedWaitingStudents}
-                  tripActive={true}
-                  busNumber={busData?.busNumber || busData?.bus_number}
-                  routeName={routeData?.routeName || routeData?.route_name}
-                  speed={speed}
-                  accuracy={accuracy}
-                  onQrScan={() => setIsScannerOpen(true)}
-                  onAcknowledgeStudent={handleAcknowledgeFlag}
-                  onMarkBoarded={handleMarkBoarded}
-                  isFullScreen={true}
-                  onToggleFullScreen={() => {}}
-                  showStatsOnMobile={true}
-                  primaryActionLabel="End Trip"
-                  primaryActionColor="red"
-                  onPrimaryAction={() => setShowEndTripConfirm(true)}
-                  onSwitchToCockpit={() => setTripViewMode('cockpit')}
-                />
+              /* View Mode 2: Direct Full-Screen Live Map (no intermediate view) */
+              <div className="fixed inset-0 z-[10000] p-0">
+                <div className="relative overflow-hidden h-[100dvh] w-screen rounded-none flex flex-col">
+                  <LiveTrackingDriverMap
+                    driverLocation={currentLocation}
+                    waitingStudents={formattedWaitingStudents}
+                    tripActive={true}
+                    busId={busData?.id || busData?.busId}
+                    busNumber={busData?.busNumber || busData?.bus_number}
+                    routeName={routeData?.routeName || routeData?.route_name}
+                    speed={speed}
+                    accuracy={accuracy}
+                    onQrScan={() => setIsScannerOpen(true)}
+                    onAcknowledgeStudent={handleAcknowledgeFlag}
+                    onMarkBoarded={handleMarkBoarded}
+                    isFullScreen={true}
+                    onToggleFullScreen={() => {
+                      setIsFullScreenMap(false);
+                      setTripViewMode('cockpit');
+                    }}
+                    showStatsOnMobile={true}
+                    primaryActionLabel="End Trip"
+                    primaryActionColor="red"
+                    onPrimaryAction={() => setShowEndTripConfirm(true)}
+                    onSwitchToCockpit={() => {
+                      setIsFullScreenMap(false);
+                      setTripViewMode('cockpit');
+                    }}
+                    onMapThemeChange={setDriverMapTheme}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -2083,7 +2191,7 @@ export default function DriverLiveTrackingPage() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">Assigned Route</span>
-                  <span className="text-sm font-bold text-gray-900 dark:text-white truncate max-w-[200px]">{routeData?.routeName || routeData?.route_name || 'Campus Corridor'}</span>
+                  <span className="text-sm font-bold text-gray-900 dark:text-white truncate max-w-[200px]">{routeData?.routeName || routeData?.route_name || 'Assigned route'}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">Shift</span>
@@ -2133,6 +2241,7 @@ export default function DriverLiveTrackingPage() {
         <BusPassScannerModal
           isOpen={isScannerOpen}
           onClose={() => setIsScannerOpen(false)}
+          theme={driverMapTheme}
           onScanSuccess={(result) => {
             // Toast removed as per request
           }}
@@ -2203,7 +2312,7 @@ export default function DriverLiveTrackingPage() {
               <CardContent className="p-5 space-y-5">
                 {/* BUS SELECTION */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                  <label className="text-xs font-medium text-gray-600 dark:text-gray-400 flex items-center gap-1.5">
                     <Bus className="h-4 w-4 text-emerald-600" />
                     Select Bus
                   </label>
@@ -2238,7 +2347,7 @@ export default function DriverLiveTrackingPage() {
 
                 {/* SHIFT SELECTION */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                  <label className="text-xs font-medium text-gray-600 dark:text-gray-400 flex items-center gap-1.5">
                     <Clock className="h-4 w-4 text-emerald-600" />
                     Select Shift
                   </label>

@@ -16,6 +16,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { escapeCsvCell } from "@/lib/export-helpers";
 import type { RouteConfirmationTableRow } from "@/lib/services/net-route-assignment-service";
 import { cn } from "@/lib/utils";
 import { AnimatePresence,motion } from "motion/react";
@@ -105,7 +106,7 @@ export function RouteConfirmationModal({
             row.newRoute,
             row.stops,
             row.impact
-        ].map(val => `"${String(val).replace(/"/g, '""')}"`).join(","));
+        ].map(escapeCsvCell).join(","));
 
         const csvContent = [headers.join(","), ...csvRows].join("\n");
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

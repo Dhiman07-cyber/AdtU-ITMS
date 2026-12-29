@@ -34,6 +34,68 @@ function isMatchingBusId(a?: string | null, b?: string | null): boolean {
   return cleanA === cleanB;
 }
 
+// Short-lived per-bus caches to absorb morning-rush subscribe/presence bursts
+// (e.g. 80 students connecting to one bus simultaneously). Immediately invalidated
+// whenever trip_started / trip_ended / trip_superseded / bus_location_update arrives.
+interface CachedBusActiveTrip {
+  trip: { id?: string; shift?: string | null } | null;
+  expiresAtMs: number;
+}
+const busActiveTripCache = new Map<string, CachedBusActiveTrip>();
+const busLocationSnapshotCache = new Map<string, { current: Awaited<ReturnType<typeof readCurrentTripLocation>>; expiresAtMs: number }>();
+const BUS_ACTIVE_TRIP_TTL_MS = 5_000;
+const BUS_LOCATION_SNAPSHOT_TTL_MS = 2_000;
+
+function canonicalBusKey(busId: string): string {
+  return busId.trim().toLowerCase().replace(/^bus_/, '');
+}
+
+function invalidateBusRuntimeCaches(busId?: string | null): void {
+  if (!busId) return;
+  const key = canonicalBusKey(busId);
+  busActiveTripCache.delete(key);
+  busLocationSnapshotCache.delete(key);
+}
+
+async function getCachedActiveTripShiftForBus(busId: string): Promise<{ id?: string; shift?: string | null } | null> {
+  const key = canonicalBusKey(busId);
+  const now = Date.now();
+  const cached = busActiveTripCache.get(key);
+  if (cached && now < cached.expiresAtMs) {
+    return cached.trip;
+  }
+  const supabase = getSupabaseServer();
+  const { data: activeTrip } = await supabase
+    .from('active_trips')
+    .select('id, shift')
+    .in('bus_id', getBusIdVariations(busId))
+    .eq('status', 'active')
+    .maybeSingle();
+  const trip = activeTrip ? { id: activeTrip.id, shift: activeTrip.shift } : null;
+  busActiveTripCache.set(key, { trip, expiresAtMs: now + BUS_ACTIVE_TRIP_TTL_MS });
+  if (busActiveTripCache.size > 500) {
+    const oldest = busActiveTripCache.keys().next().value;
+    if (oldest) busActiveTripCache.delete(oldest);
+  }
+  return trip;
+}
+
+async function getCachedCurrentTripLocation(busId: string): Promise<Awaited<ReturnType<typeof readCurrentTripLocation>>> {
+  const key = canonicalBusKey(busId);
+  const now = Date.now();
+  const cached = busLocationSnapshotCache.get(key);
+  if (cached && now < cached.expiresAtMs) {
+    return cached.current;
+  }
+  const current = await readCurrentTripLocation(busId);
+  busLocationSnapshotCache.set(key, { current, expiresAtMs: now + BUS_LOCATION_SNAPSHOT_TTL_MS });
+  if (busLocationSnapshotCache.size > 500) {
+    const oldest = busLocationSnapshotCache.keys().next().value;
+    if (oldest) busLocationSnapshotCache.delete(oldest);
+  }
+  return current;
+}
+
 type MessageHandler = (ws: WebSocket, session: Session, payload: any) => void | Promise<void>;
 
 const handlers = new Map<string, MessageHandler>();
@@ -162,12 +224,7 @@ handle('subscribe', async (ws, session, payload) => {
             return;
           }
 
-          const { data: activeTrip } = await supabase
-            .from('active_trips')
-            .select('id, shift')
-            .in('bus_id', getBusIdVariations(channelBusId))
-            .eq('status', 'active')
-            .maybeSingle();
+          const activeTrip = await getCachedActiveTripShiftForBus(channelBusId);
 
           if (activeTrip?.shift && !areShiftsCompatible(studentShift, activeTrip.shift)) {
             logger.warn('security_audit_shift_mismatch', {
@@ -208,16 +265,22 @@ handle('subscribe', async (ws, session, payload) => {
         logger.warn('subscribe_unauthorized_admin_mod_channel', { uid: session.uid, role: session.role, channel });
         return;
       }
+    } else if (session.role !== 'server') {
+      // Defense-in-depth default-deny for any unknown or future role
+      send(ws, { type: 'error', message: 'Not authorized to subscribe to this channel' });
+      metricsService.inc('errors');
+      logger.warn('subscribe_unauthorized_unknown_role', { uid: session.uid, role: session.role, channel });
+      return;
     }
 
     subscriptionManager.subscribe(session.socketId, channel, ws, session);
     logger.debug('subscribe', { uid: session.uid, socketId: session.socketId, channel });
     send(ws, { type: 'subscribed', channel });
 
-    // Immediate initial location push for newly subscribed clients
+    // Immediate initial location push for newly subscribed clients (cached 2s per bus)
     const busIdMatch = channel.match(/^(?:bus:|bus_location_)(.+)$/);
     if (busIdMatch) {
-      const current = await readCurrentTripLocation(busIdMatch[1]);
+      const current = await getCachedCurrentTripLocation(busIdMatch[1]);
       const shiftAllowed =
         session.role !== 'student' ||
         (Boolean(session.shift) && Boolean(current?.shift) && areShiftsCompatible(session.shift!, current!.shift!));
@@ -345,12 +408,7 @@ handle('presence', async (ws, session, payload) => {
             ws.close(4403, 'SHIFT_MISMATCH');
             return;
           }
-          const { data: trip } = await supabase
-            .from('active_trips')
-            .select('id, shift')
-            .in('bus_id', getBusIdVariations(claimedBusId))
-            .eq('status', 'active')
-            .maybeSingle();
+          const trip = await getCachedActiveTripShiftForBus(claimedBusId);
 
           if (trip?.shift && !areShiftsCompatible(data.shift, trip.shift)) {
             logger.warn('security_audit_shift_mismatch', {
@@ -394,6 +452,16 @@ handle('presence', async (ws, session, payload) => {
         metricsService.inc('errors');
         logger.warn('presence_unauthorized_bus', { uid: session.uid, role: session.role, claimedBusId });
         return;
+      }
+
+      // If a driver or student switches busId, unsubscribe all stale channels for the previous bus
+      if (session.busId && !isMatchingBusId(session.busId, claimedBusId) && (session.role === 'driver' || session.role === 'student')) {
+        for (const ch of Array.from(session.subscriptions)) {
+          const m = ch.match(/^(?:bus:|bus_location_|trip-status-|waiting_flags_|driver_wait_request_)(.+)$/);
+          if (m && isMatchingBusId(m[1], session.busId)) {
+            subscriptionManager.unsubscribe(session.socketId, ch, session);
+          }
+        }
       }
 
       sessionManager.setBusId(session.socketId, claimedBusId);
@@ -519,6 +587,51 @@ handle('broadcast', async (ws, session, payload) => {
   }
   let eventPayload = (payload.payload || {}) as Record<string, unknown>;
   let traceId: string | undefined;
+  const broadcastBusId = channel.match(/^(?:bus:|bus_location_|trip-status-|waiting_flags_)(.+)$/)?.[1];
+  if (broadcastBusId && (event === 'trip_started' || event === 'trip_ended' || event === 'trip_superseded')) {
+    invalidateBusRuntimeCaches(broadcastBusId);
+    const isHandoverStart =
+      event === 'trip_started' &&
+      (eventPayload.handover === true || eventPayload.handover === 'true') &&
+      typeof eventPayload.previousDriverId === 'string' &&
+      eventPayload.previousDriverId.trim().length > 0;
+
+    // On driver handover (trip_started with handover=true), trip_ended, or trip_superseded,
+    // explicitly revoke stale subscriptions from the outgoing / non-owning driver(s)
+    // while keeping the incoming active driver and admin/moderator observers intact.
+    if (isHandoverStart) {
+      const outgoingDriverUid = String(eventPayload.previousDriverId).trim();
+      const incomingDriverUid = typeof eventPayload.driverUid === 'string' ? eventPayload.driverUid : undefined;
+      for (const drvSession of sessionManager.getByUid(outgoingDriverUid)) {
+        if (drvSession.role !== 'driver') continue;
+        if (incomingDriverUid && outgoingDriverUid === incomingDriverUid) continue;
+        for (const ch of Array.from(drvSession.subscriptions)) {
+          const m = ch.match(/^(?:waiting_flags_|driver_wait_request_|bus:|bus_location_)(.+)$/);
+          if (m && isMatchingBusId(m[1], broadcastBusId)) {
+            subscriptionManager.unsubscribe(drvSession.socketId, ch, drvSession);
+          }
+        }
+      }
+    } else if (event === 'trip_ended' || event === 'trip_superseded') {
+      const previousDriverUid = typeof eventPayload.previousDriverId === 'string'
+        ? eventPayload.previousDriverId
+        : (event === 'trip_ended' && typeof eventPayload.driverUid === 'string' ? eventPayload.driverUid : undefined);
+      const activeDriverUid = event === 'trip_superseded' && typeof eventPayload.driverUid === 'string'
+        ? eventPayload.driverUid
+        : undefined;
+      for (const drvSession of sessionManager.getByRole('driver')) {
+        if (!drvSession.busId || !isMatchingBusId(drvSession.busId, broadcastBusId)) continue;
+        if (activeDriverUid && drvSession.uid === activeDriverUid) continue;
+        if (previousDriverUid && drvSession.uid !== previousDriverUid && event === 'trip_superseded') continue;
+        for (const ch of Array.from(drvSession.subscriptions)) {
+          const m = ch.match(/^(?:waiting_flags_|driver_wait_request_)(.+)$/);
+          if (m && isMatchingBusId(m[1], broadcastBusId)) {
+            subscriptionManager.unsubscribe(drvSession.socketId, ch, drvSession);
+          }
+        }
+      }
+    }
+  }
   if (event === 'bus_location_update') {
     const busId = channel.match(/^(?:bus:|bus_location_)(.+)$/)?.[1];
     const tripId = eventPayload.tripId;
@@ -529,6 +642,7 @@ handle('broadcast', async (ws, session, payload) => {
     if (!current || current.ownership_generation !== eventPayload.ownershipGeneration
         || Date.parse(current.fix_time) !== Date.parse(eventPayload.timestamp)
         || Date.now() - Date.parse(current.fix_time) > 30_000) return;
+    busLocationSnapshotCache.set(canonicalBusKey(busId), { current, expiresAtMs: Date.now() + BUS_LOCATION_SNAPSHOT_TTL_MS });
     eventPayload = toTripLocationEvent(current);
   }
   const timeFanout = startGpsTimer('relay_local_fanout', traceId);

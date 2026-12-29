@@ -2,6 +2,7 @@ import { withSecurity } from '@/lib/security/api-security';
 import { decryptData } from '@/lib/security/encryption.service';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import { NextResponse } from 'next/server';
 
@@ -21,8 +22,8 @@ export const GET = withSecurity(
       const startYear = parseInt(startYearStr, 10);
       const endYear = parseInt(endYearStr, 10);
 
-      if (Number.isNaN(startYear) || Number.isNaN(endYear) || startYear < 2000 || endYear <= startYear || endYear > 2100) {
-        return NextResponse.json({ error: 'Invalid startYear or endYear parameters' }, { status: 400 });
+      if (Number.isNaN(startYear) || Number.isNaN(endYear) || startYear < 2000 || endYear <= startYear || endYear > 2100 || (endYear - startYear) > 10) {
+        return NextResponse.json({ error: 'Invalid startYear or endYear parameters (maximum 10-year export window)' }, { status: 400 });
       }
 
       // This export is bounded by the explicitly requested calendar years. Academic
@@ -59,8 +60,7 @@ export const GET = withSecurity(
 
         const sanitizeFormula = (val: string): string => {
           if (!val) return '';
-          const trimmed = val.trim();
-          if (/^[=+\-@\t\r]/.test(trimmed)) {
+          if (/^[\t\r\n=+\-@]|^\s*[=+\-@]/.test(val)) {
             return `'${val}`;
           }
           return val;
@@ -69,6 +69,9 @@ export const GET = withSecurity(
         const studentId = sanitizeFormula(rawStudentId);
         const studentName = sanitizeFormula(rawStudentName);
         const offlineTransactionId = sanitizeFormula(rawOfflineTxId);
+        const safeApprovedByName = sanitizeFormula(approvedByName);
+        const safeApprovedByRole = sanitizeFormula(approvedByRole);
+        const safeApprovedByEmpId = sanitizeFormula(approvedByEmpId);
 
         return {
           paymentId: payment.payment_id,
@@ -85,9 +88,9 @@ export const GET = withSecurity(
           offlineTransactionId,
           razorpayPaymentId: payment.razorpay_payment_id || '',
           razorpayOrderId: payment.razorpay_order_id || '',
-          approvedByName,
-          approvedByRole,
-          approvedByEmpId,
+          approvedByName: safeApprovedByName,
+          approvedByRole: safeApprovedByRole,
+          approvedByEmpId: safeApprovedByEmpId,
           approvedAt: payment.approved_at || ''
         };
       });
@@ -99,7 +102,7 @@ export const GET = withSecurity(
 
     } catch (error: any) {
       console.error('Error exporting payments:', error);
-      return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 });
+      return NextResponse.json({ error: safeErrorMessage(error, 'Internal server error') }, { status: 500 });
     }
   },
   {

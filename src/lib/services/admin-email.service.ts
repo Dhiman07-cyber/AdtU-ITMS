@@ -11,6 +11,7 @@
 
 import { getUsersByRole } from '@/domains/identity';
 import { getSystemConfig } from '@/domains/admin';
+import { isOriginAllowed } from '@/lib/security/api-security';
 import { Resend, type Attachment } from 'resend';
 import nodemailer, { type Transporter } from 'nodemailer';
 
@@ -56,13 +57,23 @@ function normalizeHttpUrl(raw?: string | null): string | null {
   }
 }
 
+function sanitizeSubjectHeader(value: string): string {
+  return String(value ?? '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+}
+
 /**
  * Resolve a public, phone-reachable base URL for links inside emails.
- * Never returns localhost so recipients on mobile devices always reach a live app.
+ * Never returns localhost or unapproved attacker-supplied X-Forwarded-Host origins.
  */
 export function resolveEmailAppBaseUrl(requestOrigin?: string | null): string {
+  const normalizedReqOrigin = normalizeHttpUrl(requestOrigin);
+  const trustedReqOrigin =
+    normalizedReqOrigin && !isLocalhostUrl(normalizedReqOrigin) && isOriginAllowed(normalizedReqOrigin)
+      ? normalizedReqOrigin
+      : null;
+
   const candidates: Array<string | null | undefined> = [
-    requestOrigin,
+    trustedReqOrigin,
     process.env.NEXT_PUBLIC_APP_URL,
     process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
@@ -338,7 +349,7 @@ export async function sendStudentAddedNotification(
 
   // Generate the email HTML
   const emailHtml = generateStudentAddedEmailHtml(studentData);
-  const subject = `🎓 New Student Added: ${studentData.studentName} - By ${studentData.addedBy.name}`;
+  const subject = sanitizeSubjectHeader(`🎓 New Student Added: ${studentData.studentName} - By ${studentData.addedBy.name}`);
 
   try {
     const attachments: Attachment[] = attachment
@@ -399,6 +410,21 @@ function generateStudentAddedEmailHtml(data: StudentAddedEmailData): string {
     }
   };
 
+  const safeStudentName = escapeHtml(data.studentName);
+  const safeEnrollmentId = escapeHtml(data.enrollmentId || 'Pending Enrollment');
+  const safeStudentEmail = escapeHtml(data.studentEmail);
+  const safeStudentPhone = escapeHtml(data.studentPhone || 'Not Provided');
+  const safeFaculty = escapeHtml(data.faculty || 'N/A');
+  const safeDepartment = escapeHtml(data.department || 'N/A');
+  const safeSemester = escapeHtml(data.semester || 'N/A');
+  const safeShift = escapeHtml(data.shift);
+  const safeRouteName = escapeHtml(data.routeName);
+  const safeBusName = escapeHtml(data.busName);
+  const safePickupPoint = escapeHtml(data.pickupPoint);
+  const safeTransactionId = escapeHtml(data.transactionId);
+  const safeAddedByName = escapeHtml(data.addedBy.name);
+  const safeAddedByEmployeeId = escapeHtml(data.addedBy.employeeId || 'Staff');
+
   return `
 <!DOCTYPE html>
 <html>
@@ -430,8 +456,8 @@ function generateStudentAddedEmailHtml(data: StudentAddedEmailData): string {
         <td style="padding:30px 30px 0;text-align:center;">
           <div style="background:#0f172a;border-radius:16px;padding:25px;border:1px solid #334155;">
             <div style="font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:2px;margin-bottom:8px;">Student Name</div>
-            <div style="font-size:26px;font-weight:700;color:#fff;">${data.studentName}</div>
-            <div style="font-size:13px;color:#818cf8;margin-top:6px;font-family:monospace;">${data.enrollmentId || 'Pending Enrollment'}</div>
+            <div style="font-size:26px;font-weight:700;color:#fff;">${safeStudentName}</div>
+            <div style="font-size:13px;color:#818cf8;margin-top:6px;font-family:monospace;">${safeEnrollmentId}</div>
           </div>
         </td>
       </tr>
@@ -444,23 +470,23 @@ function generateStudentAddedEmailHtml(data: StudentAddedEmailData): string {
             <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;">
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;">Email</td>
-                <td style="padding:8px 0;text-align:right;color:#4ade80;">${data.studentEmail}</td>
+                <td style="padding:8px 0;text-align:right;color:#4ade80;">${safeStudentEmail}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Phone</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.studentPhone || 'Not Provided'}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safeStudentPhone}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Faculty</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.faculty || 'N/A'}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safeFaculty}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Department</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.department || 'N/A'}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safeDepartment}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Semester</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.semester || 'N/A'}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safeSemester}</td>
               </tr>
             </table>
           </div>
@@ -475,19 +501,19 @@ function generateStudentAddedEmailHtml(data: StudentAddedEmailData): string {
             <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;">
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;">Shift</td>
-                <td style="padding:8px 0;text-align:right;color:#fbbf24;font-weight:600;">${data.shift}</td>
+                <td style="padding:8px 0;text-align:right;color:#fbbf24;font-weight:600;">${safeShift}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Route</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.routeName}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safeRouteName}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Bus</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.busName}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safeBusName}</td>
               </tr>
               <tr>
                 <td style="padding:8px 0;color:#94a3b8;border-top:1px solid #334155;">Pickup Point</td>
-                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${data.pickupPoint}</td>
+                <td style="padding:8px 0;text-align:right;color:#fff;border-top:1px solid #334155;">${safePickupPoint}</td>
               </tr>
             </table>
           </div>
@@ -527,7 +553,7 @@ function generateStudentAddedEmailHtml(data: StudentAddedEmailData): string {
         <td style="padding:0 30px 20px;">
           <div style="background:linear-gradient(135deg,#059669 0%,#10b981 100%);border-radius:16px;padding:20px;box-shadow:0 10px 25px -5px rgba(16,185,129,0.3);">
             <div style="font-size:11px;color:rgba(255,255,255,0.7);text-transform:uppercase;letter-spacing:1px;">Payment Transaction</div>
-            <div style="font-size:10px;color:rgba(255,255,255,0.6);font-family:monospace;margin-top:6px;word-break:break-all;">${data.transactionId}</div>
+            <div style="font-size:10px;color:rgba(255,255,255,0.6);font-family:monospace;margin-top:6px;word-break:break-all;">${safeTransactionId}</div>
             <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;font-size:12px;">
               <tr>
                 <td style="color:rgba(255,255,255,0.8);">Method</td>
@@ -556,8 +582,8 @@ function generateStudentAddedEmailHtml(data: StudentAddedEmailData): string {
               <tr>
                 <td>
                   <div style="font-size:10px;color:rgba(255,255,255,0.7);text-transform:uppercase;letter-spacing:1px;">Added & Approved By</div>
-                  <div style="font-size:16px;font-weight:700;color:#fff;margin-top:4px;">${data.addedBy.name}</div>
-                  <div style="font-size:12px;color:rgba(255,255,255,0.8);margin-top:2px;">${data.addedBy.employeeId || 'Staff'}</div>
+                  <div style="font-size:16px;font-weight:700;color:#fff;margin-top:4px;">${safeAddedByName}</div>
+                  <div style="font-size:12px;color:rgba(255,255,255,0.8);margin-top:2px;">${safeAddedByEmployeeId}</div>
                 </td>
                 <td style="text-align:right;vertical-align:middle;">
                   <span style="background:rgba(255,255,255,0.2);color:#fff;padding:6px 14px;border-radius:20px;font-size:10px;font-weight:700;text-transform:uppercase;">
@@ -626,7 +652,7 @@ export async function sendApplicationRejectedNotification(
     appName,
     appBaseUrl,
   });
-  const subject = `Application Status Update: ${appName}`;
+  const subject = sanitizeSubjectHeader(`Application Status Update: ${appName}`);
 
   try {
     const result = await sendEmail({
@@ -668,7 +694,7 @@ export async function sendApplicationApprovedNotification(
     appName,
     appBaseUrl,
   });
-  const subject = `🎉 Application Approved: ${appName}`;
+  const subject = sanitizeSubjectHeader(`🎉 Application Approved: ${appName}`);
 
   try {
     const result = await sendEmail({

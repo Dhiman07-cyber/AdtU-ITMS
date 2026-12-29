@@ -1,4 +1,6 @@
+import { createAuditEvent } from '@/domains/audit';
 import { getModeratorById, updateModerator, updateModeratorPermissions } from '@/domains/identity';
+import { adminAuth } from '@/lib/firebase-admin';
 import { withSecurity } from '@/lib/security/api-security';
 import { invalidateModeratorPermissionCache } from '@/lib/security/moderator-permissions';
 import { invalidateCachedRole } from '@/lib/security/role-cache';
@@ -83,10 +85,29 @@ export const PUT = withSecurity(
                     status,
                     updatedAt: new Date().toISOString(),
                 });
+                if (status !== 'active') {
+                    await adminAuth.revokeRefreshTokens(id).catch((err: any) => {
+                        console.warn(`[moderators/permissions] revokeRefreshTokens warning for ${id}:`, err?.message);
+                    });
+                }
             }
 
             invalidateCachedRole(id);
             invalidateModeratorPermissionCache(id);
+
+            void createAuditEvent({
+                action: 'moderator_permissions_updated',
+                category: 'security',
+                severity: 'high',
+                summary: `Moderator permissions updated for ${existingMod.fullName || existingMod.name || id}`,
+                actor_id: auth.uid,
+                actor_name: auth.name || auth.email || 'Admin',
+                actor_role: 'admin',
+                target_type: 'moderator',
+                target_id: id,
+                target_name: existingMod.fullName || existingMod.name || '',
+                metadata: { status: status || existingMod.status || null },
+            });
 
             console.log(`Permissions updated for moderator ${id} by admin ${auth.uid}`);
 

@@ -7,6 +7,7 @@ import {
 } from '@/lib/payment/razorpay.service';
 import { isOriginAllowed, withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { VerifyPaymentSchema } from '@/lib/security/validation-schemas';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -152,7 +153,7 @@ export const POST = withSecurity<VerifyPaymentBody>(
         } catch (procErr: any) {
             console.error('[verify-payment] processCapturedPayment threw:', procErr?.message || procErr);
             return NextResponse.json(
-                { success: false, error: procErr?.message || 'Payment processing failed unexpectedly' },
+                { success: false, error: safeErrorMessage(procErr, 'Payment processing failed unexpectedly') },
                 { status: 500 }
             );
         }
@@ -160,7 +161,7 @@ export const POST = withSecurity<VerifyPaymentBody>(
         if (result.status === 'error') {
             console.error('[verify-payment] processCapturedPayment returned error:', result.error);
             return NextResponse.json(
-                { success: false, error: result.error || 'Failed to process payment' },
+                { success: false, error: safeErrorMessage(new Error(result.error || 'Failed to process payment'), 'Failed to process payment') },
                 { status: 500 }
             );
         }

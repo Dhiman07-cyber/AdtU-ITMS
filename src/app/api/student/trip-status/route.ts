@@ -1,4 +1,5 @@
 import { requireTransportEntitlement } from '@/lib/entitlement/require-transport-entitlement';
+import { isPickupBlockActive } from '@/lib/pickup-blocks';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { TripStatusQuerySchema } from '@/lib/security/validation-schemas';
@@ -96,12 +97,27 @@ export const GET = withSecurity(
 
         let activeWaitingFlag = null;
         let recentPickupOutcome = null;
+        let pickupBlocked: { active: true; expires_at: string | null } | null = null;
         let pickupStatus: 'available' | 'unavailable' = 'available';
         if (auth.role === 'student' && auth.uid) {
+            const db = getSupabaseServer();
+            const driverUid = snapshot.tripData.driverUid;
+            if (driverUid) {
+                const { data: blockRow } = await db
+                    .from('pickup_driver_blocks')
+                    .select('active, expires_at')
+                    .eq('driver_uid', driverUid)
+                    .eq('student_uid', auth.uid)
+                    .eq('active', true)
+                    .maybeSingle();
+                if (blockRow && isPickupBlockActive(blockRow)) {
+                    pickupBlocked = { active: true, expires_at: blockRow.expires_at ?? null };
+                }
+            }
             const flag = snapshot.activeFlagsByStudentUid?.[auth.uid];
             if (flag) {
                 try {
-                    const point = await recoverPickupPoint(getSupabaseServer(), {
+                    const point = await recoverPickupPoint(db, {
                         id: flag.id, student_uid: auth.uid, bus_id: flag.busId, trip_id: snapshot.tripData.tripId,
                     });
                     if (point) activeWaitingFlag = { id: flag.id, studentUid: flag.studentUid, status: flag.status };
@@ -120,6 +136,7 @@ export const GET = withSecurity(
             tripData: snapshot.tripData,
             activeWaitingFlag,
             recentPickupOutcome,
+            pickupBlocked,
             pickupStatus,
         });
     },

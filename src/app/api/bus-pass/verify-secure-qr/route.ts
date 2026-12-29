@@ -7,7 +7,7 @@ import { getByUid, getCachedStudentAssignment } from '@/domains/student';
 import { getTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
 import { verifyApiAuth } from '@/lib/security/api-auth';
 import { decryptQRCodeData,quickValidateQRToken } from '@/lib/security/encryption.service';
-import { checkRateLimit,createRateLimitId,RateLimits } from '@/lib/security/rate-limiter';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import {
 	resolveScannerBusId,
 	scannerBusMatchesStudent,
@@ -24,11 +24,7 @@ export async function POST(request: NextRequest) {
         if (!auth.authenticated) return auth.response;
 
         const rateLimitId = createRateLimitId(auth.uid, 'verify-secure-qr');
-        const rateCheck = checkRateLimit(
-            rateLimitId,
-            RateLimits.BUS_PASS_VERIFY.maxRequests,
-            RateLimits.BUS_PASS_VERIFY.windowMs
-        );
+        const rateCheck = await applyRateLimit(rateLimitId, RateLimits.BUS_PASS_VERIFY);
 
         if (!rateCheck.allowed) {
             return NextResponse.json(
@@ -37,11 +33,16 @@ export async function POST(request: NextRequest) {
                     message: 'Too many scan requests. Please wait.',
                     resetIn: rateCheck.resetIn,
                 },
-                { status: 429 }
+                { status: 429, headers: rateCheck.headers }
             );
         }
 
-        const body = await request.json();
+        let body: Record<string, any>;
+        try {
+            body = await request.json();
+        } catch {
+            return NextResponse.json({ status: 'invalid', message: 'Invalid JSON request body' }, { status: 400 });
+        }
         const { secureToken, scannerBusId: inputScannerBusId } = body;
 
         if (typeof secureToken !== 'string' || !secureToken.trim() || secureToken.length > 2048) {
@@ -50,6 +51,10 @@ export async function POST(request: NextRequest) {
                 { status: 400 }
             );
         }
+
+        // H-7 FIX: Validate scanner context against caller input BEFORE cached bus resolution
+        const scannerDenied = await validateStudentScannerContext(auth, inputScannerBusId);
+        if (scannerDenied) return scannerDenied;
 
         // 1. Resolve operating bus and active trip context with L1 15-second burst caching
         const {
@@ -62,9 +67,6 @@ export async function POST(request: NextRequest) {
         let activeTripId: string | null = resolvedActiveTripId;
         let isTripStale = resolvedTripStale;
         let tripShift: string | null = resolvedTripShift;
-
-        const scannerDenied = await validateStudentScannerContext(auth, scannerBusId);
-        if (scannerDenied) return scannerDenied;
 
         // Verify HMAC signature to prevent logging unreadable camera frames / noise
         if (!quickValidateQRToken(secureToken)) {

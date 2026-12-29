@@ -7,7 +7,7 @@ import { useAuth } from '@/contexts/auth-context';
 import { UserNotificationView } from '@/lib/notifications/types';
 import { authApiFetch } from '@/lib/secure-api-client';
 import { usePathname } from 'next/navigation';
-import { createContext,ReactNode,useContext,useEffect,useRef,useState } from 'react';
+import { createContext,ReactNode,useCallback,useContext,useEffect,useRef,useState } from 'react';
 
 // ============================================================================
 // CONSTANTS
@@ -152,7 +152,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         };
     }, []);
 
-    const markAsRead = async (notificationId: string) => {
+    const markAsRead = useCallback(async (notificationId: string) => {
         if (!currentUser) return;
         try {
             const res = await authApiFetch(currentUser, `/api/notifications/${notificationId}/read`, {
@@ -160,26 +160,44 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             });
             if (!res.ok) throw new Error('Failed to mark as read');
 
+            let decremented = false;
             setNotifications(prev =>
-                prev.map(n => n.id === notificationId ? { ...n, isRead: true } : n)
+                prev.map(n => {
+                    if (n.id === notificationId) {
+                        if (!n.isRead) decremented = true;
+                        return { ...n, isRead: true };
+                    }
+                    return n;
+                })
             );
-            setUnreadCount(prev => Math.max(0, prev - 1));
+            if (decremented) {
+                setUnreadCount(prev => Math.max(0, prev - 1));
+            }
         } catch (error) {
             console.error('Error marking as read:', error);
             throw error;
         }
-    };
+    }, [currentUser]);
 
-    const markAllAsRead = async (notificationIds: string[]) => {
+    const markAllAsRead = useCallback(async (notificationIds: string[]) => {
         if (!currentUser || notificationIds.length === 0) return;
+        const idSet = new Set(notificationIds);
+        let rollbackNotifications: UserNotificationView[] | null = null;
+        let newlyMarkedCount = 0;
+
+        setNotifications(prev => {
+            rollbackNotifications = prev;
+            return prev.map(n => {
+                if (idSet.has(n.id) && !n.isRead) {
+                    newlyMarkedCount += 1;
+                    return { ...n, isRead: true };
+                }
+                return n;
+            });
+        });
+        setUnreadCount(prev => Math.max(0, prev - newlyMarkedCount));
+
         try {
-            setNotifications(prev =>
-                prev.map(n => notificationIds.includes(n.id) ? { ...n, isRead: true } : n)
-            );
-
-            const affectedNotifications = notifications.filter(n => notificationIds.includes(n.id) && !n.isRead);
-            const adjustment = affectedNotifications.length;
-
             const res = await authApiFetch(currentUser, '/api/notifications/mark-all-read', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -188,22 +206,29 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
             if (!res.ok) {
                 // Fallback to individual requests if batch endpoint fails
-                const promises = notificationIds.map(id =>
-                    authApiFetch(currentUser, `/api/notifications/${id}/read`, {
-                        method: 'POST',
-                    })
+                const results = await Promise.all(
+                    notificationIds.map(id =>
+                        authApiFetch(currentUser, `/api/notifications/${id}/read`, {
+                            method: 'POST',
+                        })
+                    )
                 );
-                await Promise.all(promises);
+                if (results.some(r => !r.ok)) {
+                    throw new Error('Failed to mark all notifications as read');
+                }
             }
-
-            setUnreadCount(prev => Math.max(0, prev - adjustment));
         } catch (error) {
+            // Roll back optimistic state on failure so unread indicator stays truthful
+            if (rollbackNotifications) {
+                setNotifications(rollbackNotifications);
+                setUnreadCount(prev => prev + newlyMarkedCount);
+            }
             console.error('Error marking all as read:', error);
             throw error;
         }
-    };
+    }, [currentUser]);
 
-    const deleteGlobally = async (notificationId: string) => {
+    const deleteGlobally = useCallback(async (notificationId: string) => {
         if (!currentUser || !userData) return;
         try {
             const res = await authApiFetch(currentUser, `/api/notifications/${notificationId}`, {
@@ -216,13 +241,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             console.error('Error deleting globally:', error);
             throw error;
         }
-    };
+    }, [currentUser, userData]);
 
-    const editNotification = async (notificationId: string, updates: { title?: string, content: string, metadata?: any }) => {
+    const editNotification = useCallback(async (notificationId: string, updates: { title?: string, content: string, metadata?: any }) => {
         if (!currentUser || !userData) return;
         try {
             const res = await authApiFetch(currentUser, `/api/notifications/${notificationId}`, {
                 method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(updates),
             });
             if (!res.ok) throw new Error('Failed to edit notification');
@@ -232,11 +258,11 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             console.error('Error editing notification:', error);
             throw error;
         }
-    };
+    }, [currentUser, userData]);
 
-    const refresh = () => {
+    const refresh = useCallback(() => {
         setRefreshTrigger(prev => prev + 1);
-    };
+    }, []);
 
     return (
         <NotificationContext.Provider value={{

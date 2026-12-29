@@ -20,13 +20,15 @@
  *  - metadata?: any
  */
 
-import { getAllDrivers,getAllStudents,getStudentsByBusIds,getStudentsByRouteIds,getStudentsByShift,getUsersByRole,getValidFcmTokensForUsers } from '@/domains/identity';
+import { getAllDrivers,getAllStudents,getDriverById,getStudentsByBusIds,getStudentsByRouteIds,getStudentsByShift,getUsersByRole,getValidFcmTokensForUsers } from '@/domains/identity';
+import { deleteToken, hashToken } from '@/domains/identity/repositories/fcm-token.repository.pg';
 import { pgInsertNotification } from '@/domains/notification/repositories/notification.repository.pg';
 import { adminMessaging } from '@/lib/firebase-admin';
 import { NotificationType,TargetType,UserRole } from '@/lib/notifications/types';
 import { withSecurity } from '@/lib/security/api-security';
 import { safeErrorMessage } from '@/lib/security/safe-error';
 import { NotificationCreateSchema } from '@/lib/security/validation-schemas';
+import { getSupabaseServer } from '@/lib/supabase-server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -221,7 +223,13 @@ async function sendFCMNotifications(
   try {
     // Get FCM tokens from PostgreSQL
     const tokenRecords = await getValidFcmTokensForUsers(recipientIds);
-    const fcmTokens = tokenRecords.map(t => t.token);
+    const tokenOwnerMap = new Map<string, string>();
+    const fcmTokens: string[] = [];
+    for (const record of tokenRecords) {
+      if (!record.token || tokenOwnerMap.has(record.token)) continue;
+      tokenOwnerMap.set(record.token, record.studentId);
+      fcmTokens.push(record.token);
+    }
 
     if (fcmTokens.length === 0) {
       console.log('No FCM tokens found for notification recipients');
@@ -261,6 +269,7 @@ async function sendFCMNotifications(
 
     let totalSent = 0;
     let totalFailed = 0;
+    const deadTokensToPrune: Array<{ userId: string; token: string }> = [];
 
     // FCM multicast limited to 500 tokens per call
     const BATCH = 500;
@@ -273,13 +282,36 @@ async function sendFCMNotifications(
         });
         totalSent += result.successCount;
         totalFailed += result.failureCount;
+
+        result.responses.forEach((resp, idx) => {
+          if (!resp.success) {
+            const errCode = resp.error?.code;
+            if (
+              errCode === 'messaging/registration-token-not-registered' ||
+              errCode === 'messaging/invalid-registration-token'
+            ) {
+              const deadToken = chunk[idx];
+              const userId = tokenOwnerMap.get(deadToken);
+              if (userId) deadTokensToPrune.push({ userId, token: deadToken });
+            }
+          }
+        });
       } catch (err) {
         console.error('FCM batch send error:', err);
         totalFailed += chunk.length;
       }
     }
 
-    console.log(`FCM: ${totalSent} sent, ${totalFailed} failed (${fcmTokens.length} tokens)`);
+    // Prune dead tokens in bounded parallel chunks so stale tokens don't waste quota
+    for (let i = 0; i < deadTokensToPrune.length; i += 25) {
+      await Promise.allSettled(
+        deadTokensToPrune.slice(i, i + 25).map(({ userId, token }) =>
+          deleteToken(userId, hashToken(token))
+        )
+      );
+    }
+
+    console.log(`FCM: ${totalSent} sent, ${totalFailed} failed, ${deadTokensToPrune.length} dead pruned (${fcmTokens.length} tokens)`);
     return { sent: totalSent, failed: totalFailed };
   } catch (error) {
     console.error('Error sending FCM notifications:', error);
@@ -305,22 +337,116 @@ export const POST = withSecurity(
         targetUserIds,
         expiryAt,
         sendToAllRoles,
+        idempotencyKey,
       } = body as z.infer<typeof NotificationCreateSchema>;
 
-      // 4. Permission check
+      // 4. Permission & ownership checks
       const senderRole = auth.role as UserRole;
+      if (senderRole === 'moderator' && targetRole === 'admin' && targetType !== 'all_users') {
+        return NextResponse.json(
+          { success: false, error: 'Moderators cannot directly target admins (admins receive a copy automatically)' },
+          { status: 403 }
+        );
+      }
+
       if (senderRole === 'driver') {
-        if (targetType === 'all_users') {
+        if (targetType === 'all_users' || targetType === 'shift_based' || targetType === 'all_role' || sendToAllRoles) {
           return NextResponse.json(
-            { success: false, error: 'Drivers can only send to students' },
+            { success: false, error: 'Drivers can only send notifications to students on their assigned bus or route' },
             { status: 403 }
           );
         }
-        if (targetType === 'all_role' && targetRole && targetRole !== 'student') {
-          return NextResponse.json(
-            { success: false, error: 'Drivers can only send to students' },
-            { status: 403 }
+
+        // Resolve driver's authorized bus/route set once (assigned profile + active trip, fail closed).
+        const supabase = getSupabaseServer();
+        const [driverProfile, activeTripRes] = await Promise.all([
+          getDriverById(auth.uid).catch(() => null),
+          supabase
+            .from('active_trips')
+            .select('bus_id, route_id')
+            .eq('driver_id', auth.uid)
+            .eq('status', 'active')
+            .maybeSingle(),
+        ]);
+
+        const allowedBuses = new Set<string>(
+          [
+            (driverProfile as any)?.busId,
+            (driverProfile as any)?.bus_id,
+            (driverProfile as any)?.assignedBusId,
+            activeTripRes.data?.bus_id,
+          ].filter(Boolean)
+        );
+        const allowedRoutes = new Set<string>(
+          [
+            (driverProfile as any)?.routeId,
+            (driverProfile as any)?.route_id,
+            (driverProfile as any)?.assignedRouteId,
+            activeTripRes.data?.route_id,
+          ].filter(Boolean)
+        );
+
+        if (targetType === 'bus_based') {
+          if (!targetBusIds?.length || allowedBuses.size === 0 || targetBusIds.some(b => !allowedBuses.has(b))) {
+            return NextResponse.json(
+              { success: false, error: 'Drivers can only send notifications to their assigned bus' },
+              { status: 403 }
+            );
+          }
+        }
+
+        if (targetType === 'route_based') {
+          if (!targetRouteIds?.length || allowedRoutes.size === 0 || targetRouteIds.some(r => !allowedRoutes.has(r))) {
+            return NextResponse.json(
+              { success: false, error: 'Drivers can only send notifications to their assigned route' },
+              { status: 403 }
+            );
+          }
+        }
+
+        // Drivers targeting specific_users may ONLY target students assigned to their own bus or route
+        if (targetType === 'specific_users') {
+          if (!targetUserIds?.length || (allowedBuses.size === 0 && allowedRoutes.size === 0)) {
+            return NextResponse.json(
+              { success: false, error: 'Drivers can only send notifications to students on their assigned bus or route' },
+              { status: 403 }
+            );
+          }
+          const [{ data: nonStudents }, { data: targetStudents, error: targetErr }] = await Promise.all([
+            supabase
+              .from('users')
+              .select('uid')
+              .in('uid', targetUserIds)
+              .neq('role', 'student')
+              .limit(1),
+            supabase
+              .from('student_profiles')
+              .select('uid, bus_id, route_id')
+              .in('uid', targetUserIds),
+          ]);
+          if (nonStudents && nonStudents.length > 0) {
+            return NextResponse.json(
+              { success: false, error: 'Drivers can only send notifications to students' },
+              { status: 403 }
+            );
+          }
+          if (targetErr || !targetStudents || targetStudents.length !== new Set(targetUserIds).size) {
+            return NextResponse.json(
+              { success: false, error: 'Drivers can only send notifications to valid students on their assigned bus or route' },
+              { status: 403 }
+            );
+          }
+          const outOfScope = targetStudents.some(
+            (s: any) =>
+              !(s.bus_id && allowedBuses.has(s.bus_id)) &&
+              !(s.route_id && allowedRoutes.has(s.route_id))
           );
+          if (outOfScope) {
+            return NextResponse.json(
+              { success: false, error: 'Drivers can only send notifications to students on their assigned bus or route' },
+              { status: 403 }
+            );
+          }
         }
       }
 
@@ -364,6 +490,11 @@ export const POST = withSecurity(
         userRole: senderRole,
       };
 
+      const validExpiryIso =
+        typeof expiryAt === 'number' && Number.isFinite(expiryAt) && expiryAt > Date.now()
+          ? new Date(expiryAt).toISOString()
+          : undefined;
+
       const notificationData = {
         title: title.trim(),
         content: content.trim(),
@@ -371,16 +502,16 @@ export const POST = withSecurity(
         sender: sender as any,
         target: target as any,
         recipientIds: allRecipientIds,
+        autoInjectedRecipientIds: filteredAutoInjectedIds,
         readByUserIds: [auth.uid],
         hiddenForUserIds: [],
-        expiresAt: (expiryAt && typeof expiryAt === 'number')
-          ? new Date(expiryAt).toISOString()
-          : undefined,
+        expiresAt: validExpiryIso,
         metadata: {
           ...(((target as Record<string, any>).roleFilter) && { roleFilter: (target as Record<string, any>).roleFilter }),
           ...(((target as Record<string, any>).shift) && { shift: (target as Record<string, any>).shift }),
           ...(((target as Record<string, any>).busIds) && { busIds: (target as Record<string, any>).busIds }),
           ...(((target as Record<string, any>).routeIds) && { routeIds: (target as Record<string, any>).routeIds }),
+          ...(idempotencyKey && { idempotencyKey }),
         } as Record<string, any> | undefined,
       };
 

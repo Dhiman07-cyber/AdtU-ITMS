@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from '@/components/ui/button';
+import * as Sentry from '@sentry/nextjs';
 import { AlertTriangle,RefreshCw } from 'lucide-react';
 import { Component,ErrorInfo,ReactNode } from 'react';
 
@@ -38,7 +39,9 @@ class ErrorBoundary extends Component<Props, State> {
       errorInfo
     });
 
-    // Log to error tracking service here (e.g., Sentry)
+    Sentry.captureException(error, {
+      extra: { componentStack: errorInfo?.componentStack },
+    });
   }
 
   handleReset = () => {

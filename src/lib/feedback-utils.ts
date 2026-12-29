@@ -84,6 +84,18 @@ export async function addFeedback(entry: FeedbackEntry): Promise<void> {
  * Mark feedback as read/unread or delete
  * This replaces the monolithic writeFeedback
  */
+export async function getFeedbackById(id: string): Promise<FeedbackEntry | null> {
+  if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
+  try {
+    const snap = await db.collection(COLLECTION).doc(id).get();
+    if (!snap.exists) return null;
+    return snap.data() as FeedbackEntry;
+  } catch (error) {
+    console.error('Error fetching feedback by ID:', error);
+    return null;
+  }
+}
+
 export async function updateFeedback(id: string, updates: Partial<FeedbackEntry>): Promise<void> {
   try {
     await db.collection(COLLECTION).doc(id).update(updates);

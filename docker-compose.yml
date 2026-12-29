@@ -2,11 +2,9 @@ services:
   redis:
     container_name: itms-redis
     image: redis:7.2-alpine
-    command: redis-server --save 60 1 --loglevel notice
+    command: redis-server --save "" --appendonly no --loglevel notice
     ports:
       - "127.0.0.1:6379:6379"
-    volumes:
-      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -17,6 +15,23 @@ services:
       resources:
         limits:
           memory: 512M
+    networks:
+      - itms
+
+  pickup-redis:
+    container_name: itms-pickup-redis
+    image: redis:7.2-alpine
+    command: redis-server --save "" --appendonly no --maxmemory 128mb --maxmemory-policy volatile-ttl --loglevel notice
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 192M
     networks:
       - itms
 
@@ -37,6 +52,8 @@ services:
       - HEALTH_PORT=9090
       - LOG_LEVEL=info
       - REDIS_URL=redis://redis:6379
+      - TRIP_MAINTENANCE_ORIGIN=http://nextjs:3000
+      - WS_TRUSTED_PROXY_IPS=${WS_TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
     env_file:
       - .env
     depends_on:
@@ -87,6 +104,7 @@ services:
       - PORT=3000
       - HOSTNAME=0.0.0.0
       - REDIS_URL=redis://redis:6379
+      - PICKUP_REDIS_URL=redis://pickup-redis:6379
       # The WebSocket transport (emitEvent -> WebSocketTransport) runs inside the
       # Next.js container and must reach the WS server. Use the Docker service name
       # (ws1), not 127.0.0.1, since the container's loopback does not expose the
@@ -178,7 +196,7 @@ services:
       - "127.0.0.1:3002:3000"
     environment:
       - GF_SECURITY_ADMIN_USER=${GF_ADMIN_USER:-admin}
-      - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:?GF_ADMIN_PASSWORD must be set in .env}
       - GF_USERS_ALLOW_SIGN_UP=false
     volumes:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro

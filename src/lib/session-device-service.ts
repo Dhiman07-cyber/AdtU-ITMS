@@ -1,4 +1,4 @@
-import { getCrypto } from '@/lib/security/random-id';
+import { createRandomId } from '@/lib/security/random-id';
 
 /**
  * Session Device Service
@@ -21,16 +21,7 @@ export function getOrCreateDeviceId(): string {
     let deviceId = localStorage.getItem(STORAGE_KEY);
 
     if (!deviceId) {
-        const cryptoObj = getCrypto();
-        if (cryptoObj?.randomUUID) {
-            deviceId = cryptoObj.randomUUID();
-        } else if (cryptoObj?.getRandomValues) {
-            const array = new Uint8Array(16);
-            cryptoObj.getRandomValues(array);
-            deviceId = Array.from(array, byte => byte.toString(16).padStart(2, '0')).join('');
-        } else {
-            deviceId = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
-        }
+        deviceId = createRandomId();
         localStorage.setItem(STORAGE_KEY, deviceId);
     }
 

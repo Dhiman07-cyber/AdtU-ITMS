@@ -220,8 +220,10 @@ export function verifyCronSecret(request: NextRequest): boolean {
 
     if (authHeader?.startsWith('Bearer ')) {
         const providedToken = authHeader.substring(7);
-        if (providedToken.length === cronSecret.length &&
-            crypto.timingSafeEqual(Buffer.from(providedToken), Buffer.from(cronSecret))) {
+        const providedBuf = Buffer.from(providedToken, 'utf8');
+        const expectedBuf = Buffer.from(cronSecret, 'utf8');
+        if (providedBuf.length === expectedBuf.length &&
+            crypto.timingSafeEqual(providedBuf, expectedBuf)) {
             return true;
         }
     }

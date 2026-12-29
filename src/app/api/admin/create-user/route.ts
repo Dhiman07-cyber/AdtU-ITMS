@@ -2,7 +2,7 @@ import { createAuditEvent } from '@/domains/audit';
 import { getBusById, incrementBusCapacity, invalidateBusCache } from '@/domains/fleet';
 import { invalidateCapacityCache } from '@/domains/fleet/services/capacity-cache';
 import { invalidateStudentAssignmentCache } from '@/domains/student';
-import { createAdmin,createDriver,createModerator,createStudent,createUser,getStudentById } from '@/domains/identity';
+import { createAdmin,createDriver,createModerator,createStudent,createUser,getStudentById,getUserById } from '@/domains/identity';
 import { resolveAcademicPolicyRevision, resolveCurrentAcademicPolicyRevision } from '@/domains/calendar/services/academic-policy.service';
 import * as routeService from '@/domains/route';
 import { sendBusFullAlert } from '@/lib/busCapacityService';
@@ -24,7 +24,7 @@ import { generateOfflinePaymentId } from '@/lib/types/payment';
 import { createAuthoritativeFeeSnapshot } from '@/lib/payment/fee-snapshot';
 import { computeBlockDatesFromValidUntil } from '@/lib/utils/deadline-computation';
 import { calculateValidUntilDate } from '@/lib/utils/date-utils';
-import { normalizeShift } from '@/lib/utils/shift-utils';
+import { isStudentBusShiftCompatible, isValidStudentShift, normalizeShift } from '@/lib/utils/shift-utils';
 import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -131,14 +131,27 @@ export const POST = withSecurity<CreateUserBody>(
         const final_stop_name = stop_name || body.stop_name || body.stop_name || pickupPoint || '';
         const finalDuration = durationYears || (typeof sessionDuration === 'string' ? parseInt(sessionDuration) : sessionDuration) || 1;
 
-        // 2. Auth management
+        // 2. Auth management — C-1 FIX: Never overwrite an existing account's role or profile via create-user.
         let uid: string;
         let authUserCreated = false;
         try {
             const userRecord = await adminAuth.getUserByEmail(email);
             uid = userRecord.uid;
+            const existingPgUser = await getUserById(uid);
+            if (existingPgUser) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: `An account with email ${email} already exists (${existingPgUser.role}). Use the update/edit workflow instead.`,
+                    },
+                    { status: 409 }
+                );
+            }
             await adminAuth.setCustomUserClaims(uid, { role });
-        } catch {
+        } catch (lookupErr: any) {
+            if (lookupErr?.code && lookupErr.code !== 'auth/user-not-found') {
+                throw lookupErr;
+            }
             const userRecord = await adminAuth.createUser({ email, emailVerified: true });
             uid = userRecord.uid;
             await adminAuth.setCustomUserClaims(uid, { role });
@@ -164,6 +177,23 @@ export const POST = withSecurity<CreateUserBody>(
         try {
 
         if (role === 'student') {
+            const normalizedStudentShift = normalizeShift(shift);
+            if (!normalizedStudentShift || !isValidStudentShift(normalizedStudentShift)) {
+                return await rejectStudentSetup({ success: false, error: 'A valid student shift (Morning or Evening) is required.' }, 400);
+            }
+            const resolvedStudentBusId = busId || (routeId ? routeId.replace('route_', 'bus_') : '');
+            if (resolvedStudentBusId) {
+                const targetBus = await getBusById(resolvedStudentBusId).catch(() => null);
+                if (!targetBus) {
+                    return await rejectStudentSetup({ success: false, error: `Selected bus (${resolvedStudentBusId}) was not found.` }, 404);
+                }
+                if (!isStudentBusShiftCompatible(normalizedStudentShift, targetBus.shift || 'Both')) {
+                    return await rejectStudentSetup({
+                        success: false,
+                        error: `Bus ${targetBus.busNumber || resolvedStudentBusId} operates in ${targetBus.shift || 'Both'} shift and cannot serve a ${normalizedStudentShift} shift student.`,
+                    }, 409);
+                }
+            }
             const requestedCycle = Number(sessionStartYear);
             const academicPolicy = Number.isInteger(requestedCycle) && requestedCycle >= 2000 && requestedCycle <= 2200
                 ? await resolveAcademicPolicyRevision(requestedCycle).catch(() => null)
@@ -214,7 +244,7 @@ export const POST = withSecurity<CreateUserBody>(
                 sessionEndYear: finalSessionEndYear, sessionStartYear: authoritativeStartYear,
                 academicPolicyRevisionId: academicPolicy.id,
                 academicPolicySnapshot: academicPolicy.policy,
-                shift: normalizeShift(shift), status: 'active', stop_name: final_stop_name,
+                shift: normalizedStudentShift, status: 'active', stop_name: final_stop_name,
                 uid, updatedAt: now, validUntil: finalValidUntil,
                 softBlock: blockDates.softBlock, hardBlock: blockDates.hardBlock,
                 paymentAmount: totalAmount, paid_on: now,
@@ -296,10 +326,13 @@ export const POST = withSecurity<CreateUserBody>(
                     await invalidateStudentAssignmentCache(uid).catch(() => {});
                 } catch (pgErr: any) {
                     if (enforceCapacity) {
-                        // Roll back student profile & user when a moderator hits a full bus or invalid busId
+                        // Roll back student profile, user, and newly created Auth user when a moderator hits a full bus
                         const { deleteStudent, deleteUser } = await import('@/domains/identity');
                         await deleteStudent(uid).catch(() => {});
                         await deleteUser(uid).catch(() => {});
+                        if (authUserCreated) {
+                            await adminAuth.deleteUser(uid).catch(() => {});
+                        }
                         return NextResponse.json(
                             { success: false, error: pgErr?.message || 'Selected bus is at full capacity or invalid.' },
                             { status: 409 }
@@ -358,9 +391,10 @@ export const POST = withSecurity<CreateUserBody>(
                             const pdfBuffer = paymentId
                                 ? await generateReceiptPdf(paymentId).catch(() => null)
                                 : null;
+                            const safeFileStem = `${name}_${paymentId}`.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 80);
                             await sendStudentAddedNotification(
                                 adminRecipients, emailData,
-                                pdfBuffer ? { content: pdfBuffer, filename: `Receipt_${name.replace(/\s+/g, '_')}_${paymentId}.pdf` } : undefined
+                                pdfBuffer ? { content: pdfBuffer, filename: `Receipt_${safeFileStem}.pdf` } : undefined
                             );
                         }
                     } catch (e) { console.error('Notification error:', e); }
@@ -432,7 +466,35 @@ export const POST = withSecurity<CreateUserBody>(
             }
         }
 
+        // H-1 FIX: Remove any pre-existing unauth_users row so daily cleanup never deletes this provisioned user's Firebase Auth account
+        try {
+            const { deleteUnauthUser } = await import('@/domains/identity');
+            await deleteUnauthUser(uid);
+        } catch {
+            // Non-fatal if no unauth_users record existed
+        }
+
         invalidateCachedRole(uid);
+
+        void createAuditEvent({
+            action: `${role}_created`,
+            category: 'additions',
+            severity: role === 'admin' || role === 'moderator' ? 'high' : 'low',
+            summary: `Created ${role} account for ${name} (${email})`,
+            actor_id: currentUserUid,
+            actor_name: currentUserName,
+            actor_role: currentUserRole as any,
+            target_type: role,
+            target_id: uid,
+            target_name: name,
+            metadata: {
+                email,
+                role,
+                busId: busId || null,
+                routeId: routeId || null,
+                ...(opId ? { operationId: opId } : {}),
+            },
+        });
 
         return NextResponse.json({
             success: true,

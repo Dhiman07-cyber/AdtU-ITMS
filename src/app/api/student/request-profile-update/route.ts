@@ -1,4 +1,5 @@
 import { getById, update } from '@/domains/student';
+import { extractPublicId, isProjectCloudinaryUrl, isUserOwnedPublicId } from '@/lib/cloudinary-server';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { RequestProfileUpdateSchema } from '@/lib/security/validation-schemas';
@@ -14,6 +15,23 @@ export const POST = withSecurity(
     async (request, { auth, body }) => {
         const { newImageUrl, fullName } = body as any;
         const studentUid = auth.uid;
+
+        // C-3 FIX: Restrict newImageUrl strictly to this project's Cloudinary & owned by the requesting student
+        if (newImageUrl) {
+            if (!isProjectCloudinaryUrl(newImageUrl)) {
+                return NextResponse.json(
+                    { error: 'Profile image must be uploaded through the application image uploader.' },
+                    { status: 400 }
+                );
+            }
+            const publicId = extractPublicId(newImageUrl);
+            if (!publicId || !isUserOwnedPublicId(publicId, studentUid)) {
+                return NextResponse.json(
+                    { error: 'Forbidden: referenced image does not belong to your account.' },
+                    { status: 403 }
+                );
+            }
+        }
 
         // Check if the student record exists in PostgreSQL
         const student = await getById(studentUid);

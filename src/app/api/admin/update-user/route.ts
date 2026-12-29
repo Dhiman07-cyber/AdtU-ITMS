@@ -28,7 +28,7 @@ export const POST = withSecurity(
         // entitlement, capacity, or financial state. Only admins can.
         const SENSITIVE_FIELDS = [
             'validUntil', 'status', 'sessionStartYear', 'sessionEndYear',
-            'durationYears', 'paymentAmount', 'paid_on', 'softBlock', 'hardBlock',
+            'durationYears', 'sessionDuration', 'paymentAmount', 'paid_on', 'softBlock', 'hardBlock',
             'role', 'busId', 'routeId', 'shift', 'seatReleasedAt',
             'softBlockedAt', 'hardDeleteScheduledAt', 'approvedBy', 'approvedById',
         ];
@@ -126,6 +126,12 @@ export const POST = withSecurity(
                 return NextResponse.json({
                     success: false,
                     error: 'This student’s seat was released. Reactivate via the renewal or seat allocation workflow.'
+                }, { status: 409 });
+            }
+            if (/SHIFT_MISMATCH/i.test(error?.message || '')) {
+                return NextResponse.json({
+                    success: false,
+                    error: 'Assigned bus does not operate in the requested student shift'
                 }, { status: 409 });
             }
             // Moving a student onto a full bus is refused (compensations above

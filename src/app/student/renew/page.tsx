@@ -109,11 +109,25 @@ export default function StudentRenewalPage() {
   const [deadlineConfigError, setDeadlineConfigError] = useState(false);
   const [retryingRenewalData, setRetryingRenewalData] = useState(false);
 
+  const getStudentCycleStartYear = (student: any): number | null => {
+    const raw = student?.sessionEndYear ?? student?.session_end_year;
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2200) {
+      return parsed;
+    }
+    const validUntil = parseFirestoreDate(student?.validUntil ?? student?.valid_until);
+    if (validUntil && !Number.isNaN(validUntil.getTime())) {
+      const year = validUntil.getFullYear();
+      if (year >= 2000 && year <= 2200) return year;
+    }
+    return null;
+  };
+
   // Fetch deadline config (stale-while-revalidate via session cache)
   const fetchDeadlineConfig = async () => {
     setDeadlineConfigError(false);
-    const cycleStartYear = Number(studentData?.sessionEndYear);
-    if (!Number.isInteger(cycleStartYear) || cycleStartYear < 2000 || cycleStartYear > 2200) {
+    const cycleStartYear = getStudentCycleStartYear(studentData);
+    if (!cycleStartYear) {
       setDeadlineConfig(null);
       setDeadlineConfigError(true);
       return;
@@ -147,8 +161,8 @@ export default function StudentRenewalPage() {
 
   // Resolve fees for the exact renewal cycle; do not reuse a cached global fee.
   const fetchBusFee = async () => {
-    const cycleStartYear = Number(studentData?.sessionEndYear);
-    if (!Number.isInteger(cycleStartYear) || cycleStartYear < 2000 || cycleStartYear > 2200) {
+    const cycleStartYear = getStudentCycleStartYear(studentData);
+    if (!cycleStartYear) {
       setBaseFee(0);
       setFeeError(true);
       setLoadingFee(false);
@@ -180,9 +194,11 @@ export default function StudentRenewalPage() {
     }
   };
 
+  const resolvedCycleStartYear = getStudentCycleStartYear(studentData);
   useEffect(() => {
+    if (!resolvedCycleStartYear) return;
     void Promise.all([fetchDeadlineConfig(), fetchBusFee()]);
-  }, [studentData?.sessionEndYear]);
+  }, [resolvedCycleStartYear]);
 
   const handleRetryRenewalData = async () => {
     setRetryingRenewalData(true);
@@ -281,11 +297,12 @@ export default function StudentRenewalPage() {
     fetchTransactions();
   }, [currentUser, activeTab]);
 
-  // Calculate session info - FIXED: Calculate from existing session, not current year
+  // Calculate session info synchronously via useMemo (no extra render lag / error flash)
+  // Note: sessionInfo is already declared above via useState; we sync it cleanly whenever inputs change.
   useEffect(() => {
     if (selectedDuration && studentData && baseFee) {
-      const baseYear = Number(studentData.sessionEndYear);
-      if (!Number.isInteger(baseYear) || baseYear < 2000 || baseYear > 2200) {
+      const baseYear = getStudentCycleStartYear(studentData);
+      if (!baseYear) {
         setSessionInfo(null);
         return;
       }
@@ -467,7 +484,7 @@ export default function StudentRenewalPage() {
       />
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-20">
         {/* Main Content Grid */}
-        {loadingStudent || loadingFee ? (
+        {loadingStudent ? (
           <div className="grid lg:grid-cols-[340px_1fr] gap-6 lg:gap-8 items-start animate-pulse">
             <Card className="h-96 bg-white dark:bg-gray-900 rounded-[2rem] border border-gray-200 dark:border-white/10 p-6 flex flex-col items-center justify-center space-y-4">
               <div className="w-20 h-20 rounded-full bg-slate-200 dark:bg-white/10" />
@@ -823,29 +840,46 @@ export default function StudentRenewalPage() {
                                   </span>
                                 </div>
                               </div>
+                            ) : retryingRenewalData ? (
+                              <div className="p-6 sm:p-8 rounded-xl sm:rounded-2xl border border-blue-200/80 dark:border-blue-500/20 bg-blue-50/40 dark:bg-blue-500/5 flex flex-col items-center justify-center text-center space-y-3 animate-pulse">
+                                <div className="p-2.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-full">
+                                  <Loader2 className="h-5 w-5 sm:h-6 sm:w-6 animate-spin" />
+                                </div>
+                                <div className="space-y-1.5 w-full max-w-xs flex flex-col items-center">
+                                  <div className="h-4 w-44 rounded-md bg-blue-200/70 dark:bg-blue-400/20" />
+                                  <div className="h-3 w-64 rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                </div>
+                                <p className="text-xs font-medium text-blue-700/80 dark:text-blue-300/80">
+                                  Checking renewal service status...
+                                </p>
+                              </div>
                             ) : isRenewalDataError ? (
-                              <div className="p-6 sm:p-8 rounded-xl sm:rounded-2xl border border-amber-200/80 dark:border-amber-500/20 bg-amber-50/60 dark:bg-amber-500/5 flex flex-col items-center justify-center text-center space-y-3">
-                                <div className="p-2.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-full">
-                                  <AlertCircle className="h-5 w-5 sm:h-6 sm:w-6" />
+                              <div className="p-6 sm:p-8 rounded-xl sm:rounded-2xl border border-blue-200/80 dark:border-blue-500/20 bg-blue-50/60 dark:bg-blue-500/5 flex flex-col items-center justify-center text-center space-y-3">
+                                <div className="p-2.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-full">
+                                  <Clock className="h-5 w-5 sm:h-6 sm:w-6" />
                                 </div>
                                 <div className="space-y-1">
                                   <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                                    Unable to load renewal configuration
+                                    Renewal Service Under Maintenance
                                   </h4>
                                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-sm">
-                                    Renewal schedule or fee details are temporarily unavailable. Please retry after some time.
+                                    These services are currently under maintenance. Please visit again shortly, or contact the ADTU administrative office if you need urgent assistance.
                                   </p>
                                 </div>
                                 <Button
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  onClick={handleRetryRenewalData}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    void handleRetryRenewalData();
+                                  }}
                                   disabled={retryingRenewalData}
-                                  className="h-9 px-4 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-slate-700 cursor-pointer shadow-xs"
+                                  className="h-9 px-4 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-slate-700 cursor-pointer shadow-xs"
                                 >
                                   <RefreshCw className={`h-3.5 w-3.5 mr-2 ${retryingRenewalData ? 'animate-spin' : ''}`} />
-                                  Retry
+                                  {retryingRenewalData ? 'Refreshing...' : 'Refresh'}
                                 </Button>
                               </div>
                             ) : (
@@ -1003,7 +1037,7 @@ export default function StudentRenewalPage() {
                             : 'Offline';
 
                         return (
-                          <div key={transaction.paymentId} className="bg-transparent sm:bg-white/80 dark:sm:bg-white/[0.04] sm:border sm:border-rose-100/70 dark:sm:border-white/10 sm:rounded-2xl sm:hover:bg-white dark:sm:hover:bg-white/[0.06] sm:shadow-sm transition-colors py-4 px-2 sm:p-4 w-full min-w-0">
+                          <div key={transaction.paymentId} className="bg-transparent sm:bg-slate-50/70 dark:sm:bg-white/[0.03] sm:border sm:border-slate-200/80 dark:sm:border-white/10 sm:rounded-2xl sm:hover:bg-white dark:sm:hover:bg-white/[0.06] sm:hover:border-blue-200/80 dark:sm:hover:border-blue-500/30 sm:shadow-sm sm:hover:shadow-md transition-all py-4 px-2 sm:p-5 w-full min-w-0">
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                               <div className="flex items-start gap-3 min-w-0">
                                 <div className="p-2.5 rounded-xl shrink-0 bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">

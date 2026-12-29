@@ -1,18 +1,23 @@
 "use client";
 
-import { APP_NAME } from '@/config/runtime';
-import { fetchSystemConfig } from '@/lib/app-config';
+import { APP_NAME, fetchSystemConfig, isProduction } from '@/lib/app-config';
 import { useEffect, useState } from 'react';
 
 /**
- * Returns the live application name from system_settings (key: 'config').
- * Initializes deterministically to APP_NAME to avoid SSR hydration mismatches,
- * then syncs from the cached /api/settings/system-config endpoint after mount.
+ * Returns the application name:
+ * - In development: always "ITMS-Dev"
+ * - In production: dynamically fetched from system_settings (key: 'config')
+ *   via the cached /api/settings/system-config endpoint, falling back to "ADTU-ITMS".
  */
 export function useAppName(): string {
   const [appName, setAppName] = useState<string>(APP_NAME);
 
   useEffect(() => {
+    if (!isProduction) {
+      setAppName("ITMS-Dev");
+      return;
+    }
+
     let active = true;
 
     void fetchSystemConfig()
@@ -22,7 +27,7 @@ export function useAppName(): string {
         if (name) setAppName(name);
       })
       .catch(() => {
-        // Keep fallback APP_NAME when config endpoint is unreachable.
+        // Keep fallback APP_NAME ("ADTU-ITMS") when config endpoint is unreachable.
       });
 
     const handleConfigUpdated = (e: Event) => {

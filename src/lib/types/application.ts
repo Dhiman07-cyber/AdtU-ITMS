@@ -129,6 +129,8 @@ export interface ApplicationFormData {
 
   // Declarations
   declarationAccepted: boolean;
+  /** DPDP Act 2023 § 9: Explicit parent/guardian consent required for applicants under 18. */
+  parentalConsentAccepted?: boolean;
 
   // Supabase Ledger tracking
   paymentId?: string;

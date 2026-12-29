@@ -183,7 +183,10 @@ export async function notifyRoute(params: {
               },
               fcmOptions: { link },
             },
-          }).catch(() => null);
+          }).catch((batchErr: unknown) => {
+            console.error('[notifyRoute] FCM multicast batch failed:', batchErr instanceof Error ? batchErr.message : batchErr, logCtx);
+            return null;
+          });
           if (!batchResponse) {
             if (assignedDelivery) unconfirmedCount += batch.length;
             else directFailures += batch.length;

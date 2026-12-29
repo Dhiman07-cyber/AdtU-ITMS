@@ -1,5 +1,7 @@
 import { getById, invalidateStudentAssignmentCache, SeatReclaimRequiredError, update } from '@/domains/student';
 import { isSeatReleaseAtSoftBlockEnabled } from '@/lib/config/capacity-flags';
+import { CapacityFullError } from '@/lib/errors/sentinel-errors';
+import { adminAuth } from '@/lib/firebase-admin';
 import { withSecurity } from '@/lib/security/api-security';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { invalidateCachedRole } from '@/lib/security/role-cache';
@@ -75,6 +77,14 @@ export const PATCH = withSecurity(
           status: status as any,
           updatedAt: new Date().toISOString(),
         });
+        const { invalidateBusCache } = await import('@/domains/fleet');
+        const { invalidateCapacityCache } = await import('@/domains/fleet/services/capacity-cache');
+        invalidateBusCache();
+        invalidateCapacityCache();
+      }
+
+      if (['suspended', 'revoked', 'inactive'].includes(status)) {
+        await adminAuth.revokeRefreshTokens(existingStudent.uid || id).catch(() => {});
       }
 
       invalidateCachedRole(id);
@@ -94,9 +104,15 @@ export const PATCH = withSecurity(
           { status: 409 }
         );
       }
+      if (error instanceof CapacityFullError) {
+        return NextResponse.json(
+          { error: 'The student’s assigned bus shift is full. Reassign or free a seat before reactivating.' },
+          { status: 409 }
+        );
+      }
       console.error('Error updating student status:', error);
       return NextResponse.json(
-        { error: error?.message || 'Failed to update student status' },
+        { error: 'Failed to update student status' },
         { status: 500 }
       );
     }

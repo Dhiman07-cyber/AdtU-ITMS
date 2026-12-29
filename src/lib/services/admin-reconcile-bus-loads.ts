@@ -20,7 +20,7 @@
 import { getAllBuses, invalidateBusCache, updateBus } from '@/domains/fleet';
 import { getSeatOccupyingStudents,getUsersByRole } from '@/domains/identity';
 import { pgInsertNotification } from '@/domains/notification/repositories/notification.repository.pg';
-import { getShiftDeltas } from '@/lib/utils/shift-utils';
+import { getShiftDeltas, normalizeShift } from '@/lib/utils/shift-utils';
 
 export interface BusCounterSnapshot {
   currentMembers: number;
@@ -82,7 +82,9 @@ function occupiesSeat(s: Record<string, any>): boolean {
  */
 function shiftContribution(shift: unknown): { morning: boolean; evening: boolean; valid: boolean } {
   if (!shift || typeof shift !== 'string') return { morning: false, evening: false, valid: false };
-  const deltas = getShiftDeltas(shift);
+  const normalized = normalizeShift(shift);
+  if (!normalized) return { morning: false, evening: false, valid: false };
+  const deltas = getShiftDeltas(normalized);
   return { morning: deltas.affectsMorning, evening: deltas.affectsEvening, valid: deltas.affectsMorning || deltas.affectsEvening };
 }
 

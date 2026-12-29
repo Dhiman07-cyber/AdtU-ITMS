@@ -69,15 +69,17 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     if (busData.capacity !== undefined) {
       const requestedCap = Number(busData.capacity);
       const minRequired = Math.max(
+        1,
         Number((existingBus as any).morningLoad ?? (existingBus as any).morning_load ?? 0),
         Number((existingBus as any).eveningLoad ?? (existingBus as any).evening_load ?? 0)
       );
-      if (!Number.isFinite(requestedCap) || requestedCap < minRequired) {
+      if (!Number.isInteger(requestedCap) || requestedCap < minRequired || requestedCap > 200) {
         return NextResponse.json(
-          { error: `Capacity cannot be reduced below current shift load (${minRequired}).` },
+          { error: `Capacity must be an integer between ${minRequired} and 200.` },
           { status: 409 }
         );
       }
+      busData.capacity = requestedCap;
     }
 
     if (
@@ -107,6 +109,23 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       busData.routeId !== (existingBus as any).routeId &&
       busData.routeId !== (existingBus as any).route_id;
 
+    // SECURITY: Changing a bus's route cascades to students & drivers — require buses.canReassign
+    if (routeChanged && auth.role === 'moderator') {
+      const reassignDenied = await requireModeratorPermission(auth, 'buses', 'canReassign');
+      if (reassignDenied) return reassignDenied;
+    }
+
+    if (routeChanged && busData.routeId) {
+      const routeService = await import('@/domains/route');
+      const targetRoute = await routeService.getById(String(busData.routeId));
+      if (!targetRoute) {
+        return NextResponse.json({ error: `Route ${busData.routeId} not found.` }, { status: 404 });
+      }
+      if (!busData.routeName && targetRoute.routeName) {
+        busData.routeName = targetRoute.routeName;
+      }
+    }
+
     const ok = await updateBus(id, busData);
     if (!ok) return NextResponse.json({ error: 'Failed to update bus' }, { status: 500 });
 
@@ -114,12 +133,24 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       const { getSupabaseServer } = await import('@/lib/supabase-server');
       const { getBusIdVariations } = await import('@/lib/utils');
       const supabase = getSupabaseServer();
-      await supabase
-        .from('student_profiles')
-        .update({ route_id: busData.routeId, updated_at: new Date().toISOString() })
-        .in('bus_id', getBusIdVariations(id));
+      const nowIso = new Date().toISOString();
+      const variations = getBusIdVariations(id);
+      await Promise.all([
+        supabase
+          .from('student_profiles')
+          .update({ route_id: busData.routeId, updated_at: nowIso })
+          .in('bus_id', variations),
+        supabase
+          .from('driver_profiles')
+          .update({ route_id: busData.routeId, assigned_route_id: busData.routeId, updated_at: nowIso })
+          .in('bus_id', variations),
+      ]);
       const { invalidateBusTripSnapshot } = await import('@/lib/services/trip-snapshot-cache');
       invalidateBusTripSnapshot(id);
+      const { invalidateRouteCache } = await import('@/domains/route');
+      invalidateRouteCache();
+      const { invalidateStudentAssignmentCache } = await import('@/domains/student');
+      await invalidateStudentAssignmentCache('*').catch(() => {});
     }
 
     const { invalidateBusCache } = await import('@/domains/fleet/services/fleet.service');

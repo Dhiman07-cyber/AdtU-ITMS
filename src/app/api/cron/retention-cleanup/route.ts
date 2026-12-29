@@ -1,5 +1,6 @@
 import { createAuditEvent, SYSTEM_ACTOR } from '@/domains/audit';
 import { verifyCronAuth } from '@/lib/security/cron-auth';
+import { runUnauthUsersCleanup } from '@/lib/services/unauth-cleanup.service';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -35,24 +36,12 @@ export async function GET(request: NextRequest) {
       0,
     );
 
-    // Also run existing abandoned unauth_users cleanup safely (internal POST handler).
+    // Run bounded abandoned unauth_users cleanup directly in-process (no self-HTTP CRON_SECRET forwarding)
     let unauthDeleted = 0;
     let unauthError: string | null = null;
     try {
-      const cronSecret = process.env.CRON_SECRET;
-      if (cronSecret) {
-        const origin = new URL(request.url).origin;
-        const res = await fetch(`${origin}/api/unauth-users/cleanup`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${cronSecret}` },
-        });
-        if (res.ok) {
-          const body = await res.json().catch(() => ({}));
-          unauthDeleted = Number(body?.deletedCount || 0);
-        } else {
-          unauthError = `HTTP ${res.status}`;
-        }
-      }
+      const unauthSummary = await runUnauthUsersCleanup({ maxBatch: 200 });
+      unauthDeleted = unauthSummary.deleted;
     } catch (err: any) {
       unauthError = err?.message || 'unauth_cleanup_error';
     }

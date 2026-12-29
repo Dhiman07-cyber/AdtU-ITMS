@@ -257,11 +257,20 @@ export function computeNetAssignments(
             continue;
         }
 
-        // Clear old bus
+        // Clear old bus of the moving driver
         if (currentBusId) {
             const oldDriver = busFinalDriver.get(currentBusId) ?? initialBusDriver.get(currentBusId);
             if (oldDriver === op.driverId) {
                 busFinalDriver.set(currentBusId, null);
+            }
+        }
+
+        // If target bus is currently occupied by another driver, displace that driver to Reserved
+        // so driverFinalState always reflects both drivers and never leaves two drivers owning one bus.
+        if (targetBusId) {
+            const displacedDriverId = busFinalDriver.get(targetBusId) ?? initialBusDriver.get(targetBusId) ?? null;
+            if (displacedDriverId && displacedDriverId !== op.driverId) {
+                driverFinalBus.set(displacedDriverId, null);
             }
         }
 

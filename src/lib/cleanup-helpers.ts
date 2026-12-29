@@ -13,7 +13,9 @@ import { wasSeatReleased } from './config/capacity-flags';
 import { adminAuth } from './firebase-admin';
 import { invalidateStudentAssignmentCache } from '@/domains/student';
 import { invalidateCachedRole } from '@/lib/security/role-cache';
+import { invalidateDriverStatusCache } from '@/lib/security/driver-status';
 import { invalidateModeratorPermissionCache } from '@/lib/security/moderator-permissions';
+import { clearDriverDisplayCache } from '@/lib/services/driver-display-cache';
 import { getBusIdVariations } from '@/lib/utils';
 import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
 
@@ -71,14 +73,20 @@ export async function deleteUserAndData(
       return { success: false, error: 'User not found' };
     }
 
-    // Active trip protection for drivers
+    const profileImageUrl = userData?.profilePhotoUrl;
+    // C-3 FIX: Always resolve canonical Firebase/PG UID (never pass enrollment_id to delete_student_cascade_v1)
+    const canonicalUid = userData?.uid || userId;
+    const firebaseAuthUid = canonicalUid;
+
+    // Active trip protection for drivers (filter out expired stale trips so they don't deadlock deletion)
     if (userType === 'driver') {
       const db = getSupabaseServer();
       const { data: activeTrip, error: activeTripError } = await db
         .from('active_trips')
         .select('id')
-        .eq('driver_id', userId)
+        .eq('driver_id', canonicalUid)
         .eq('status', 'active')
+        .gt('expires_at', new Date().toISOString())
         .maybeSingle();
 
       if (activeTripError) {
@@ -89,8 +97,6 @@ export async function deleteUserAndData(
       }
     }
 
-    const profileImageUrl = userData?.profilePhotoUrl;
-    const firebaseAuthUid = userData?.uid || userId;
     const busId = userData?.busId || userData?.currentBusId || null;
     const shouldDecrement = !!busId && !wasSeatReleased(userData);
 
@@ -98,7 +104,7 @@ export async function deleteUserAndData(
     if (userType === 'student') {
       const db = getSupabaseServer();
       const { data: rpcData, error: rpcError } = await db.rpc('delete_student_cascade_v1', {
-        p_student_uid: userId,
+        p_student_uid: canonicalUid,
       });
       if (rpcError) {
         throw new Error(`delete_student_cascade_v1 RPC failed: ${rpcError.message}`);
@@ -112,30 +118,46 @@ export async function deleteUserAndData(
           : `Student deletion aborted: ${rpcErr || 'Database cascade did not return success'}`;
         return { success: false, error: msg };
       }
-      console.log(`✅ PostgreSQL database cascade transaction committed for student: ${userId.substring(0,8)}...`);
+      console.log(`✅ PostgreSQL database cascade transaction committed for student: ${canonicalUid.substring(0,8)}...`);
     } else {
-      // F-FLT-05: Fail closed on primary PostgreSQL deletion errors instead of reporting false success
+      // F-FLT-05 & M-2: Delete public.users first (prevents getDriverById auto-resurrection),
+      // clear bus driver pointers, and delete role profile fail-closed.
       if (userType === 'driver') {
-        await deleteDriver(userId);
-        console.log(`Deleted driver profile from PostgreSQL:`, userId.substring(0,8)+'...');
+        const db = getSupabaseServer();
+        const { error: busClearErr } = await db
+          .from('buses')
+          .update({
+            primary_driver_uid: null,
+            driver_uid: null,
+            driver_name: null,
+            updated_at: new Date().toISOString(),
+          })
+          .or(`primary_driver_uid.eq.${canonicalUid},driver_uid.eq.${canonicalUid}`);
+        if (busClearErr) {
+          console.error('[cleanup-helpers] Failed clearing bus driver pointers:', busClearErr.message);
+        }
+        await deleteUser(canonicalUid);
+        await deleteDriver(canonicalUid);
+        invalidateDriverStatusCache(canonicalUid);
+        clearDriverDisplayCache();
+        fleetService.invalidateBusCache();
+        console.log(`Deleted driver profile & user from PostgreSQL:`, canonicalUid.substring(0,8)+'...');
       } else if (userType === 'moderator') {
-        await deleteModerator(userId);
-        console.log(`Deleted moderator profile from PostgreSQL:`, userId.substring(0,8)+'...');
+        await deleteUser(canonicalUid);
+        await deleteModerator(canonicalUid);
+        console.log(`Deleted moderator profile & user from PostgreSQL:`, canonicalUid.substring(0,8)+'...');
       }
-
-      await deleteUser(userId);
-      console.log(`Deleted user from PostgreSQL:`, userId.substring(0,8)+'...');
     }
 
     // Invalidate role cache and permissions immediately
-    invalidateCachedRole(userId);
+    invalidateCachedRole(canonicalUid);
     if (userType === 'moderator') {
-      invalidateModeratorPermissionCache(userId);
+      invalidateModeratorPermissionCache(canonicalUid);
     }
-    if (firebaseAuthUid && firebaseAuthUid !== userId) {
-      invalidateCachedRole(firebaseAuthUid);
+    if (userId !== canonicalUid) {
+      invalidateCachedRole(userId);
       if (userType === 'moderator') {
-        invalidateModeratorPermissionCache(firebaseAuthUid);
+        invalidateModeratorPermissionCache(userId);
       }
     }
 
@@ -154,24 +176,27 @@ export async function deleteUserAndData(
     if (userType === 'student') {
       // Invalidate student assignment cache across L1 memory and Redis
       try {
-        await invalidateStudentAssignmentCache(userId);
+        await invalidateStudentAssignmentCache(canonicalUid);
+        if (userId !== canonicalUid) {
+          await invalidateStudentAssignmentCache(userId);
+        }
       } catch (cacheErr: any) {
         console.warn('Student assignment cache invalidation warning:', cacheErr.message);
       }
 
-      // Delete FCM tokens from Firestore subcollection
+      // Delete FCM tokens
       try {
-        await deleteUserTokens(userId);
+        await deleteUserTokens(canonicalUid);
       } catch (fcmErr: any) {
         console.warn('FCM tokens subcollection delete warning:', fcmErr.message);
       }
     } else if (userType === 'driver') {
-      console.log(`ℹ️ Preserving trip history logs and operational notifications for deleted driver: ${userId.substring(0,8)}...`);
+      console.log(`ℹ️ Preserving trip history logs and operational notifications for deleted driver: ${canonicalUid.substring(0,8)}...`);
     }
 
     // Common moderator notifications cleanup
     if (userType === 'moderator') {
-      await deleteUserNotifications(userId);
+      await deleteUserNotifications(canonicalUid);
     }
 
     // 5. Cloudinary Profile Image Deletion (External)
@@ -193,18 +218,18 @@ export async function deleteUserAndData(
     if (userType === 'student' && busId) {
       try {
         fleetService.invalidateBusCache(busId);
-        await invalidateStudentAssignmentCache(userId);
+        await invalidateStudentAssignmentCache(canonicalUid);
         console.log(`✅ Fleet and student caches invalidated for deleted student`);
       } catch (fleetErr: any) {
         console.error(`⚠️ Fleet/student cache invalidation failed:`, fleetErr.message);
       }
     }
 
-    console.log(`Successfully completed deletion of ${userType} with ID:`, userId.substring(0,8)+'...');
+    console.log(`Successfully completed deletion of ${userType} with ID:`, canonicalUid.substring(0,8)+'...');
     return { success: true };
   } catch (error: any) {
     console.error(`Error deleting ${userType}:`, error);
-    return { success: false, error: error.message };
+    return { success: false, error: 'Failed to delete user record' };
   }
 }
 
@@ -340,7 +365,7 @@ export async function deleteBusAndData(
  */
 export async function deleteRouteAndData(
   routeId: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; status?: number; error?: string }> {
   try {
     console.log('Deleting route with ID:', routeId);
 
@@ -350,11 +375,20 @@ export async function deleteRouteAndData(
     });
 
     if (error) throw new Error(error.message);
-    if (!data?.success) throw new Error('RPC returned failure');
+    if (!data?.success) {
+      const rpcStatus = typeof data?.status === 'number' ? data.status : 409;
+      return {
+        success: false,
+        status: rpcStatus,
+        error: data?.error || 'Cannot delete route while active trips, buses, or active students remain assigned.',
+      };
+    }
 
     const { invalidateRouteCache } = await import('@/domains/route');
     invalidateRouteCache(routeId);
+    invalidateRouteCache();
     fleetService.invalidateBusCache();
+    await invalidateStudentAssignmentCache('*').catch(() => {});
     const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
     invalidateCapacityRouteCache();
 
@@ -362,6 +396,6 @@ export async function deleteRouteAndData(
     return { success: true };
   } catch (error: any) {
     console.error('Error deleting route:', error);
-    return { success: false, error: error.message };
+    return { success: false, status: 500, error: 'Failed to delete route' };
   }
 }

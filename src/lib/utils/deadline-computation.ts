@@ -142,6 +142,16 @@ export interface DerivedLifecycle {
 }
 
 /**
+ * Create a UTC midnight date while normalizing Feb 29 -> Feb 28 in non-leap years
+ * BEFORE Date.UTC() can roll Feb 29 over to March 1.
+ */
+function makeNormalizedUtcDate(year: number, month: number, day: number): Date {
+    const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
+    const safeDay = month === 1 && day === 29 && !isLeapYear ? 28 : day;
+    return new Date(Date.UTC(year, month, safeDay, 0, 0, 0, 0));
+}
+
+/**
  * Derives all lifecycle dates programmatically from the single Academic Session Start month and day.
  * Applies leap year normalization across all derived dates.
  */
@@ -151,24 +161,20 @@ export function deriveAcademicLifecycle(
     effectiveYear: number
 ): DerivedLifecycle {
     // Session Start date in the previous calendar year relative to sessionEndYear (effectiveYear)
-    const sessionStart = new Date(Date.UTC(effectiveYear - 1, startMonth, startDay, 0, 0, 0, 0));
+    const sessionStart = makeNormalizedUtcDate(effectiveYear - 1, startMonth, startDay);
 
     // Expiry date is 1 day before the next session start of the effectiveYear
-    const expiry = new Date(Date.UTC(effectiveYear, startMonth, startDay, 0, 0, 0, 0));
+    const expiry = makeNormalizedUtcDate(effectiveYear, startMonth, startDay);
     expiry.setUTCDate(expiry.getUTCDate() - 1);
     expiry.setUTCHours(23, 59, 59, 999);
 
-    // Reminder 1 is 3 months before expiry (1st of that month)
-    const reminder1 = new Date(expiry);
+    // Reminder 1 is 3 months before expiry (1st of that month — set day=1 BEFORE month subtraction to avoid rollover)
+    const reminder1 = new Date(Date.UTC(expiry.getUTCFullYear(), expiry.getUTCMonth(), 1, 0, 0, 0, 0));
     reminder1.setUTCMonth(reminder1.getUTCMonth() - 3);
-    reminder1.setUTCDate(1);
-    reminder1.setUTCHours(0, 0, 0, 0);
 
-    // Reminder 2 is 2 months before expiry (1st of that month)
-    const reminder2 = new Date(expiry);
+    // Reminder 2 is 2 months before expiry (1st of that month — set day=1 BEFORE month subtraction to avoid rollover)
+    const reminder2 = new Date(Date.UTC(expiry.getUTCFullYear(), expiry.getUTCMonth(), 1, 0, 0, 0, 0));
     reminder2.setUTCMonth(reminder2.getUTCMonth() - 2);
-    reminder2.setUTCDate(1);
-    reminder2.setUTCHours(0, 0, 0, 0);
 
     // Final Reminder is 15 days before expiry
     const finalReminder = new Date(expiry);
@@ -179,28 +185,13 @@ export function deriveAcademicLifecycle(
     const deadline = new Date(expiry);
 
     // Soft Block is exactly when next session starts (e.g. July 1, 2026 at 00:00:00)
-    const softBlock = new Date(Date.UTC(effectiveYear, startMonth, startDay, 0, 0, 0, 0));
+    const softBlock = makeNormalizedUtcDate(effectiveYear, startMonth, startDay);
 
     // Future Session Activation starts on the same day as soft block (July 1st)
-    const activation = new Date(Date.UTC(effectiveYear, startMonth, startDay, 0, 0, 0, 0));
+    const activation = makeNormalizedUtcDate(effectiveYear, startMonth, startDay);
 
     // Hard Delete is two sessions after expiry (e.g. July 1, 2028)
-    const hardDelete = new Date(Date.UTC(effectiveYear + 2, startMonth, startDay, 0, 0, 0, 0));
-
-    // Apply consistency normalization to all leap years
-    const normalizeLeap = (d: Date) => {
-        const y = d.getUTCFullYear();
-        const m = d.getUTCMonth();
-        const day = d.getUTCDate();
-        if (m === 1 && day === 29) { // Feb 29
-            const isLeapYear = (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
-            if (!isLeapYear) {
-                d.setUTCMonth(1, 28);
-            }
-        }
-    };
-
-    [sessionStart, expiry, reminder1, reminder2, finalReminder, deadline, softBlock, activation, hardDelete].forEach(normalizeLeap);
+    const hardDelete = makeNormalizedUtcDate(effectiveYear + 2, startMonth, startDay);
 
     return {
         sessionStart,
@@ -309,9 +300,9 @@ export function isOnOrBefore(date1: Date, date2: Date): boolean {
  */
 export function daysBetween(date1: Date, date2: Date): number {
     const oneDay = 24 * 60 * 60 * 1000;
-    const d1 = new Date(date1.getFullYear(), date1.getMonth(), date1.getDate());
-    const d2 = new Date(date2.getFullYear(), date2.getMonth(), date2.getDate());
-    return Math.ceil((d2.getTime() - d1.getTime()) / oneDay);
+    const d1 = Date.UTC(date1.getUTCFullYear(), date1.getUTCMonth(), date1.getUTCDate());
+    const d2 = Date.UTC(date2.getUTCFullYear(), date2.getUTCMonth(), date2.getUTCDate());
+    return Math.ceil((d2 - d1) / oneDay);
 }
 
 /**
@@ -461,7 +452,10 @@ export function shouldHardDeleteStudent(
         simulationMode
     });
 
-    const today = new Date();
+    const realNow = new Date();
+    const today = simulationMode?.enabled && simulationMode.customYear
+        ? new Date(Date.UTC(simulationMode.customYear, realNow.getUTCMonth(), realNow.getUTCDate(), realNow.getUTCHours(), realNow.getUTCMinutes(), realNow.getUTCSeconds()))
+        : realNow;
 
     // Delete if today is on or after hard delete date
     return isOnOrAfter(today, computed.hardDeleteDate);
@@ -542,7 +536,13 @@ export function computeBlockDatesFromValidUntil(
     const startMonth = config.academicSessionStart.month;
     const startDay = config.academicSessionStart.day || 1;
 
-    const lifecycle = deriveAcademicLifecycle(startMonth, startDay, validUntilYear);
+    // When academicSessionStart is Jan 1, expiry falls on Dec 31 of (effectiveYear - 1),
+    // so effectiveYear is validUntilYear + 1 (not validUntilYear, which would put softBlock a year in the past).
+    const effectiveYear = (startMonth === 0 && startDay === 1)
+        ? validUntilYear + 1
+        : validUntilYear;
+
+    const lifecycle = deriveAcademicLifecycle(startMonth, startDay, effectiveYear);
 
     return {
         softBlock: lifecycle.softBlock.toISOString(),

@@ -35,6 +35,7 @@ export type LiveTrackingBusMapProps = {
     speed?: number;
     accuracy?: number;
     loading?: boolean;
+    onMapThemeChange?: (theme: "light" | "dark") => void;
     /** Shown on Google Maps only (route polyline + stop pins). */
     route_stops?: RouteStopLite[];
 };

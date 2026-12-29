@@ -59,6 +59,9 @@ export const ENV_CATALOG: EnvClassification[] = [
     { name: 'AM_WEBHOOK_SECRET', category: 'secret', lifecycle: 'runtime', required: false, description: 'Alertmanager webhook shared secret (X-Alertmanager-Token header)' },
     { name: 'REDIS_URL', category: 'secret', lifecycle: 'runtime', required: false, description: 'Redis connection URI for clustering, cross-node relay, and GPS deduplication' },
     { name: 'REDIS_PASSWORD', category: 'secret', lifecycle: 'runtime', required: false, description: 'Redis AUTH password (required in production when --requirepass is set)' },
+    { name: 'PICKUP_REDIS_URL', category: 'secret', lifecycle: 'runtime', required: false, description: 'Ephemeral memory-only Redis URI for temporary student pickup coordinates (save "" / appendonly no)' },
+    { name: 'PICKUP_REDIS_PASSWORD', category: 'secret', lifecycle: 'runtime', required: false, description: 'Optional separate AUTH password for pickup-redis' },
+    { name: 'TRIP_MAINTENANCE_ORIGIN', category: 'private', lifecycle: 'runtime', required: false, description: 'Internal Next.js origin (e.g. http://nextjs:3000) for ws1 60s stale-trip reaping' },
     { name: 'GF_ADMIN_PASSWORD', category: 'secret', lifecycle: 'runtime', required: false, description: 'Grafana admin password — must be explicitly set in production (no default)' },
 ];
 

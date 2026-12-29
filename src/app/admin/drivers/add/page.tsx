@@ -110,10 +110,10 @@ export default function AddDriver() {
 
   const [formData, setFormData] = useState<DriverFormData>(getInitialFormData);
 
-  // Debounced storage to prevent input lag
+  // Debounced storage to prevent input lag (exclude sensitive government IDs & contact PII)
   const storage = useDebouncedStorage<DriverFormData>('driverFormData', {
     debounceMs: 500,
-    excludeFields: ['profilePhoto', 'email'],
+    excludeFields: ['profilePhoto', 'email', 'aadharNumber', 'licenseNumber', 'dob', 'phone', 'alternatePhone', 'address'],
   });
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
@@ -212,41 +212,54 @@ export default function AddDriver() {
   useEffect(() => {
     if (!formData.busId || formData.routeId === 'reserved') {
       setAvailableShifts(['Morning', 'Evening', 'Both']);
+      setConflictDriver(null);
       return;
     }
 
-    const existingDriver = driversList.find(d => 
-      (d.busId === formData.busId || d.busId === formData.busId) && !d.isReserved
+    const selectedBus = buses.find(b => b.id === formData.busId || b.busId === formData.busId);
+    const busShiftNorm = (selectedBus?.shift || 'Both').toLowerCase();
+    const busAllowedShifts = busShiftNorm === 'morning'
+      ? ['Morning']
+      : busShiftNorm === 'evening'
+        ? ['Evening']
+        : ['Morning', 'Evening', 'Both'];
+
+    const existingDriver = driversList.find(d =>
+      (d.busId === formData.busId || d.assignedBusId === formData.busId) && !d.isReserved
     );
 
-      if (existingDriver) {
-        const existingShift = (existingDriver.shift || '').toLowerCase();
-        
-        // Update available shifts base on what's occupied
-        if (existingShift === 'both') {
-          // Bus is fully covered, but we allow adding another if user confirms later
-          setAvailableShifts(['Morning', 'Evening']); 
-          setConflictDriver(existingDriver);
-        } else if (existingShift === 'morning') {
-          setAvailableShifts(['Morning', 'Evening']);
-          // Auto-suggest the other shift
-          if (formData.shift === 'Morning' || formData.shift === 'Both') {
-            setFormData(prev => ({ ...prev, shift: 'Evening' }));
-          }
-          setConflictDriver(null);
-        } else if (existingShift === 'evening') {
-          setAvailableShifts(['Morning', 'Evening']);
-          // Auto-suggest the other shift
-          if (formData.shift === 'Evening' || formData.shift === 'Both') {
-            setFormData(prev => ({ ...prev, shift: 'Morning' }));
-          }
-          setConflictDriver(null);
+    if (existingDriver) {
+      const existingShift = (existingDriver.shift || '').toLowerCase();
+      if (existingShift === 'both') {
+        const nextShifts = busAllowedShifts.filter(s => s !== 'Both');
+        setAvailableShifts(nextShifts.length ? nextShifts : busAllowedShifts);
+        setConflictDriver(existingDriver);
+      } else if (existingShift === 'morning') {
+        const nextShifts = busAllowedShifts.filter(s => s !== 'Both');
+        setAvailableShifts(nextShifts.length ? nextShifts : busAllowedShifts);
+        if (nextShifts.includes('Evening') && (formData.shift === 'Morning' || formData.shift === 'Both')) {
+          setFormData(prev => ({ ...prev, shift: 'Evening' }));
         }
+        setConflictDriver(null);
+      } else if (existingShift === 'evening') {
+        const nextShifts = busAllowedShifts.filter(s => s !== 'Both');
+        setAvailableShifts(nextShifts.length ? nextShifts : busAllowedShifts);
+        if (nextShifts.includes('Morning') && (formData.shift === 'Evening' || formData.shift === 'Both')) {
+          setFormData(prev => ({ ...prev, shift: 'Morning' }));
+        }
+        setConflictDriver(null);
+      } else {
+        setAvailableShifts(busAllowedShifts);
+        setConflictDriver(null);
+      }
     } else {
-      setAvailableShifts(['Morning', 'Evening', 'Both']);
+      setAvailableShifts(busAllowedShifts);
+      if (busAllowedShifts.length === 1 && formData.shift !== busAllowedShifts[0]) {
+        setFormData(prev => ({ ...prev, shift: busAllowedShifts[0] }));
+      }
       setConflictDriver(null);
     }
-  }, [formData.busId, driversList]);
+  }, [formData.busId, formData.routeId, driversList, buses]);
 
   useEffect(() => {
     if (!loading && !currentUser) {

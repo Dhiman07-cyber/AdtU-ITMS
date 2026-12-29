@@ -4,16 +4,14 @@ services:
   redis:
     container_name: itms-redis
     image: redis:7.2-alpine
-    # SECURITY: require password auth in production (set REDIS_PASSWORD in .env)
+    # SECURITY: Fail closed if REDIS_PASSWORD is unset — never boot production Redis without auth
     environment:
-      REDISCLI_AUTH: "${REDIS_PASSWORD:-}"
+      REDISCLI_AUTH: "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}"
     command:
       - /bin/sh
       - -ec
       - |
-        set -- redis-server --save 60 1 --loglevel notice
-        if [ -n "$$REDISCLI_AUTH" ]; then set -- "$$@" --requirepass "$$REDISCLI_AUTH"; fi
-        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+        exec /usr/local/bin/docker-entrypoint.sh redis-server --save 60 1 --loglevel notice --requirepass "$$REDISCLI_AUTH"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -29,6 +27,31 @@ services:
     networks:
       - itms
 
+  pickup-redis:
+    container_name: itms-pickup-redis
+    image: redis:7.2-alpine
+    # Ephemeral memory-only Redis dedicated to private temporary student pickup coordinates.
+    # Must NEVER persist to disk (enforced by pickup-runtime.ts assertEphemeral()).
+    environment:
+      REDISCLI_AUTH: "${PICKUP_REDIS_PASSWORD:-${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}}"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec /usr/local/bin/docker-entrypoint.sh redis-server --save "" --appendonly no --maxmemory 128mb --maxmemory-policy volatile-ttl --loglevel notice --requirepass "$$REDISCLI_AUTH"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    networks:
+      - itms
+
   ws1:
     container_name: itms-ws1
     image: ${ECR_WS_IMAGE_URL:-itms-ws:latest}
@@ -40,7 +63,9 @@ services:
       - HEALTH_PORT=9090
       - LOG_LEVEL=info
       - REDIS_URL=redis://redis:6379
-      - ITMS_REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - ITMS_REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
+      - WS_TRUSTED_PROXY_IPS=${WS_TRUSTED_PROXY_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      - TRIP_MAINTENANCE_ORIGIN=http://nextjs:3000
     env_file:
       - .env
     depends_on:
@@ -74,8 +99,15 @@ services:
       - HOSTNAME=0.0.0.0
       - REDIS_URL=redis://redis:6379
       - ITMS_REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - PICKUP_REDIS_URL=${PICKUP_REDIS_URL:-redis://pickup-redis:6379}
+      - PICKUP_REDIS_PASSWORD=${PICKUP_REDIS_PASSWORD:-${REDIS_PASSWORD:-}}
     env_file:
       - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      pickup-redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health?liveness=1 || exit 1"]
       interval: 20s
@@ -105,7 +137,16 @@ services:
       # ws2 removed: single-node WS architecture (R-05 / ARCH-01 fix).
       nextjs:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
     networks:
       - itms
 
@@ -127,7 +168,16 @@ services:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts:/etc/prometheus/alerts:ro
       - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     networks:
       - itms
 
@@ -147,7 +197,16 @@ services:
       - "127.0.0.1:9093:9093"
     volumes:
       - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:9093/-/healthy || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
     networks:
       - itms
 
@@ -173,7 +232,16 @@ services:
     depends_on:
       - prometheus
       - alertmanager
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     networks:
       - itms
 

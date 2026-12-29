@@ -7,11 +7,26 @@
 import * as Notification from '@/domains/notification';
 import { getByUid as getStudentByUid, getCachedStudentAssignment } from '@/domains/student';
 import { withSecurity } from '@/lib/security/api-security';
+import { safeErrorMessage } from '@/lib/security/safe-error';
+import { NotificationUpdateSchema } from '@/lib/security/validation-schemas';
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 
 function extractId(url: string): string | null {
-  const match = url.match(/\/api\/notifications\/([^/]+)/);
-  return match ? match[1] : null;
+  try {
+    const pathname = new URL(url, 'http://localhost').pathname;
+    const match = pathname.match(/\/api\/notifications\/([^/]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function mapDomainErrorStatus(error: any): number {
+  const msg = String(error?.message || '').toLowerCase();
+  if (msg.includes('not found')) return 404;
+  if (msg.includes('permission') || msg.includes('only edit') || msg.includes('only delete') || msg.includes('cannot')) return 403;
+  return 500;
 }
 
 export const GET = withSecurity(
@@ -51,6 +66,14 @@ export const GET = withSecurity(
           } catch {
             userRouteId = null;
           }
+        } else if (auth.role === 'driver') {
+          try {
+            const { getDriverById } = await import('@/domains/identity');
+            const driver = await getDriverById(auth.uid);
+            userRouteId = (driver as any)?.routeId || (driver as any)?.route_id || (driver as any)?.assignedRouteId || (driver as any)?.assigned_route_id || null;
+          } catch {
+            userRouteId = null;
+          }
         }
         const visibility = Notification.isNotificationVisibleToUser(
           notification,
@@ -64,6 +87,27 @@ export const GET = withSecurity(
             { status: 404 }
           );
         }
+
+        // Property-level read projection for non-staff roles: omit internal recipient lists,
+        // autoInjectedRecipientIds (staff UIDs), readByUserIds, hiddenForUserIds, and editHistory.
+        const n = notification as any;
+        return NextResponse.json({
+          id: n.id,
+          title: n.title,
+          content: n.content,
+          type: n.type,
+          priority: n.priority,
+          category: n.category,
+          senderId: n.senderId,
+          senderName: n.senderName,
+          senderRole: n.senderRole,
+          targetType: n.targetType,
+          createdAt: n.createdAt,
+          updatedAt: n.updatedAt,
+          expiresAt: n.expiresAt,
+          isRead: Array.isArray(n.readByUserIds) ? n.readByUserIds.includes(auth.uid) : Boolean(n.isRead),
+          metadata: n.metadata,
+        }, { status: 200 });
       }
 
       return NextResponse.json(notification, { status: 200 });
@@ -98,31 +142,30 @@ export const PUT = withSecurity(
         );
       }
 
-      const { title, content, metadata } = body;
-      if (!content || typeof content !== 'string') {
-        return NextResponse.json(
-          { success: false, error: 'Content is required' },
-          { status: 400 }
-        );
-      }
+      const { title, content, metadata } = body as z.infer<typeof NotificationUpdateSchema>;
 
       await Notification.editNotification(auth.uid, auth.role as any, id, {
-        ...(title !== undefined && { title }),
-        content,
+        ...(title !== undefined && { title: title.trim() }),
+        content: content.trim(),
         ...(metadata !== undefined && { metadata }),
       });
 
       return NextResponse.json({ success: true }, { status: 200 });
     } catch (error: any) {
-      console.error('[API] Error editing notification:', error);
+      const status = mapDomainErrorStatus(error);
+      if (status >= 500) console.error('[API] Error editing notification:', error);
       return NextResponse.json(
-        { success: false, error: error.message || 'Failed to edit notification' },
-        { status: 500 }
+        {
+          success: false,
+          error: status < 500 ? error.message : safeErrorMessage(error, 'Failed to edit notification'),
+        },
+        { status }
       );
     }
   },
   {
     requiredRoles: ['admin', 'moderator'],
+    schema: NotificationUpdateSchema,
     rateLimit: { maxRequests: 30, windowMs: 60_000 },
   }
 );
@@ -148,10 +191,14 @@ export const DELETE = withSecurity(
 
       return NextResponse.json({ success: true }, { status: 200 });
     } catch (error: any) {
-      console.error('[API] Error deleting notification:', error);
+      const status = mapDomainErrorStatus(error);
+      if (status >= 500) console.error('[API] Error deleting notification:', error);
       return NextResponse.json(
-        { success: false, error: error.message || 'Failed to delete notification' },
-        { status: 500 }
+        {
+          success: false,
+          error: status < 500 ? error.message : safeErrorMessage(error, 'Failed to delete notification'),
+        },
+        { status }
       );
     }
   },

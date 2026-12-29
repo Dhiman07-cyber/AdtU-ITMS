@@ -9,13 +9,45 @@
 
 import { processCapturedPayment } from '@/lib/payment/payment.service';
 import { fetchOrderDetails } from '@/lib/payment/razorpay.service';
+import { getClientIp } from '@/lib/security/api-security';
+import { applyRateLimit } from '@/lib/security/rate-limiter';
 import { paymentsSupabaseService } from '@/lib/services/payments-supabase';
 import crypto from 'crypto';
 import { NextRequest,NextResponse } from 'next/server';
 
+const MAX_WEBHOOK_BODY_BYTES = 256 * 1024; // 256 KB cap
+
 export async function POST(request: NextRequest) {
   try {
+    // Distributed IP rate limit (generous for legitimate Razorpay retries, blocks flood DoS)
+    const clientIp = getClientIp(request);
+    const rateCheck = await applyRateLimit(`webhook:razorpay:${clientIp}`, {
+      maxRequests: 120,
+      windowMs: 60_000,
+    });
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: 'Too many webhook requests' },
+        {
+          status: 429,
+          headers: {
+            ...rateCheck.headers,
+            'Retry-After': String(Math.ceil(rateCheck.resetIn / 1000)),
+          },
+        }
+      );
+    }
+
+    const declaredLength = Number(request.headers.get('content-length') || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_WEBHOOK_BODY_BYTES) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+
     const body = await request.text();
+    if (Buffer.byteLength(body, 'utf8') > MAX_WEBHOOK_BODY_BYTES) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+
     const signature = request.headers.get('x-razorpay-signature') || request.headers.get('X-Razorpay-Signature');
 
     if (!signature) {
@@ -35,12 +67,10 @@ export async function POST(request: NextRequest) {
       .update(body)
       .digest('hex');
 
-    // SECURITY: Use timing-safe comparison to prevent timing attacks
-    if (!signature || signature.length !== expectedSignature.length ||
-      !crypto.timingSafeEqual(
-        Buffer.from(signature, 'utf8'),
-        Buffer.from(expectedSignature, 'utf8')
-      )) {
+    // SECURITY: Compare UTF-8 Buffer lengths before timingSafeEqual (prevents RangeError on multibyte headers)
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expBuf = Buffer.from(expectedSignature, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       console.log(`[PAYMENT_TRACE] [${new Date().toISOString()}] Webhook: Invalid signature`);
       return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
     }

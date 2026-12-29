@@ -166,36 +166,64 @@ export class SessionManager {
     addToIndex(routeIdIndex, routeId, socketId);
   }
 
-  restoreSession(token: string, newSocketId: string): Session | undefined {
+  restoreSession(token: string, newSocketId: string, expectedRole?: string): Session | undefined {
     const session = this.findByReconnectToken(token);
     if (!session) return undefined;
-    const subscriptions = session.subscriptions;
-    const busId = session.busId;
-    const tripId = session.tripId;
-    const routeId = session.routeId;
 
     disconnectedSessions.delete(token);
-    this.delete(session.socketId);
+    // Reject restore if authoritative DB role changed since disconnect (prevents role-demotion bypass)
+    if (expectedRole && session.role !== expectedRole) {
+      this.delete(session.socketId, { allowReconnect: false });
+      return undefined;
+    }
+
+    // Never re-stash the old socket into disconnectedSessions when restoring
+    this.delete(session.socketId, { allowReconnect: false });
 
     const restored = this.create({
       socketId: newSocketId,
       uid: session.uid,
-      role: session.role,
+      role: expectedRole || session.role,
       ip: session.ip,
       device: session.device,
       previousSocketId: session.socketId,
     });
 
-    for (const ch of subscriptions) restored.subscriptions.add(ch);
-    if (busId) this.setBusId(newSocketId, busId);
-    if (tripId) this.setTripId(newSocketId, tripId);
-    if (routeId) this.setRouteId(newSocketId, routeId);
-    if (session.shift) restored.shift = session.shift;
-
+    // Do NOT blindly carry over stale authorization-bearing busId/shift/tripId/subscriptions;
+    // client must re-issue `presence` and `subscribe` so live DB entitlement checks run.
     return restored;
   }
 
-  delete(socketId: string): void {
+  /**
+   * Purge all disconnected reconnect snapshots belonging to a UID (called on revocation/eviction).
+   */
+  revokeByUid(uid?: string): void {
+    if (!uid || uid === '*') {
+      disconnectedSessions.clear();
+      return;
+    }
+    for (const [token, entry] of disconnectedSessions) {
+      if (entry.session.uid === uid) {
+        disconnectedSessions.delete(token);
+      }
+    }
+  }
+
+  /**
+   * Purge all disconnected reconnect snapshots belonging to a specific role
+   * (e.g. 'student') without disturbing admin/moderator/driver reconnect tokens.
+   */
+  revokeByRole(role: string): void {
+    if (!role) return;
+    for (const [token, entry] of disconnectedSessions) {
+      if (entry.session.role === role) {
+        disconnectedSessions.delete(token);
+      }
+    }
+  }
+
+  delete(socketId: string, options?: { allowReconnect?: boolean }): void {
+    const allowReconnect = options?.allowReconnect ?? true;
     const session = sessions.get(socketId);
     if (!session) return;
     if (session.busId) removeFromIndex(busIdIndex, session.busId, socketId);
@@ -205,12 +233,15 @@ export class SessionManager {
     removeFromIndex(roleIndex, session.role, socketId);
     if (session.reconnectToken) {
       reconnectTokens.delete(session.reconnectToken);
-      // Retain in disconnectedSessions with 60s grace TTL so clients reconnecting
-      // after temporary socket closure can seamlessly restore subscriptions/state
-      disconnectedSessions.set(session.reconnectToken, {
-        session: { ...session, subscriptions: new Set(session.subscriptions) },
-        expiresAt: Date.now() + 60_000,
-      });
+      if (allowReconnect) {
+        // Retain in disconnectedSessions with 60s grace TTL for normal transient disconnects only
+        disconnectedSessions.set(session.reconnectToken, {
+          session: { ...session, subscriptions: new Set(session.subscriptions) },
+          expiresAt: Date.now() + 60_000,
+        });
+      } else {
+        disconnectedSessions.delete(session.reconnectToken);
+      }
     }
     sessions.delete(socketId);
   }

@@ -12,10 +12,47 @@
 
 import { getUsersByRole } from "@/domains/identity";
 import { pgInsertNotification } from "@/domains/notification/repositories/notification.repository.pg";
+import { getSupabaseServer } from "@/lib/supabase-server";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 
 export const dynamic = "force-dynamic";
+
+/** Default cooldown window (hours) to suppress duplicate Alertmanager notifications. */
+const DEFAULT_ALERT_COOLDOWN_HOURS = 4;
+
+async function isDuplicateAlert(
+  alertName: string,
+  status: "firing" | "resolved",
+  fingerprint: string | undefined,
+  cooldownMs: number
+): Promise<boolean> {
+  const db = getSupabaseServer();
+  const sinceIso = new Date(Date.now() - cooldownMs).toISOString();
+
+  let query = db
+    .from("notifications")
+    .select("id")
+    .eq("sender_user_id", "system")
+    .eq("metadata->>source", "alertmanager")
+    .eq("metadata->>alertName", alertName)
+    .eq("metadata->>status", status)
+    .gte("created_at", sinceIso)
+    .limit(1);
+
+  if (fingerprint) {
+    query = query.eq("metadata->>fingerprint", fingerprint);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    // Fail open on dedup check so genuine critical alerts are not silently lost.
+    console.warn("[alerts-webhook] Dedup check failed:", error.message);
+    return false;
+  }
+
+  return Array.isArray(data) && data.length > 0;
+}
 
 interface AlertmanagerAlert {
   status: "firing" | "resolved";
@@ -62,14 +99,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
   } else {
-    // No secret configured.
-    if (process.env.NODE_ENV === "production") {
-      // Fail closed in production — misconfiguration is not a permissive state.
-      console.error("[alerts-webhook] REJECTED: AM_WEBHOOK_SECRET is not configured in production. Failing closed.");
+    // No secret configured: fail closed everywhere except explicit local dev/test.
+    const isDevOrTest = process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test" || !!process.env.VITEST;
+    if (!isDevOrTest) {
+      console.error("[alerts-webhook] REJECTED: AM_WEBHOOK_SECRET is not configured outside development/test. Failing closed.");
       return NextResponse.json({ error: "Webhook authentication unconfigured" }, { status: 500 });
     }
-    // Development only: allow without a secret (dev convenience).
-    console.warn("[alerts-webhook] WARNING: AM_WEBHOOK_SECRET not set — request accepted in development mode only.");
+    console.warn("[alerts-webhook] WARNING: AM_WEBHOOK_SECRET not set — request accepted in development/test mode only.");
   }
 
   let payload: AlertmanagerPayload;
@@ -93,13 +129,28 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ ok: true, processed: 0 });
     }
 
+    const parsedCooldown = Number(process.env.AM_ALERT_COOLDOWN_HOURS);
+    const cooldownHours = Number.isFinite(parsedCooldown) && parsedCooldown > 0
+      ? parsedCooldown
+      : DEFAULT_ALERT_COOLDOWN_HOURS;
+    const cooldownMs = cooldownHours * 60 * 60 * 1000;
+
     let sent = 0;
+    let deduplicated = 0;
     for (const alert of alerts) {
       const isFiring = alert.status === "firing";
       const severity = alert.labels.severity || commonLabels.severity || "warning";
       const alertName = alert.labels.alertname || commonLabels.alertname || "Unknown Alert";
       const summary = alert.annotations.summary || commonAnnotations.summary || alertName;
       const description = alert.annotations.description || commonAnnotations.description || "";
+
+      // Suppress duplicate firing/resolved alerts within the cooldown window.
+      // (pgInsertNotification's 15s check misses Alertmanager repeats because Started: timestamps differ.)
+      const duplicate = await isDuplicateAlert(alertName, alert.status, alert.fingerprint, cooldownMs);
+      if (duplicate) {
+        deduplicated++;
+        continue;
+      }
 
       const notifType: "info" | "warning" | "error" =
         severity === "critical" ? "error" : severity === "warning" ? "warning" : "info";
@@ -141,9 +192,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     console.log(
-      `[alerts-webhook] Forwarded ${sent}/${alerts.length} alert(s) (${status}) to ${adminIds.length} admin(s).`
+      `[alerts-webhook] Forwarded ${sent}/${alerts.length} alert(s) (${status}), deduplicated ${deduplicated}, to ${adminIds.length} admin(s).`
     );
-    return NextResponse.json({ ok: true, processed: sent });
+    return NextResponse.json({ ok: true, processed: sent, deduplicated });
   } catch (err: any) {
     console.error("[alerts-webhook] Failed to forward alerts:", err?.message || err);
     // Return 200 so Alertmanager does NOT go into an error backoff loop.

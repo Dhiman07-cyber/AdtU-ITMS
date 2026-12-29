@@ -59,12 +59,57 @@ function canDeliverToSubscriber(
   return Boolean(entry.session.shift) && areShiftsCompatible(entry.session.shift!, tripShift);
 }
 
+function isWsOriginAllowed(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    const exactOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
+    const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || !!process.env.VITEST;
+    if (isDevOrTest) {
+      if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1') return true;
+      if (parsed.hostname.endsWith('.devtunnels.ms') || parsed.hostname.endsWith('.ngrok-free.app')) return true;
+    }
+    const allowed = new Set<string>();
+    const addCandidate = (raw?: string) => {
+      if (!raw) return;
+      try {
+        const u = new URL(raw.includes('://') ? raw : `https://${raw}`);
+        allowed.add(`${u.protocol}//${u.host}`.toLowerCase());
+      } catch { /* ignore */ }
+    };
+    addCandidate(process.env.NEXT_PUBLIC_APP_URL);
+    addCandidate(process.env.VERCEL_URL);
+    addCandidate(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+    addCandidate('https://adtu-itms.vercel.app');
+    for (const entry of (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+      addCandidate(entry);
+    }
+    return allowed.has(exactOrigin);
+  } catch {
+    return false;
+  }
+}
+
 export class WebSocketServer {
   private wss: WsServer | null = null;
   private shuttingDown = false;
 
   start(server: Server): void {
-    this.wss = new WsServer({ server, path: '/ws', maxPayload: MAX_PAYLOAD_BYTES });
+    this.wss = new WsServer({
+      server,
+      path: '/ws',
+      maxPayload: MAX_PAYLOAD_BYTES,
+      verifyClient: (info, done) => {
+        const origin = info.origin || (typeof info.req.headers.origin === 'string' ? info.req.headers.origin : '');
+        // Non-browser internal/mobile clients send no Origin header; browsers always send Origin.
+        if (origin && !isWsOriginAllowed(origin)) {
+          logger.warn('ws_origin_rejected', { origin, ip: getSocketClientIp(info.req) });
+          metricsService.inc('connectionsRejected');
+          done(false, 403, 'Forbidden origin');
+          return;
+        }
+        done(true);
+      },
+    });
 
     this.wss.on('connection', async (ws, request) => {
       if (healthService.isShuttingDown()) {
@@ -199,6 +244,13 @@ export class WebSocketServer {
         return;
       }
 
+      // Guard against mid-auth disconnect race (client closed TCP while Firebase/DB auth was in flight):
+      // abort cleanly before registering session or draining offline queue into a dead socket.
+      if (ws.readyState !== ws.OPEN) {
+        ws.removeListener('message', bufferMessage);
+        return;
+      }
+
       metricsService.inc('authSuccesses');
 
       const isReconnect = request.url?.includes('reconnect_token=');
@@ -215,12 +267,18 @@ export class WebSocketServer {
         }
         if (reconnectToken) {
           // SECURITY: only restore when the token belongs to the authenticated
-          // user. Otherwise a leaked token (shared browser, XSS surface) could
-          // hijack another user's session under their own auth.
+          // user AND their authoritative DB role matches (prevents role-demotion bypass).
           const oldSession = sessionManager.findByReconnectToken(reconnectToken);
-          if (oldSession && oldSession.uid === auth.uid) {
+          if (oldSession && oldSession.uid === auth.uid && oldSession.role === auth.role) {
+            const oldConn = oldSession.socketId !== socketId ? connectionRegistry.get(oldSession.socketId) : undefined;
             subscriptionManager.unsubscribeAll(oldSession.socketId, oldSession);
-            const restored = sessionManager.restoreSession(reconnectToken, socketId);
+            const restored = sessionManager.restoreSession(reconnectToken, socketId, auth.role);
+            if (oldConn) {
+              connectionRegistry.unregister(oldSession.socketId);
+              try {
+                oldConn.ws.close(4000, 'Session superseded by reconnect');
+              } catch { /* ignore */ }
+            }
             if (restored) {
               // Do not blindly restore stale subscriptions; require client to re-subscribe
               // on auth_ok so bus/shift/entitlement checks run against current state.

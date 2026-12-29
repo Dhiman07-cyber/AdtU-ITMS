@@ -27,24 +27,26 @@ export async function GET(request: NextRequest) {
     if (search && search.trim()) {
       const { getSupabaseServer } = await import('@/lib/supabase-server');
       const db = getSupabaseServer();
-      const escaped = search.trim().replace(/%/g, '\\%').replace(/_/g, '\\_');
-      const pattern = `%${escaped}%`;
-      const { data, error } = await db
-        .from('buses')
-        .select('*')
-        .or(`bus_number.ilike.${pattern},id.ilike.${pattern},model.ilike.${pattern},route_name.ilike.${pattern},driver_name.ilike.${pattern}`)
-        .order('bus_number', { ascending: true });
+      const sanitized = search.trim().replace(/[%_,().\\]/g, '');
+      if (sanitized) {
+        const pattern = `%${sanitized}%`;
+        const { data, error } = await db
+          .from('buses')
+          .select('*')
+          .or(`bus_number.ilike.${pattern},id.ilike.${pattern},model.ilike.${pattern},route_name.ilike.${pattern},driver_name.ilike.${pattern}`)
+          .order('bus_number', { ascending: true });
 
-      if (!error && data) {
-        buses = data.map((b: any) => ({
-          ...b,
-          busNumber: b.bus_number,
-          routeId: b.route_id,
-          routeName: b.route_name,
-          driverName: b.driver_name,
-        }));
-      } else {
-        buses = routeId ? await getBusesByRouteId(routeId) : await getAllBuses();
+        if (!error && data) {
+          buses = data.map((b: any) => ({
+            ...b,
+            busNumber: b.bus_number,
+            routeId: b.route_id,
+            routeName: b.route_name,
+            driverName: b.driver_name,
+          }));
+        } else {
+          buses = routeId ? await getBusesByRouteId(routeId) : await getAllBuses();
+        }
       }
     } else {
       buses = routeId
@@ -80,22 +82,55 @@ export async function POST(request: NextRequest) {
     if (!busData.routeId || typeof busData.routeId !== 'string' || busData.routeId.length > 100) {
       return NextResponse.json({ error: 'Valid route ID is required' }, { status: 400 });
     }
-    if (busData.capacity && (typeof busData.capacity !== 'number' || busData.capacity < 1 || busData.capacity > 200)) {
-      return NextResponse.json({ error: 'Capacity must be 1-200' }, { status: 400 });
+    const parsedCapacity = busData.capacity !== undefined ? Number(busData.capacity) : 50;
+    if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1 || parsedCapacity > 200) {
+      return NextResponse.json({ error: 'Capacity must be an integer between 1 and 200' }, { status: 400 });
     }
 
-    const id = busData.busId || `bus_${Date.now()}`;
+    const { normalizeShift, isValidBusShift } = await import('@/lib/utils/shift-utils');
+    const normalizedShift = busData.shift ? normalizeShift(String(busData.shift)) : 'Both';
+    if (!normalizedShift || !isValidBusShift(normalizedShift)) {
+      return NextResponse.json({ error: 'Shift must be Morning, Evening, or Both' }, { status: 400 });
+    }
+
+    const id = typeof busData.busId === 'string' && busData.busId.trim()
+      ? busData.busId.trim()
+      : `bus_${Date.now()}`;
+
+    // H-4 FIX: Prevent canAdd-only moderators from overwriting existing buses via upsert
+    const { getBusById } = await import('@/domains/fleet/services/fleet.service');
+    const existingBus = await getBusById(id);
+    if (existingBus) {
+      return NextResponse.json({ error: `Bus ${id} already exists.` }, { status: 409 });
+    }
+
+    const routeService = await import('@/domains/route');
+    const route = await routeService.getById(busData.routeId.trim());
+    if (!route) {
+      return NextResponse.json({ error: `Route ${busData.routeId} not found.` }, { status: 404 });
+    }
+
+    const allowedStatuses = new Set(['active', 'inactive', 'maintenance', 'enroute', 'idle']);
+    const rawStatus = String(busData.status || 'active').toLowerCase();
+    const mappedStatus = rawStatus === 'under-maintenance' ? 'maintenance' : rawStatus;
+    const normalizedStatus = (allowedStatuses.has(mappedStatus) ? mappedStatus : 'active') as 'active' | 'inactive' | 'maintenance' | 'enroute' | 'idle';
+
     const newBus = {
       id,
       busId: id,
       busNumber: busData.busNumber.trim(),
-      model: (busData.model || 'Standard Model').substring(0, 100),
-      capacity: busData.capacity || 50,
-      driverUID: busData.driverUID || null,
-      driverName: (busData.driverName || '').substring(0, 200),
+      model: String(busData.model || 'Standard Model').substring(0, 100),
+      capacity: parsedCapacity,
+      // H-4/H-5 FIX: Never allow setting driverUID or pre-seeding loads on bus creation
+      driverUID: null,
+      driverName: '',
+      currentMembers: 0,
+      morningLoad: 0,
+      eveningLoad: 0,
+      shift: normalizedShift,
       routeId: busData.routeId.trim(),
-      routeName: (busData.routeName || '').substring(0, 200),
-      status: busData.status || 'active',
+      routeName: (route.routeName || busData.routeName || '').substring(0, 200),
+      status: normalizedStatus,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };

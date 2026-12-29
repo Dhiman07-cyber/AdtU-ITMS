@@ -6,6 +6,7 @@ import { resolveAcademicPolicyRevision } from '@/domains/calendar/services/acade
 import { getCurrentBusFee } from '@/lib/bus-fee-service';
 import { createAuthoritativeFeeSnapshot } from '@/lib/payment/fee-snapshot';
 import { createRazorpayOrder } from '@/lib/payment/razorpay.service';
+import { extractPublicId, isProjectCloudinaryUrl, isUserOwnedPublicId } from '@/lib/cloudinary-server';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { RenewServiceV2Schema } from '@/lib/security/validation-schemas';
@@ -81,24 +82,58 @@ export const POST = withSecurity<RenewServiceBody>(
       return NextResponse.json({ error: 'Bus fee is not configured' }, { status: 500 });
     }
 
+    // Guard against accidental double-payment for the exact same renewal session.
+    {
+      const { getSupabaseServer } = await import('@/lib/supabase-server');
+      const supabase = getSupabaseServer();
+      const { data: existingSessionPay, error: sessionCheckErr } = await supabase
+        .from('payments')
+        .select('payment_id')
+        .eq('student_uid', userId)
+        .eq('session_start_year', trustedSessionStartYear)
+        .eq('session_end_year', trustedSessionEndYear)
+        .eq('status', 'Completed')
+        .limit(1);
+
+      if (sessionCheckErr) {
+        console.error('[renew-service-v2] Failed to verify existing session payments:', sessionCheckErr.message);
+        return NextResponse.json(
+          { error: 'Unable to verify existing payment records. Please try again shortly.' },
+          { status: 503 }
+        );
+      }
+      if (existingSessionPay && existingSessionPay.length > 0) {
+        return NextResponse.json(
+          { error: `You already have a completed payment for session ${trustedSessionStartYear}-${trustedSessionEndYear}.` },
+          { status: 409 }
+        );
+      }
+    }
+
     if (paymentMode === 'online') {
       const receipt = `renewal_${enrollmentId || userId}_${Date.now()}`;
-      const order = await createRazorpayOrder(totalFee, receipt, {
-        userId,
-        studentId: userId,
-        enrollmentId,
-        studentName,
-        durationYears: durationYears.toString(),
-        sessionStartYear: String(trustedSessionStartYear),
-        sessionEndYear: String(trustedSessionEndYear),
-        type: 'renewal',
-        purpose: 'renewal',
-        feeVersion: String(feeSnapshot.feeVersion),
-        feeUpdatedAt: feeSnapshot.feeUpdatedAt,
-        feeRevisionId: feeSnapshot.feeRevisionId,
-        feeAmountPaise: String(feeSnapshot.totalAmountPaise),
-        academicPolicyRevisionId: academicPolicy.id,
-      });
+      // Minimal canonical order notes — no plaintext PII spread (matching create-order/route.ts)
+      let order;
+      try {
+        order = await createRazorpayOrder(totalFee, receipt, {
+          user_id: userId,
+          order_type: 'renewal',
+          duration_years: String(durationYears),
+          session_start_year: String(trustedSessionStartYear),
+          session_end_year: String(trustedSessionEndYear),
+          fee_revision_id: feeSnapshot.feeRevisionId,
+          academic_policy_revision_id: academicPolicy.id,
+          timestamp: new Date().toISOString(),
+        });
+      } catch (orderErr: any) {
+        console.error('[renew-service-v2] Razorpay order creation failed:', orderErr?.message || orderErr);
+        const rawStatus = Number(orderErr?.statusCode);
+        const status = rawStatus === 502 || rawStatus === 503 || rawStatus === 504 ? rawStatus : 502;
+        return NextResponse.json(
+          { error: 'Payment gateway is temporarily unavailable. Please try again shortly or use offline payment.' },
+          { status }
+        );
+      }
 
       // Persist the pre-checkout Pending row in public.payments (matching create-order/route.ts)
       const { paymentsSupabaseService } = await import('@/lib/services/payments-supabase');
@@ -153,18 +188,52 @@ export const POST = withSecurity<RenewServiceBody>(
     }
 
     if (paymentMode === 'offline') {
+      // SECURITY (HIGH-1 / HIGH-2): Enforce strict project Cloudinary HTTPS URL + uploader UID ownership
+      // before persisting receiptImageUrl (blocks javascript: Stored XSS and cross-tenant Cloudinary deletion IDOR).
+      const cleanReceiptUrl = typeof receiptImageUrl === 'string' ? receiptImageUrl.trim() : '';
+      if (cleanReceiptUrl) {
+        if (!isProjectCloudinaryUrl(cleanReceiptUrl)) {
+          return NextResponse.json(
+            { error: 'Receipt image URL must be a valid project Cloudinary HTTPS URL.' },
+            { status: 400 }
+          );
+        }
+        const receiptPublicId = extractPublicId(cleanReceiptUrl);
+        if (!receiptPublicId || !isUserOwnedPublicId(receiptPublicId, userId)) {
+          return NextResponse.json(
+            { error: 'Forbidden: receipt image must belong to your account.' },
+            { status: 403 }
+          );
+        }
+      }
+
       const { getSupabaseServer } = await import('@/lib/supabase-server');
       const supabase = getSupabaseServer();
       const cleanTxId = transactionId ? transactionId.trim() : '';
       if (cleanTxId) {
+        // SECURITY: Reject PostgREST filter metacharacters & wildcards
+        if (!/^[A-Za-z0-9/_-]{3,100}$/.test(cleanTxId)) {
+          return NextResponse.json(
+            { error: 'Transaction reference ID may only contain letters, numbers, hyphens, underscores, or slashes (3–100 characters).' },
+            { status: 400 }
+          );
+        }
 
-        // 1. Check if transaction ID was already used in public.payments
-        const { data: existingPay } = await supabase
+        // 1. Check if transaction ID was already used in public.payments (fail closed on error)
+        const { data: existingPay, error: existingPayErr } = await supabase
           .from('payments')
           .select('payment_id')
           .ilike('offline_transaction_id', cleanTxId)
           .in('status', ['Completed', 'Pending'])
           .limit(1);
+
+        if (existingPayErr) {
+          console.error('[renew-service-v2] Payment duplicate check failed:', existingPayErr.message);
+          return NextResponse.json(
+            { error: 'Unable to verify payment reference right now. Please try again shortly.' },
+            { status: 503 }
+          );
+        }
 
         if (existingPay && existingPay.length > 0) {
           return NextResponse.json(
@@ -173,13 +242,21 @@ export const POST = withSecurity<RenewServiceBody>(
           );
         }
 
-        // 2. Direct PostgreSQL JSONB filter across active public.applications (<2ms, 0 memory overhead)
-        const { data: dupApps } = await supabase
+        // 2. Direct PostgreSQL JSONB filter across active public.applications (fail closed on error)
+        const { data: dupApps, error: dupAppsErr } = await supabase
           .from('applications')
           .select('application_id')
           .not('state', 'in', '("rejected","cancelled","expired")')
           .or(`form_data->>transactionId.ilike.${cleanTxId},form_data->paymentInfo->>paymentReference.ilike.${cleanTxId},form_data->paymentInfo->>transactionId.ilike.${cleanTxId},form_data->paymentDetails->>transactionId.ilike.${cleanTxId},payment_info->>transactionId.ilike.${cleanTxId}`)
           .limit(1);
+
+        if (dupAppsErr) {
+          console.error('[renew-service-v2] Application duplicate check failed:', dupAppsErr.message);
+          return NextResponse.json(
+            { error: 'Unable to verify payment reference right now. Please try again shortly.' },
+            { status: 503 }
+          );
+        }
 
         if (dupApps && dupApps.length > 0) {
           return NextResponse.json(
@@ -219,7 +296,7 @@ export const POST = withSecurity<RenewServiceBody>(
             totalFee,
             paymentInfo: { paymentMode: 'offline', amountPaid: totalFee, feeSnapshot },
             transactionId: transactionId || '',
-            receiptImageUrl: receiptImageUrl || '',
+            receiptImageUrl: cleanReceiptUrl,
             paidAt: paidAt || '',
             paymentMode: 'offline',
             phoneNumber: (student as any).phone || '',

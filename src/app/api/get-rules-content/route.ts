@@ -24,7 +24,7 @@ export const GET = withSecurity(
         }
     },
     {
-        requiredRoles: [],
+        requiredRoles: ['admin'],
         schema: EmptySchema,
         rateLimit: RateLimits.READ,
     }

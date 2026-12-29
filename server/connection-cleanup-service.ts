@@ -4,10 +4,10 @@ import { subscriptionManager } from './subscription-manager';
 import { heartbeatService } from './heartbeat-service';
 
 export class ConnectionCleanupService {
-  cleanup(socketId: string): void {
+  cleanup(socketId: string, options?: { allowReconnect?: boolean }): void {
     const session = sessionManager.get(socketId);
     // F-WS-03: Snapshot session.subscriptions into disconnectedSessions BEFORE unsubscribeAll() clears the Set
-    sessionManager.delete(socketId);
+    sessionManager.delete(socketId, options);
     if (session) {
       subscriptionManager.unsubscribeAll(socketId, session);
     }
@@ -18,7 +18,7 @@ export class ConnectionCleanupService {
   cleanupAll(): void {
     const socketIds = Array.from(connectionRegistry.getSocketIds());
     for (const socketId of socketIds) {
-      this.cleanup(socketId);
+      this.cleanup(socketId, { allowReconnect: false });
     }
   }
 }

@@ -341,6 +341,7 @@ export default function BusFeeConfigCard() {
     });
   };
 
+  const hasUnchangedAmount = activeAmount !== null && Number(busFees) === Number(activeAmount);
   const isLocked = Boolean(pendingRevision);
   const minDatetimeAttr = formatLocalDateTimeInput(MIN_LEAD_MINUTES);
 
@@ -355,7 +356,7 @@ export default function BusFeeConfigCard() {
           <div>
             <h2 className="text-slate-900 dark:text-white font-semibold text-lg">Bus Fee Configuration</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Schedule annual fees with a 10-minute rollback window. Keeps 1 active + up to 2 recent backups.
+              Update or schedule annual bus fees. You can revert to your most recent backup anytime.
             </p>
           </div>
         </div>
@@ -363,8 +364,8 @@ export default function BusFeeConfigCard() {
         <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-500/25 shrink-0">
           <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <div className="leading-tight">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-              Active Fee
+            <p className="text-[11px] font-semibold tracking-wide text-emerald-700 dark:text-emerald-300">
+              Active fee
             </p>
             <p className="text-sm font-bold text-slate-900 dark:text-white">
               {loadingFees ? '...' : activeAmount !== null ? `₹${activeAmount.toLocaleString('en-IN')}` : 'Not set'}
@@ -532,9 +533,6 @@ export default function BusFeeConfigCard() {
             onChange={(e) => setEffectiveFrom(e.target.value)}
             className="bg-white dark:bg-[#0B0D12] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white h-10 cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed"
           />
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Minimum {MIN_LEAD_MINUTES} minutes ahead (rollback grace window).
-          </p>
         </div>
       </div>
 
@@ -579,43 +577,46 @@ export default function BusFeeConfigCard() {
         </div>
       )}
 
-      {/* Recent Backups (Max 2) */}
+      {/* History */}
       {backups.length > 0 && (
-        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-white/[0.02] p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-            <History className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-            <span>Previous Fee Backups ({backups.length}/2 kept)</span>
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-white/[0.02] p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-200">
+            <History className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+            <span>History</span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {backups.map((b, idx) => (
-              <div
-                key={b.id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#0B0D12] px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white">
-                    ₹{b.amount.toLocaleString('en-IN')}{' '}
-                    <span className="font-normal text-[10px] text-slate-500 dark:text-slate-400">
-                      (Backup {idx + 1})
-                    </span>
-                  </p>
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                    Effective {formatReadableDateTime(b.effectiveFrom)}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={isLocked}
-                  onClick={() => handlePrefillBackup(b.amount)}
-                  className="h-7 px-2.5 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 shrink-0 cursor-pointer disabled:opacity-50"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {backups.map((b, idx) => {
+              const endedAt = idx === 0 ? activeEffectiveFrom : backups[idx - 1]?.effectiveFrom;
+              return (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-[#0B0D12] px-4 py-3.5"
                 >
-                  <RotateCcw className="h-3 w-3 mr-1" />
-                  Revert
-                </Button>
-              </div>
-            ))}
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-base font-bold text-slate-900 dark:text-white">
+                      ₹{b.amount.toLocaleString('en-IN')}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                      {formatReadableDateTime(b.effectiveFrom)}
+                      {endedAt ? ` → ${formatReadableDateTime(endedAt)}` : ''}
+                    </p>
+                  </div>
+                  {idx === 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={isLocked}
+                      onClick={() => handlePrefillBackup(b.amount)}
+                      className="h-9 px-3.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                      Revert
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -630,7 +631,7 @@ export default function BusFeeConfigCard() {
         <Button
           type="button"
           onClick={handleUpdateFees}
-          disabled={savingFees || loadingFees || isLocked || busFees <= 0}
+          disabled={savingFees || loadingFees || isLocked || busFees <= 0 || hasUnchangedAmount}
           className="bg-blue-600 hover:bg-blue-700 text-white h-10 px-5 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
         >
           {savingFees ? (

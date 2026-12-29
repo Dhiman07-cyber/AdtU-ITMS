@@ -1,0 +1,13 @@
+title = "ADTU ITMS Gitleaks Secret Scanning Config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow explicit example templates, test fixtures, and documentation placeholders"
+paths = [
+  '''^\.env\.example$''',
+  '''^docker-compose\.integration\.yml$''',
+  '''\.test\.ts$''',
+  '''\.spec\.ts$''',
+]

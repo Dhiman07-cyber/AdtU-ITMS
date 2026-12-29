@@ -61,37 +61,93 @@ export class ResilientRedisClient {
         if (this.clientSocket && !this.clientSocket.destroyed) this.clientSocket.destroy();
 
         return new Promise((resolve) => {
+            let settled = false;
+            const settle = (val: boolean) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(connectTimer);
+                resolve(val);
+            };
+            const connectTimeoutMs = this.options.connectTimeoutMs ?? 5000;
+            const connectTimer = setTimeout(() => {
+                if (gen !== this.generation) return;
+                logger.warn('redis_client_connect_timeout', { host: this.host, port: this.port, connectTimeoutMs });
+                this.isConnected = false;
+                if (this.clientSocket && !this.clientSocket.destroyed) this.clientSocket.destroy();
+                this.scheduleReconnect();
+                settle(false);
+            }, connectTimeoutMs);
+            connectTimer.unref();
+
+            let authPending = Boolean(this.password);
+
             try {
                 const onConnect = () => {
                     if (gen !== this.generation) return;
-                    this.isConnected = true;
                     this.clientSocket?.setKeepAlive(true, 30000);
-                    logger.info('redis_client_connected', { host: this.host, port: this.port });
                     if (this.password && this.clientSocket) {
                         const authCmd = (this.username && this.username !== 'default')
                             ? ['AUTH', this.username, this.password]
                             : ['AUTH', this.password];
                         this.sendCommand(this.clientSocket, authCmd);
+                    } else {
+                        this.isConnected = true;
+                        logger.info('redis_client_connected', { host: this.host, port: this.port });
+                        settle(true);
                     }
-                    resolve(true);
                 };
 
                 this.clientSocket = this.isTls
                     ? tls.connect({ host: this.host, port: this.port, servername: this.host }, onConnect)
                     : net.createConnection({ host: this.host, port: this.port }, onConnect);
 
+                // Drain Redis PUBLISH/AUTH replies continuously so the TCP receive buffer never
+                // fills up and causes Redis to disconnect the publish socket under heavy traffic.
+                this.clientSocket.on('data', (chunk: Buffer) => {
+                    if (gen !== this.generation) return;
+                    if (authPending) {
+                        const text = chunk.toString('utf8');
+                        if (text.includes('+OK')) {
+                            authPending = false;
+                            this.isConnected = true;
+                            logger.info('redis_client_connected', { host: this.host, port: this.port });
+                            settle(true);
+                            return;
+                        }
+                        if (text.includes('-WRONGPASS') || text.includes('-NOAUTH') || text.includes('-ERR')) {
+                            authPending = false;
+                            this.isConnected = false;
+                            logger.error('redis_client_auth_failed', { error: text.trim().slice(0, 120) });
+                            this.clientSocket?.destroy();
+                            this.scheduleReconnect();
+                            settle(false);
+                            return;
+                        }
+                    }
+                    if (chunk.length > 0 && chunk[0] === 0x2d) {
+                        const lineEnd = chunk.indexOf('\r\n');
+                        const errLine = chunk.toString('utf8', 1, lineEnd > 0 ? lineEnd : Math.min(chunk.length, 200));
+                        logger.warn('redis_client_protocol_error', { error: errLine });
+                        if (errLine.includes('NOAUTH') || errLine.includes('WRONGPASS')) {
+                            this.isConnected = false;
+                            this.clientSocket?.destroy();
+                        }
+                    }
+                });
+
                 this.clientSocket.on('error', (err) => {
                     if (gen !== this.generation) return;
                     logger.warn('redis_client_error', { error: err.message });
                     this.isConnected = false;
                     this.scheduleReconnect();
-                    resolve(false);
+                    settle(false);
                 });
 
                 this.clientSocket.on('close', () => {
                     if (gen !== this.generation) return;
                     this.isConnected = false;
                     this.scheduleReconnect();
+                    settle(false);
                 });
 
                 this.initSubSocket();
@@ -99,7 +155,7 @@ export class ResilientRedisClient {
                 if (gen !== this.generation) return;
                 logger.warn('redis_connection_exception', { error: (err as Error).message });
                 this.scheduleReconnect();
-                resolve(false);
+                settle(false);
             }
         });
     }
@@ -164,6 +220,7 @@ export class ResilientRedisClient {
     }
 
     private scheduleSubscriptionReconnect() {
+        if (this.subReconnectTimer) return;
         this.subReconnectTimer = setTimeout(() => {
             this.subReconnectTimer = null;
             if (this.isConnected) this.initSubSocket();
@@ -200,6 +257,19 @@ export class ResilientRedisClient {
         };
 
         while (offset < buffer.length) {
+            if (buffer[offset] === 0x2d) { // '-' RESP error (e.g. NOAUTH / ERR)
+                const errEnd = buffer.indexOf('\r\n', offset + 1);
+                if (errEnd === -1) break;
+                logger.warn('redis_sub_protocol_error', { error: buffer.toString('utf8', offset + 1, errEnd) });
+                offset = errEnd + 2;
+                continue;
+            }
+            if (buffer[offset] === 0x2b) { // '+' simple string (e.g. +OK from AUTH)
+                const okEnd = buffer.indexOf('\r\n', offset + 1);
+                if (okEnd === -1) break;
+                offset = okEnd + 2;
+                continue;
+            }
             if (buffer[offset] !== 0x2a) { // '*'
                 const nextStar = buffer.indexOf('*', offset + 1);
                 if (nextStar === -1) return Buffer.alloc(0);
@@ -270,6 +340,26 @@ export class ResilientRedisClient {
             this.reconnectTimer = null;
             this.connect();
         }, 5000 + jitterMs);
+        this.reconnectTimer.unref();
+    }
+
+    public disconnect(): void {
+        this.generation++;
+        this.subGeneration++;
+        this.isConnected = false;
+        this.isSubConnected = false;
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        if (this.subReconnectTimer) {
+            clearTimeout(this.subReconnectTimer);
+            this.subReconnectTimer = null;
+        }
+        if (this.clientSocket && !this.clientSocket.destroyed) this.clientSocket.destroy();
+        if (this.subSocket && !this.subSocket.destroyed) this.subSocket.destroy();
+        this.clientSocket = null;
+        this.subSocket = null;
     }
 
     private encodeCommand(args: string[]): string {

@@ -3,7 +3,56 @@
  * Handles all Razorpay payment operations including order creation and verification
  */
 
+import { rupeesToPaise } from '@/lib/payment/fee-snapshot';
 import crypto from 'crypto';
+
+const DEFAULT_RAZORPAY_TIMEOUT_MS = Number(process.env.RAZORPAY_TIMEOUT_MS || 15_000);
+
+function isTransientRazorpayError(error: any): boolean {
+  const statusCode = error?.statusCode || error?.status;
+  if (statusCode === 502 || statusCode === 503 || statusCode === 504 || statusCode === 429) {
+    return true;
+  }
+  const code = String(error?.code || error?.cause?.code || '');
+  return ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'GATEWAY_TIMEOUT'].includes(code);
+}
+
+async function withGatewayTimeout<T>(promise: Promise<T>, timeoutMs: number = DEFAULT_RAZORPAY_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err: any = new Error('Razorpay payment gateway timed out');
+          err.statusCode = 504;
+          err.code = 'GATEWAY_TIMEOUT';
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function withTransientReadRetry<T>(operation: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      if (attempt > 0) {
+        await new Promise((res) => setTimeout(res, 500 * attempt));
+      }
+      return await withGatewayTimeout(operation());
+    } catch (error: any) {
+      lastError = error;
+      if (!isTransientRazorpayError(error) || attempt === maxRetries) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
 
 // Razorpay Types
 export interface RazorpayOrder {
@@ -79,12 +128,13 @@ export async function createRazorpayOrder(
 ): Promise<RazorpayOrder> {
   const razorpay = await initializeRazorpay();
   
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100))) {
+  const amountInPaise = rupeesToPaise(amount);
+  if (amountInPaise === null) {
     throw new Error('Invalid amount. Amount must be greater than 0');
   }
 
   const options = {
-    amount: Math.round(amount * 100), // Convert to paise
+    amount: amountInPaise, // Exact integer paise
     currency: 'INR',
     receipt: receipt || `rcpt_${Date.now()}`,
     notes: notes || {},
@@ -99,14 +149,12 @@ export async function createRazorpayOrder(
         console.log(`[Razorpay] Retrying order creation (attempt ${attempt + 1}/${maxRetries + 1})...`);
         await new Promise((res) => setTimeout(res, 1000 * attempt));
       }
-      const order = await razorpay.orders.create(options);
+      const order = await withGatewayTimeout<RazorpayOrder>(razorpay.orders.create(options));
       return order;
     } catch (error: any) {
       lastError = error;
-      const statusCode = error?.statusCode || error?.status;
-      const isGatewayError = statusCode === 503 || statusCode === 502 || statusCode === 504;
-      if (!isGatewayError) {
-        break; // Do not retry non-gateway errors (e.g. 400 bad auth/request)
+      if (!isTransientRazorpayError(error)) {
+        break; // Do not retry deterministic client/auth errors (e.g. 400/401)
       }
     }
   }
@@ -189,10 +237,10 @@ export function verifyRazorpaySignature(
  * Fetch payment details from Razorpay
  * @param paymentId - Razorpay payment ID
  */
-export async function fetchPaymentDetails(paymentId: string) {
+export async function fetchPaymentDetails(paymentId: string): Promise<any> {
   try {
     const razorpay = await initializeRazorpay();
-    const payment = await razorpay.payments.fetch(paymentId);
+    const payment = await withTransientReadRetry<any>(() => razorpay.payments.fetch(paymentId));
     return payment;
   } catch (error: any) {
     const message = error?.error?.description || error?.message || 'Failed to fetch payment details';
@@ -208,10 +256,10 @@ export async function fetchPaymentDetails(paymentId: string) {
  * Fetch order details from Razorpay
  * @param orderId - Razorpay order ID
  */
-export async function fetchOrderDetails(orderId: string) {
+export async function fetchOrderDetails(orderId: string): Promise<any> {
   try {
     const razorpay = await initializeRazorpay();
-    const order = await razorpay.orders.fetch(orderId);
+    const order = await withTransientReadRetry<any>(() => razorpay.orders.fetch(orderId));
     return order;
   } catch (error: any) {
     const message = error?.error?.description || error?.message || 'Failed to fetch order details';
@@ -227,10 +275,10 @@ export async function fetchOrderDetails(orderId: string) {
  * Fetch payments for a specific order from Razorpay
  * @param orderId - Razorpay order ID
  */
-export async function fetchOrderPayments(orderId: string) {
+export async function fetchOrderPayments(orderId: string): Promise<any> {
   try {
     const razorpay = await initializeRazorpay();
-    const payments = await razorpay.orders.fetchPayments(orderId);
+    const payments = await withTransientReadRetry<any>(() => razorpay.orders.fetchPayments(orderId));
     return payments;
   } catch (error: any) {
     const message = error?.error?.description || error?.message || 'Failed to fetch order payments';

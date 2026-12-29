@@ -1,5 +1,6 @@
 'use client';
 
+import * as Sentry from '@sentry/nextjs';
 import React, { useEffect } from 'react';
 import Link from 'next/link';
 
@@ -15,7 +16,7 @@ export default function Error({
   reset: () => void;
 }) {
   useEffect(() => {
-    // Log error to client telemetry or service worker
+    Sentry.captureException(error);
     console.error('App Segment Error:', error);
   }, [error]);
 

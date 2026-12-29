@@ -18,8 +18,10 @@ export async function GET(req: NextRequest) {
             );
         }
 
+        const { updatedBy: _u, updatedByUid: _uid, ...publicUiConfig } = (result.data || {}) as Record<string, any>;
+
         return NextResponse.json({
-            config: result.data,
+            config: publicUiConfig,
             updatedAt: result.updatedAt,
             source: 'postgresql'
         }, {

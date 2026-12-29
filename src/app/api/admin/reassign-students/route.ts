@@ -1,12 +1,12 @@
 import { createAuditEvent,type AuditActorRole } from '@/domains/audit';
-import { getAllBuses,reassignStudentsAtomically } from '@/domains/fleet';
+import { getAllBuses, invalidateBusCache, reassignStudentsAtomically } from '@/domains/fleet';
 import { getStudentById } from '@/domains/identity';
 import { withSecurity } from '@/lib/security/api-security';
 import { requireAdminPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { ReassignStudentsSchema } from '@/lib/security/validation-schemas';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { getShiftDeltas,normalizeShift } from '@/lib/utils/shift-utils';
+import { getShiftDeltas, isStudentBusShiftCompatible, isValidStudentShift, normalizeShift } from '@/lib/utils/shift-utils';
 import { getUpdaterInfo } from '@/lib/utils/updatedBy';
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
@@ -17,7 +17,7 @@ type ReassignmentAssignment = {
     fromBusId: string;
     toBusId: string;
     toBusNumber: string;
-    shift: 'Morning' | 'Evening' | 'Both';
+    shift: 'Morning' | 'Evening';
     stop_name?: string;
 };
 
@@ -123,9 +123,24 @@ export const POST = withSecurity<ReassignStudentsBody>(
                     throw new ReassignmentValidationError(`Student ${studentId} not found`, 404);
                 }
 
+                if (studentData.status !== 'active' || studentData.seatReleasedAt || studentData.seat_released_at) {
+                    throw new ReassignmentValidationError(
+                        `Student ${assignment.studentName || studentId} does not hold an active seat and cannot be reassigned.`,
+                        409
+                    );
+                }
+
+                const normalizedTargetShift = normalizeShift(targetShift);
+                if (!normalizedTargetShift || !isValidStudentShift(normalizedTargetShift)) {
+                    throw new ReassignmentValidationError(
+                        `Invalid target shift for ${assignment.studentName || studentId}. Students may only be assigned to Morning or Evening.`,
+                        400
+                    );
+                }
+
                 const currentBusId = studentData.busId || '';
 
-                if (currentBusId === toBusId && studentData.shift === targetShift) {
+                if (currentBusId === toBusId && normalizeShift(studentData.shift) === normalizedTargetShift) {
                     continue;
                 }
 
@@ -141,6 +156,13 @@ export const POST = withSecurity<ReassignStudentsBody>(
                     throw new ReassignmentValidationError(`Target bus ${toBusId} not found`, 404);
                 }
 
+                if (!isStudentBusShiftCompatible(normalizedTargetShift, targetBusData.shift || 'Both')) {
+                    throw new ReassignmentValidationError(
+                        `Bus ${targetBusData.busNumber || toBusId} operates in ${targetBusData.shift || 'Both'} shift and cannot serve ${assignment.studentName || studentId} (${normalizedTargetShift} shift).`,
+                        409
+                    );
+                }
+
                 const originalShift = normalizeShift(studentData.shift);
                 if (!originalShift) {
                     throw new ReassignmentValidationError(`Student ${assignment.studentName || studentId} profile missing valid shift assignment.`, 400);
@@ -148,7 +170,7 @@ export const POST = withSecurity<ReassignStudentsBody>(
 
                 const studentUpdateData: Record<string, unknown> = {
                     busId: toBusId,
-                    shift: targetShift,
+                    shift: normalizedTargetShift,
                     routeId: (targetBusData as any).routeId || '',
                     updatedAt: new Date().toISOString(),
                 };
@@ -165,11 +187,17 @@ export const POST = withSecurity<ReassignStudentsBody>(
 
                 if (!busLoadChanges.has(toBusId)) busLoadChanges.set(toBusId, { morningDelta: 0, eveningDelta: 0 });
                 const targetChanges = busLoadChanges.get(toBusId)!;
-                const dstDeltas = getShiftDeltas(targetShift);
+                const dstDeltas = getShiftDeltas(normalizedTargetShift);
                 if (dstDeltas.affectsMorning) targetChanges.morningDelta++;
                 if (dstDeltas.affectsEvening) targetChanges.eveningDelta++;
 
-                effectiveAssignments.push({ ...assignment, _originalShift: originalShift, _studentUpdateData: studentUpdateData } as any);
+                effectiveAssignments.push({
+                    ...assignment,
+                    shift: normalizedTargetShift,
+                    _originalShift: originalShift,
+                    _originalStopName: studentData.stop_name || '',
+                    _studentUpdateData: studentUpdateData,
+                } as any);
             }
 
             // ── Phase 2b: Validate capacity per bus using accumulated deltas (PG bus data) ──
@@ -208,6 +236,7 @@ export const POST = withSecurity<ReassignStudentsBody>(
             }));
 
             await reassignStudentsAtomically(rpcPlans);
+            invalidateBusCache();
 
             // Invalidate student assignment caches for all reassigned students
             try {

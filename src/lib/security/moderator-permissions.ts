@@ -14,6 +14,11 @@ type PermissionKey<C extends PermissionCategory> = keyof ModeratorPermissions[C]
 const permissionCache = new Map<string, { permissions: ModeratorPermissions; expiresAt: number }>();
 const PERMISSION_CACHE_TTL_MS = 60 * 1000;
 
+const _roleListeners = ((globalThis as any).__itmsRoleInvalidationListeners ??= new Set<(uid: string) => void>());
+_roleListeners.add((uid: string) => {
+  permissionCache.delete(uid);
+});
+
 export async function getModeratorPermissions(uid: string): Promise<ModeratorPermissions> {
   const cached = permissionCache.get(uid);
   if (cached && Date.now() < cached.expiresAt) {
@@ -24,7 +29,12 @@ export async function getModeratorPermissions(uid: string): Promise<ModeratorPer
   }
 
   const moderator = await getModeratorById(uid);
-  if (!moderator || (moderator.status && moderator.status !== 'active')) {
+  const rawStatus = moderator?.status;
+  const isSuspendedOrInactive =
+    rawStatus !== undefined &&
+    rawStatus !== null &&
+    String(rawStatus).toLowerCase().trim() !== 'active';
+  if (!moderator || isSuspendedOrInactive) {
     permissionCache.set(uid, {
       permissions: ZERO_MODERATOR_PERMISSIONS,
       expiresAt: Date.now() + PERMISSION_CACHE_TTL_MS,
@@ -75,10 +85,10 @@ export async function isModeratorActive(uid: string): Promise<boolean> {
     // Compare by checking the cached field used to distinguish them.
     return perms !== ZERO_MODERATOR_PERMISSIONS;
   }
-  // Cache miss after getModeratorPermissions — can't happen in practice, but
-  // be safe: treat as active only if getModeratorById returns active status.
   const moderator = await getModeratorById(uid);
-  return Boolean(moderator && (!moderator.status || moderator.status === 'active'));
+  if (!moderator) return false;
+  const rawStatus = moderator.status;
+  return rawStatus === undefined || rawStatus === null || String(rawStatus).toLowerCase().trim() === 'active';
 }
 
 export async function requireAdminPermission(

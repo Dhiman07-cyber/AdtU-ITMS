@@ -1,6 +1,5 @@
 "use client";
 
-import DispatchReviewPanel from "@/components/maps/DispatchReviewPanel";
 import FleetMap from "@/components/maps/FleetMap";
 
 export default function ModeratorFleetMapPage() {
@@ -9,7 +8,6 @@ export default function ModeratorFleetMapPage() {
       <div className="flex-1 min-h-0 flex flex-col">
         <FleetMap role="moderator" />
       </div>
-      <DispatchReviewPanel role="moderator" />
     </div>
   );
 }

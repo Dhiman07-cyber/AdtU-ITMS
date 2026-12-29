@@ -1,5 +1,7 @@
 import { deleteUserAndData } from '@/lib/cleanup-helpers';
+import { clearDriverDisplayCache } from '@/lib/services/driver-display-cache';
 import { verifyApiAuth } from '@/lib/security/api-auth';
+import { invalidateDriverStatusCache } from '@/lib/security/driver-status';
 import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { NextResponse } from 'next/server';
 
@@ -12,20 +14,23 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     if (permissionDenied) return permissionDenied;
 
     const { id } = await params;
-    
-    console.log(`Deleting driver with ID: ${id}`);
-    
+
     const result = await deleteUserAndData(id, 'driver');
-    
+    invalidateDriverStatusCache(id);
+    clearDriverDisplayCache();
+
     if (!result.success) {
-      return NextResponse.json({ 
-        error: result.error || 'Failed to delete driver' 
-      }, { status: 500 });
+      const isConflict = Boolean(result.error && /active trip/i.test(result.error));
+      const isNotFound = result.error === 'User not found';
+      return NextResponse.json(
+        { error: isConflict || isNotFound ? result.error : 'Failed to delete driver' },
+        { status: isNotFound ? 404 : isConflict ? 409 : 500 }
+      );
     }
-    
-    return NextResponse.json({ 
-      success: true, 
-      message: 'Driver deleted successfully' 
+
+    return NextResponse.json({
+      success: true,
+      message: 'Driver deleted successfully',
     });
   } catch (error) {
     console.error('Error deleting driver:', error);

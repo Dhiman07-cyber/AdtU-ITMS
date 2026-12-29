@@ -78,3 +78,22 @@ jobs:
         run: npm ci --prefer-offline
       - name: Run Vitest Suite
         run: npm run test:run
+
+  security-gate:
+    name: 3. Secret Scan & Production Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret Scan (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Production Dependency Vulnerability Audit (Critical Gate)
+        # Note: Tighten to --audit-level=high once breaking firebase@13 upgrade (@grpc/grpc-js) is completed.
+        run: npm audit --omit=dev --audit-level=critical

@@ -11,7 +11,7 @@ import { suppressConsoleWarnings } from '@/lib/console-suppress';
 import { Analytics as VercelAnalytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import type { Metadata } from 'next';
-import { APP_NAME } from '@/lib/app-config';
+import { APP_NAME, isProduction } from '@/lib/app-config';
 import Analytics from '@/components/Analytics';
 import { Suspense } from 'react';
 import '../styles/animations.css';
@@ -49,7 +49,7 @@ export const metadata: Metadata = {
     title: `${APP_NAME} - Integrated Transit Management`,
     description: 'Real-time bus tracking and transport management for AdtU.',
   },
-  manifest: '/manifest.json',
+  manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
@@ -58,7 +58,7 @@ export const metadata: Metadata = {
   icons: {
     icon: '/favicon.ico',
     shortcut: '/favicon.ico',
-    apple: '/icons/icon-192x192.png',
+    apple: isProduction ? '/adtu-itms-logo.png' : '/adtu-logo.png',
   },
 };
 
@@ -91,7 +91,7 @@ export default function RootLayout({
         <script
           id="itms-boot-redirect-script"
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{if(location.pathname!=='/')return;var dest=null;var hint=localStorage.getItem('adtu_bus_session_hint');if(hint==='student'||hint==='driver'||hint==='admin'||hint==='moderator'){dest='/'+hint;}else if(hint==='apply'){dest='/apply/form';}if(!dest){var raw=localStorage.getItem('adtu_bus_user_data');if(raw){var u=JSON.parse(raw);var r=u&&u.role;if(r==='student'||r==='driver'||r==='admin'||r==='moderator'){dest='/'+r;}}}if(!dest){var st=localStorage.getItem('applicationState');var pending=localStorage.getItem('adtu_bus_pending_app')==='1';var needs=localStorage.getItem('adtu_bus_needs_app')==='1';var hasDraft=Boolean(localStorage.getItem('applicationDraft'));if(pending||needs||hasDraft||(st&&/^(draft|verified|submitted|pending|awaiting_verification|verified_upcoming|pending_seat_allocation)$/.test(st))){dest='/apply/form';}}if(dest){document.documentElement.classList.add('itms-boot-redirecting');location.replace(dest);setTimeout(function(){document.documentElement.classList.remove('itms-boot-redirecting');},4000);}}catch(e){}})();`,
+            __html: `(function(){try{if(location.pathname!=='/')return;var dest=null;var raw=localStorage.getItem('adtu_bus_user_data');if(raw){var u=JSON.parse(raw);var r=u&&u.role;if(r==='student'||r==='driver'||r==='admin'||r==='moderator'){dest='/'+r;}}if(!dest){var hint=localStorage.getItem('adtu_bus_session_hint');if(hint==='student'||hint==='driver'||hint==='admin'||hint==='moderator'){dest='/'+hint;}else if(hint==='apply'){var st=localStorage.getItem('applicationState');var pending=localStorage.getItem('adtu_bus_pending_app')==='1';var needs=localStorage.getItem('adtu_bus_needs_app')==='1';if(pending||needs||(st&&/^(draft|verified|submitted|pending|awaiting_verification|verified_upcoming|pending_seat_allocation)$/.test(st))){dest='/apply/form';}}}if(dest){document.documentElement.classList.add('itms-boot-redirecting');location.replace(dest);setTimeout(function(){document.documentElement.classList.remove('itms-boot-redirecting');},2500);}}catch(e){document.documentElement.classList.remove('itms-boot-redirecting');}})();`,
           }}
         />
       </head>

@@ -1,6 +1,7 @@
 import { reconcileUnresolvedCapture, confirmManualRefund, denyManualRefund } from '@/lib/payment/payment.service';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -145,7 +146,7 @@ export const POST = withSecurity(
     } catch (err: any) {
       console.error('[AdminPaymentReconcileAPI] Error:', err);
       return NextResponse.json(
-        { error: err?.message || 'Internal error processing payment reconciliation' },
+        { error: safeErrorMessage(err, 'Internal error processing payment reconciliation') },
         { status: 500 }
       );
     }

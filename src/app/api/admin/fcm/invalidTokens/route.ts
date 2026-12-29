@@ -40,7 +40,9 @@ export const GET = withSecurity(
             studentId: token.user_id,
             tokenHash: token.token_hash,
             platform: token.platform || 'unknown',
-            lastSeen: new Date(token.last_seen).toISOString(),
+            lastSeen: token.last_seen && !Number.isNaN(Date.parse(token.last_seen))
+                ? new Date(token.last_seen).toISOString()
+                : null,
             valid: token.valid,
         }));
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { emitEvent } from '@/domains/realtime/event-emitter';
 import { getByUid } from '@/domains/student';
 import { getTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
+import { isPickupBlockActive } from '@/lib/pickup-blocks';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { WaitingFlagDeleteSchema, WaitingFlagPostSchema, WaitingFlagQuerySchema } from '@/lib/security/validation-schemas';
@@ -11,11 +12,10 @@ import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
 import { isShiftCompatible, isMatchingBusId, getBusIdVariations } from '@/lib/utils';
 import { putPickupPoint, deletePickupPoint, PICKUP_TTL_SECONDS } from '@/domains/gps/services/pickup-runtime';
 import { recoverPickupPoint } from '@/domains/gps/services/recover-pickup-point';
-import { readCurrentTripLocation } from '@/domains/gps/services/current-trip-location';
-import { checkApproachingBusWindow, projectPointToRouteCorridor } from '@/domains/route/services/route-alignment-engine';
 import { NextResponse } from 'next/server';
 
 const FLAG_COLUMNS = 'id, student_uid, student_name, bus_id, route_id, shift, status, trip_id, created_at, expires_at, dispatch_review';
+const APPROXIMATE_ACCURACY_THRESHOLD_METERS = 150;
 
 async function reusePickup(db: ReturnType<typeof getSupabaseServer>, flag: {
     id: string; student_uid: string; bus_id: string; trip_id: string;
@@ -28,7 +28,16 @@ async function reusePickup(db: ReturnType<typeof getSupabaseServer>, flag: {
     }
     if (point) {
         return NextResponse.json({
-            success: true, flagId: flag.id, flag: { ...flag, lat: point.lat, lng: point.lng }, alreadyActive: true,
+            success: true,
+            flagId: flag.id,
+            flag: {
+                ...flag,
+                lat: point.noLocation ? null : point.lat,
+                lng: point.noLocation ? null : point.lng,
+                ...(point.approximate ? { approximate: true } : {}),
+                ...(point.noLocation ? { locationAvailable: false } : {}),
+            },
+            alreadyActive: true,
         });
     }
 
@@ -36,7 +45,7 @@ async function reusePickup(db: ReturnType<typeof getSupabaseServer>, flag: {
 }
 
 export const POST = withSecurity(async (_request, { auth, body }) => {
-    const { busId, lat, lng, timestamp, accuracy } = body as any;
+    const { busId, lat, lng, accuracy } = body as any;
     const db = getSupabaseServer();
     // Assignment and entitlement are checked against the current authoritative profile.
     const [studentLookup, tripLookup] = await Promise.allSettled([
@@ -61,6 +70,32 @@ export const POST = withSecurity(async (_request, { auth, body }) => {
         return NextResponse.json({ error: 'Your assigned route does not match the active trip. Refresh your assignment and retry.', code: 'ROUTE_ASSIGNMENT_MISMATCH' }, { status: 403 });
     }
 
+    // Reject new pickup requests while the student has an active block from this trip's driver (fail closed).
+    if (trip.driver_id) {
+        const { data: blockRow, error: blockErr } = await db
+            .from('pickup_driver_blocks')
+            .select('active, expires_at')
+            .eq('driver_uid', trip.driver_id)
+            .eq('student_uid', auth.uid)
+            .eq('active', true)
+            .maybeSingle();
+        if (blockErr) {
+            return NextResponse.json(
+                { error: 'Pickup eligibility data is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' },
+                { status: 503 }
+            );
+        }
+        if (blockRow && isPickupBlockActive(blockRow)) {
+            return NextResponse.json(
+                {
+                    error: 'Your pickup requests have been temporarily paused due to suspicious activity. If you believe this is an error, please contact the administrative office.',
+                    code: 'PICKUP_BLOCKED',
+                },
+                { status: 403 }
+            );
+        }
+    }
+
     // Retry the same active request without creating a second request or changing its point.
     let existing;
     try {
@@ -71,78 +106,49 @@ export const POST = withSecurity(async (_request, { auth, body }) => {
     }
     if (existing.error) return NextResponse.json({ error: 'Pickup lookup is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
     if (existing.data) return reusePickup(db, existing.data);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 25 || lat > 28.5 || lng < 89.5 || lng > 96.5) return NextResponse.json({ error: 'A location in the operating region is required', code: 'OUT_OF_OPERATING_REGION' }, { status: 400 });
-    if (!Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > 60000) {
-        return NextResponse.json({ error: 'Location is stale or the device clock drifted > 60s. Obtain a fresh location.', code: 'TIMESTAMP_EXPIRED' }, { status: 400 });
-    }
-    if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) {
-        const error = Number.isFinite(accuracy) && accuracy > 150
-            ? `Reported GPS accuracy (${accuracy}m) is too low. Obtain a more accurate fix.`
-            : 'Please obtain a location with a valid GPS accuracy.';
-        return NextResponse.json({ error, code: 'ACCURACY_TOO_LOW' }, { status: 400 });
+
+    // Alpha V1: Location is optional informational context, never a route-based admission gate.
+    // Server receipt time is always used instead of client timestamps.
+    const serverNowMs = Date.now();
+    const hasLat = lat !== undefined && lat !== null;
+    const hasLng = lng !== undefined && lng !== null;
+    if (hasLat !== hasLng) {
+        return NextResponse.json({ error: 'Both latitude and longitude are required when sending location.', code: 'INVALID_COORDINATES' }, { status: 400 });
     }
 
-    const targetRouteId = trip.route_id || assignedRouteId;
-    if (!targetRouteId) {
-        return NextResponse.json({ error: 'Unable to resolve assigned route for waiting flag verification.', code: 'ROUTE_UNRESOLVED' }, { status: 400 });
-    }
-    const studentCorridor = projectPointToRouteCorridor({ lat, lng }, targetRouteId);
-    if (!studentCorridor.isInCorridor) {
-        return NextResponse.json({
-            error: 'You must be at the roadside along your bus route to raise a waiting flag.',
-            code: 'OUT_OF_ROUTE_CORRIDOR',
-            crossTrackDistanceMeters: studentCorridor.crossTrackDistanceMeters,
-            nearestStopDistanceMeters: studentCorridor.nearestStopDistanceMeters,
-        }, { status: 403 });
-    }
+    const hasCoordinates = hasLat && hasLng;
+    let sanitizedLat: number | null = null;
+    let sanitizedLng: number | null = null;
+    let sanitizedAccuracy: number | undefined;
+    let isApproximate = false;
 
-    let currentTripLocation;
-    try {
-        currentTripLocation = await readCurrentTripLocation(trip.bus_id, trip.trip_id);
-    } catch {
-        return NextResponse.json({ error: 'The bus GPS state is temporarily unavailable. Please retry.', code: 'DATABASE_UNAVAILABLE' }, { status: 503 });
-    }
-    if (!currentTripLocation || currentTripLocation.trip_id !== trip.trip_id || currentTripLocation.bus_id !== trip.bus_id) {
-        return NextResponse.json({
-            error: 'Live bus GPS location is currently unavailable or stale. Please try again once the bus reports a fresh location.',
-            code: 'BUS_LOCATION_UNAVAILABLE',
-        }, { status: 409 });
-    }
-    const busFix = currentTripLocation.location;
-    const busFixTime = Date.parse(currentTripLocation.fix_time);
-    const busFixAgeMs = Date.now() - busFixTime;
-    if (!Number.isFinite(busFix.lat) || !Number.isFinite(busFix.lng)
-        || !Number.isFinite(busFixAgeMs) || busFixAgeMs < -5_000 || busFixAgeMs > 120_000) {
-        return NextResponse.json({
-            error: 'Live bus GPS location is currently unavailable or stale. Please try again once the bus reports a fresh location.',
-            code: 'BUS_LOCATION_UNAVAILABLE',
-        }, { status: 409 });
-    }
-
-    const busCorridor = projectPointToRouteCorridor({ lat: busFix.lat, lng: busFix.lng }, targetRouteId);
-    const windowCheck = checkApproachingBusWindow(
-        busCorridor.routeProgressMeters,
-        studentCorridor.routeProgressMeters,
-        trip.shift || 'Morning',
-    );
-    if (windowCheck.alreadyPassed) {
-        return NextResponse.json({
-            error: 'Your bus has already passed your location on the route.',
-            code: 'BUS_ALREADY_PASSED',
-            busDeltaMeters: windowCheck.busDeltaMeters,
-        }, { status: 409 });
-    }
-    if (windowCheck.tooFarUpstream) {
-        return NextResponse.json({
-            error: 'You can raise your waiting flag once the bus is within 4 km of your location.',
-            code: 'BUS_TOO_FAR_UPSTREAM',
-            upstreamDistanceMeters: windowCheck.signedAheadMeters,
-        }, { status: 400 });
+    if (hasCoordinates) {
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+            return NextResponse.json({ error: 'Invalid coordinates provided.', code: 'INVALID_COORDINATES' }, { status: 400 });
+        }
+        if (lat < 25 || lat > 28.5 || lng < 89.5 || lng > 96.5) {
+            return NextResponse.json({ error: 'Provided location is outside the operating region.', code: 'OUT_OF_OPERATING_REGION' }, { status: 400 });
+        }
+        sanitizedLat = lat;
+        sanitizedLng = lng;
+        if (typeof accuracy === 'number' && Number.isFinite(accuracy) && accuracy > 0) {
+            sanitizedAccuracy = accuracy;
+        }
+        isApproximate = sanitizedAccuracy === undefined || sanitizedAccuracy > APPROXIMATE_ACCURACY_THRESHOLD_METERS;
     }
 
     const flagId = randomUUID();
     try {
-      await putPickupPoint({ flagId, tripId: trip.trip_id, busId: trip.bus_id, studentUid: auth.uid, lat, lng });
+      await putPickupPoint({
+        flagId,
+        tripId: trip.trip_id,
+        busId: trip.bus_id,
+        studentUid: auth.uid,
+        lat: sanitizedLat,
+        lng: sanitizedLng,
+        ...(sanitizedAccuracy !== undefined ? { accuracy: sanitizedAccuracy } : {}),
+        ...(hasCoordinates ? { approximate: isApproximate } : { noLocation: true }),
+      });
     } catch {
       return NextResponse.json({ error: 'Private pickup location storage is unavailable. Please retry.', code: 'PICKUP_RUNTIME_UNAVAILABLE' }, { status: 503 });
     }
@@ -152,7 +158,7 @@ export const POST = withSecurity(async (_request, { auth, body }) => {
         result = await db.from('waiting_flags').insert({
           id: flagId, student_uid: auth.uid, student_name: student.fullName || student.name || 'Student',
           bus_id: trip.bus_id, route_id: trip.route_id, trip_id: trip.trip_id, shift: trip.shift,
-          status: 'raised', expires_at: new Date(Date.now() + PICKUP_TTL_SECONDS * 1000).toISOString(),
+          status: 'raised', expires_at: trip.expires_at || new Date(serverNowMs + PICKUP_TTL_SECONDS * 1000).toISOString(),
         }).select(FLAG_COLUMNS).single();
     } catch {
         await deletePickupPoint(trip.bus_id, flagId).catch(() => {});
@@ -195,7 +201,16 @@ export const POST = withSecurity(async (_request, { auth, body }) => {
       emitEvent(`student_${auth.uid}`, 'waiting_flag_created', flag),
     ]);
     invalidateBusTripSnapshot(trip.bus_id);
-    return NextResponse.json({ success: true, flagId: flag.id, flag: { ...flag, lat, lng } });
+    return NextResponse.json({
+      success: true,
+      flagId: flag.id,
+      flag: {
+        ...flag,
+        lat: sanitizedLat,
+        lng: sanitizedLng,
+        ...(hasCoordinates ? { approximate: isApproximate } : { locationAvailable: false }),
+      },
+    });
 }, { requiredRoles: ['student'], schema: WaitingFlagPostSchema, rateLimit: RateLimits.WAITING_FLAG, allowBodyToken: true });
 
 /**
@@ -234,13 +249,12 @@ export const DELETE = withSecurity(
         // 2. Evict from Redis active flags
         await deletePickupPoint(authoritativeBusId, flagId).catch(() => {});
 
-        // 3. Non-blocking Broadcast via WebSocket (Background)
-        emitEvent(`waiting_flags_${authoritativeBusId}`, 'waiting_flag_removed', { flagId, studentUid, shift: flagShift, reason: 'cancelled' }).catch(err => {
-            console.warn('Broadcast failed (non-critical):', err);
-        });
-        emitEvent(`student_${studentUid}`, 'waiting_flag_removed', { flagId, studentUid, shift: flagShift, reason: 'cancelled' }).catch(err => {
-            console.warn('Broadcast failed (non-critical):', err);
-        });
+        // 3. Await WS broadcasts via allSettled so serverless runtimes do not freeze before
+        //    the driver's live map receives the cancellation (prevents ghost waiting-flag pins).
+        await Promise.allSettled([
+            emitEvent(`waiting_flags_${authoritativeBusId}`, 'waiting_flag_removed', { flagId, studentUid, shift: flagShift, reason: 'cancelled' }),
+            emitEvent(`student_${studentUid}`, 'waiting_flag_removed', { flagId, studentUid, shift: flagShift, reason: 'cancelled' }),
+        ]);
         invalidateBusTripSnapshot(authoritativeBusId);
 
         return NextResponse.json({ success: true });

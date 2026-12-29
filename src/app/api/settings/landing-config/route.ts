@@ -8,10 +8,11 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
     try {
         const landingConfigResult = await getLandingConfig();
+        const { updatedBy: _u, updatedByUid: _uid, ...publicLandingConfig } = (landingConfigResult.data || {}) as Record<string, any>;
 
         return NextResponse.json({
             success: true,
-            config: landingConfigResult.data,
+            config: publicLandingConfig,
             updatedAt: landingConfigResult.updatedAt
         }, {
             headers: {

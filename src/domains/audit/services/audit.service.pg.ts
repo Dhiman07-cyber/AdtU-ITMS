@@ -56,11 +56,15 @@ const VALID_CATEGORIES = [
   'system',
   'payment',
   'payments',
+  'financial',
+  'finance',
+  'security',
+  'pickup',
 ] as const;
 
-const VALID_SEVERITIES = ['low', 'medium', 'high'] as const;
+const VALID_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
 
-const VALID_ACTOR_ROLES = ['admin', 'moderator', 'system'] as const;
+const VALID_ACTOR_ROLES = ['admin', 'moderator', 'driver', 'system'] as const;
 
 // ─── Service Functions ───────────────────────────────────────────────────────
 
@@ -75,6 +79,7 @@ export async function createAuditEvent(
 ): Promise<AuditResult> {
   // ── Validate ──
   if (!(VALID_CATEGORIES as readonly string[]).includes(input.category)) {
+    console.error(`[Audit] Rejected audit event — invalid category "${input.category}" for action "${input.action}"`);
     return {
       success: false,
       error: `Invalid audit category: ${input.category}`,
@@ -82,6 +87,7 @@ export async function createAuditEvent(
   }
 
   if (!(VALID_SEVERITIES as readonly string[]).includes(input.severity)) {
+    console.error(`[Audit] Rejected audit event — invalid severity "${input.severity}" for action "${input.action}"`);
     return {
       success: false,
       error: `Invalid audit severity: ${input.severity}`,
@@ -89,6 +95,7 @@ export async function createAuditEvent(
   }
 
   if (!(VALID_ACTOR_ROLES as readonly string[]).includes(input.actor_role)) {
+    console.error(`[Audit] Rejected audit event — invalid actor_role "${input.actor_role}" for action "${input.action}"`);
     return {
       success: false,
       error: `Invalid audit actor_role: ${input.actor_role}`,

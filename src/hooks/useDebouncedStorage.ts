@@ -75,7 +75,7 @@ export function useDebouncedStorage<T extends Record<string, any>>(
    */
   const idleCallbackRef = useRef<ReturnType<typeof requestIdleCallback> | ReturnType<typeof setTimeout> | null>(null);
 
-  const flush = () => {
+  const flush = useCallback(() => {
     if (!pendingData.current) return;
 
     const dataToSave = { ...pendingData.current };
@@ -100,12 +100,12 @@ export function useDebouncedStorage<T extends Record<string, any>>(
     }
 
     pendingData.current = null;
-  };
+  }, [key, filterObjectForStorage]);
 
   /**
    * Save data with debouncing
    */
-  const save = (data: Partial<T>) => {
+  const saveStable = useCallback((data: Partial<T>) => {
     // Update pending data
     pendingData.current = { ...pendingData.current, ...data };
 
@@ -121,12 +121,12 @@ export function useDebouncedStorage<T extends Record<string, any>>(
         flush();
       }
     }, debounceMs);
-  };
+  }, [debounceMs, flush]);
 
   /**
    * Load data from localStorage
    */
-  const load = (): T | null => {
+  const loadStable = useCallback((): T | null => {
     try {
       const stored = localStorage.getItem(key);
       if (!stored) {
@@ -140,7 +140,7 @@ export function useDebouncedStorage<T extends Record<string, any>>(
       console.warn(`[useDebouncedStorage] Failed to read from localStorage:`, error);
       return null;
     }
-  };
+  }, [key]);
 
   /**
    * Clear storage
@@ -202,9 +202,6 @@ export function useDebouncedStorage<T extends Record<string, any>>(
       flushSync();
     };
   }, [key, filterObjectForStorage]);
-
-  const saveStable = useCallback(save, [key, debounceMs, filterObjectForStorage]);
-  const loadStable = useCallback(load, [key]);
 
   return useMemo(() => ({ save: saveStable, load: loadStable, clear }), [saveStable, loadStable, clear]);
 }

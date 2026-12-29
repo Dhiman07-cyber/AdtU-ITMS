@@ -1,4 +1,5 @@
 import { withSecurity } from '@/lib/security/api-security';
+import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { getBusIdVariations } from '@/lib/utils';
@@ -12,16 +13,21 @@ import { NextResponse } from 'next/server';
  * for student-driver dispute adjudication.
  */
 export const GET = withSecurity(
-  async (request) => {
+  async (request, { auth, requestId }) => {
     try {
+      const permDenied = await requireModeratorPermission(auth, 'drivers', 'canView', requestId);
+      if (permDenied) return permDenied;
+
       const supabase = getSupabaseServer();
       const url = new URL(request.url);
 
       const tripId = url.searchParams.get('tripId') || url.searchParams.get('trip_id');
       const busId = url.searchParams.get('busId') || url.searchParams.get('bus_id');
       const routeId = url.searchParams.get('routeId') || url.searchParams.get('route_id');
-      const limit = Math.min(Math.max(1, parseInt(url.searchParams.get('limit') || '50', 10)), 200);
-      const offset = Math.max(0, parseInt(url.searchParams.get('offset') || '0', 10));
+      const rawLimit = Number.parseInt(url.searchParams.get('limit') || '50', 10);
+      const rawOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
+      const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 200) : 50;
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 
       let query = supabase
         .from('stop_dwell_logs')
@@ -51,8 +57,9 @@ export const GET = withSecurity(
       const { data, error, count } = await query;
 
       if (error) {
+        console.error('[trip-dwell-logs] query error:', error.message);
         return NextResponse.json(
-          { success: false, error: `Failed to fetch stop dwell logs: ${error.message}` },
+          { success: false, error: 'Failed to fetch stop dwell logs' },
           { status: 500 }
         );
       }
@@ -70,8 +77,9 @@ export const GET = withSecurity(
         offset,
       });
     } catch (err: any) {
+      console.error('[trip-dwell-logs] unexpected error:', err?.message);
       return NextResponse.json(
-        { success: false, error: err?.message || 'Internal server error' },
+        { success: false, error: 'Internal server error' },
         { status: 500 }
       );
     }

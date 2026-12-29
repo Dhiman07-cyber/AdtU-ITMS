@@ -334,7 +334,7 @@ local newRawTs  = tonumber(ARGV[4])
 local maxJump   = tonumber(ARGV[5])
 local maxSkew   = tonumber(ARGV[6])
 
-local cur = redis.call('HMGET', key, 'lat', 'lng', 'ts', 'rawTs', 'tripId', 'tripStartedAtMs', 'tripEnded')
+local cur = redis.call('HMGET', key, 'lat', 'lng', 'ts', 'rawTs', 'tripId', 'tripStartedAtMs', 'tripEnded', 'accuracy')
 local oldTripStart = tonumber(cur[6])
 local newTripStart = tonumber(ARGV[13])
 if cur[7] == '1' and cur[5] == ARGV[12] then
@@ -407,10 +407,20 @@ if curLat ~= nil and curLng ~= nil then
   end
 
   if curTs ~= nil and newTs > 0 then
-    local timeDiffSec = (newTs - curTs) / 1000.0
-    if dist > 100 and timeDiffSec > 0.5 then
-      local speedMps = dist / timeDiffSec
-      local maxSpeedMps = 200.0 / 3.6
+    local dt = (newTs - curTs) / 1000.0
+    if dist > 100 and dt > 0 then
+      local effectiveDt = dt
+      if effectiveDt < 0.1 then effectiveDt = 0.1 end
+      local prevAcc = tonumber(cur[8]) or 0
+      local currAcc = tonumber(ARGV[11]) or 0
+      if prevAcc < 0 then prevAcc = 0 elseif prevAcc > 150 then prevAcc = 150 end
+      if currAcc < 0 then currAcc = 0 elseif currAcc > 150 then currAcc = 150 end
+      local jitterAllowance = (prevAcc + currAcc) * 0.5
+      if jitterAllowance > 100 then jitterAllowance = 100 end
+      local effectiveDist = dist - jitterAllowance
+      if effectiveDist < 0 then effectiveDist = 0 end
+      local speedMps = effectiveDist / effectiveDt
+      local maxSpeedMps = 120.0 / 3.6
       if speedMps > maxSpeedMps then
         return 'speed'
       end
@@ -462,7 +472,7 @@ function boundMap<K, V>(map: Map<K, V>, max: number = 500): void {
 }
 
 const MAX_JUMP_M = 5000;
-const MAX_SPEED_MPS = 200 / 3.6;
+const MAX_SPEED_MPS = 120 / 3.6;
 
 function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const R = 6371e3;
@@ -524,7 +534,13 @@ function memoryGuard(
     }
 
     if (dist > effectiveMaxJump) return 'jump';
-    if (dist > 100 && timeDiffSec > 0.5 && dist / timeDiffSec > MAX_SPEED_MPS) return 'speed';
+    if (dist > 100 && timeDiffSec > 0) {
+      const prevAcc = Math.min(Math.max(Number(cur.accuracy ?? 0) || 0, 0), 150);
+      const currAcc = Math.min(Math.max(Number(accuracy ?? 0) || 0, 0), 150);
+      const jitterAllowance = Math.min((prevAcc + currAcc) * 0.5, 100);
+      const effectiveDist = Math.max(0, dist - jitterAllowance);
+      if (effectiveDist / Math.max(timeDiffSec, 0.1) > MAX_SPEED_MPS) return 'speed';
+    }
   }
 
   const clampedRaw = newRawTs !== null

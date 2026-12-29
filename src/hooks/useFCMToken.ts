@@ -36,6 +36,9 @@ export const useFCMToken = () => {
 
         const fetchToken = async () => {
             try {
+                if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+                    return;
+                }
                 const token = await getFCMToken();
                 if (isMountedRef.current && token) {
                     setFcmToken(token);

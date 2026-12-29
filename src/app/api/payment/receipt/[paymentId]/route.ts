@@ -45,42 +45,47 @@ export async function GET(
     );
   }
 
-  const payment = await paymentsSupabaseService.getPaymentById(paymentId);
-  if (!payment) {
-    return NextResponse.json({ error: 'Payment record not found' }, { status: 404 });
-  }
+  try {
+    const payment = await paymentsSupabaseService.getPaymentById(paymentId);
+    if (!payment) {
+      return NextResponse.json({ error: 'Payment record not found' }, { status: 404 });
+    }
 
-  if (auth.role === 'student' && payment.student_uid !== auth.uid) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
+    if (auth.role === 'student' && payment.student_uid !== auth.uid) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
-  if (auth.role === 'moderator' && !(await canModeratorDownloadReceipt(auth.uid))) {
-    return NextResponse.json({ error: 'Moderator payment permission not granted' }, { status: 403 });
-  }
+    if (auth.role === 'moderator' && !(await canModeratorDownloadReceipt(auth.uid))) {
+      return NextResponse.json({ error: 'Moderator payment permission not granted' }, { status: 403 });
+    }
 
-  if (payment.status !== 'Completed') {
-    return NextResponse.json(
-      { error: 'Receipt is available only after payment approval' },
-      { status: 403 }
-    );
-  }
+    if (payment.status !== 'Completed') {
+      return NextResponse.json(
+        { error: 'Receipt is available only after payment approval' },
+        { status: 403 }
+      );
+    }
 
-  const pdfBuffer = await generateReceiptPdf(payment);
-  if (!pdfBuffer) {
+    const pdfBuffer = await generateReceiptPdf(payment);
+    if (!pdfBuffer) {
+      return NextResponse.json({ error: 'Failed to generate receipt' }, { status: 500 });
+    }
+
+    const firstName = String(payment.student_name || 'Student').trim().split(/\s+/)[0] || 'Student';
+    const receiptCode = formatReceiptCode(payment);
+    const safeFilename = `${safeFilenamePart(firstName)}_${safeFilenamePart(receiptCode)}.pdf`;
+
+    return new NextResponse(new Uint8Array(pdfBuffer), {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safeFilename}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+        Pragma: 'no-cache',
+      },
+    });
+  } catch (err) {
+    console.error('[ReceiptDownload] Unexpected error:', err instanceof Error ? err.message : err);
     return NextResponse.json({ error: 'Failed to generate receipt' }, { status: 500 });
   }
-
-  const firstName = String(payment.student_name || 'Student').trim().split(/\s+/)[0] || 'Student';
-  const receiptCode = formatReceiptCode(payment);
-  const safeFilename = `${safeFilenamePart(firstName)}_${safeFilenamePart(receiptCode)}.pdf`;
-
-  return new NextResponse(new Uint8Array(pdfBuffer), {
-    headers: {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${safeFilename}"`,
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-      Pragma: 'no-cache',
-    },
-  });
 }

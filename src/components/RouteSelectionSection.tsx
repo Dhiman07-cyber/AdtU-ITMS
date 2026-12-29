@@ -13,6 +13,7 @@ import {
 	checkCapacityForApplication
 } from '@/lib/bus-capacity-checker';
 import { Route } from '@/lib/types';
+import { isStudentBusShiftCompatible } from '@/lib/utils/shift-utils';
 import { AlertCircle,Info,Loader2 } from 'lucide-react';
 import { useEffect,useState } from 'react';
 
@@ -95,20 +96,12 @@ export default function RouteSelectionSection({
         (selectedRoute as any).busId === bus.id
       );
 
-      // Filter buses based on shift if shift is selected
-      // Bus shift field can be "Morning" or "Both"
-      // If student selects "Morning" shift -> show buses with shift "Morning" or "Both"
-      // If student selects "Evening" shift -> show buses with shift "Both" only (evening buses must support both shifts)
+      // Filter buses based on shift using canonical compatibility:
+      // Morning student -> Morning or Both buses; Evening student -> Evening or Both buses
       if (selectedShift) {
-        associated = associated.filter(bus => {
-          const busShift = bus.shift || 'Both'; // Default to 'Both' if not specified
-          if (selectedShift === 'Morning') {
-            return busShift === 'Morning' || busShift === 'Both';
-          } else if (selectedShift === 'Evening') {
-            return busShift === 'Both'; // Only buses that run both shifts can serve evening
-          }
-          return true;
-        });
+        associated = associated.filter(bus =>
+          isStudentBusShiftCompatible(selectedShift, bus.shift || 'Both')
+        );
       }
 
       setAssociatedBuses(associated);
@@ -177,17 +170,11 @@ export default function RouteSelectionSection({
       (routes.find(r => r.routeId === routeId) as any)?.busId === bus.id
     );
 
-    // Filter by shift if selected
+    // Filter by shift using canonical compatibility
     if (selectedShift) {
-      associated = associated.filter(bus => {
-        const busShift = bus.shift || 'Both';
-        if (selectedShift === 'Morning') {
-          return busShift === 'Morning' || busShift === 'Both';
-        } else if (selectedShift === 'Evening') {
-          return busShift === 'Both';
-        }
-        return true;
-      });
+      associated = associated.filter(bus =>
+        isStudentBusShiftCompatible(selectedShift, bus.shift || 'Both')
+      );
     }
 
     if (associated.length === 1) {
@@ -365,23 +352,36 @@ export default function RouteSelectionSection({
                   <SelectValue placeholder={!selectedShift ? "Select Shift First" : "Select Route"} />
                 </SelectTrigger>
                 <SelectContent className="max-h-[300px] w-[var(--radix-select-trigger-width)] min-w-[280px] md:min-w-[350px] bg-white dark:bg-[#0c0e1a] border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-200">
-                  {[...routes]
-                    .sort((a, b) => {
-                      const aLabel = String(a.routeName || a.routeId || '');
-                      const bLabel = String(b.routeName || b.routeId || '');
-                      const aNum = aLabel.match(/(\d+)/);
-                      const bNum = bLabel.match(/(\d+)/);
-                      if (aNum && bNum) {
-                        const diff = Number(aNum[1]) - Number(bNum[1]);
-                        if (diff !== 0) return diff;
-                      }
-                      return aLabel.localeCompare(bLabel, undefined, { numeric: true, sensitivity: 'base' });
-                    })
-                    .map((route) => (
-                      <SelectItem key={route.routeId} value={route.routeId} className="text-xs">
-                        {formatRouteDisplay(route)}
-                      </SelectItem>
-                    ))}
+                  {(() => {
+                    const shiftEligibleRoutes = selectedShift && buses.length > 0
+                      ? routes.filter(route => {
+                          const routeBuses = buses.filter(
+                            bus => bus.routeId === route.routeId || (route as any).busId === bus.id
+                          );
+                          return routeBuses.some(bus =>
+                            isStudentBusShiftCompatible(selectedShift, bus.shift || 'Both')
+                          );
+                        })
+                      : routes;
+                    const displayRoutes = shiftEligibleRoutes.length > 0 ? shiftEligibleRoutes : routes;
+                    return [...displayRoutes]
+                      .sort((a, b) => {
+                        const aLabel = String(a.routeName || a.routeId || '');
+                        const bLabel = String(b.routeName || b.routeId || '');
+                        const aNum = aLabel.match(/(\d+)/);
+                        const bNum = bLabel.match(/(\d+)/);
+                        if (aNum && bNum) {
+                          const diff = Number(aNum[1]) - Number(bNum[1]);
+                          if (diff !== 0) return diff;
+                        }
+                        return aLabel.localeCompare(bLabel, undefined, { numeric: true, sensitivity: 'base' });
+                      })
+                      .map((route) => (
+                        <SelectItem key={route.routeId} value={route.routeId} className="text-xs">
+                          {formatRouteDisplay(route)}
+                        </SelectItem>
+                      ));
+                  })()}
                 </SelectContent>
               </Select>
             </div>

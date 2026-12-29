@@ -7,8 +7,9 @@
 
 import { Button } from '@/components/ui/button';
 import { Dialog,DialogContent,DialogTitle } from '@/components/ui/dialog';
+import { loadCachedQrToken, saveCachedQrToken } from '@/lib/bus-pass/qr-cache';
 import { AnimatePresence,motion } from "motion/react";
-import { CheckCircle,Copy,Download,Share2,ShieldCheck,X } from 'lucide-react';
+import { CheckCircle,Copy,Download,Loader2,QrCode,Share2,ShieldCheck,X } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { useEffect,useRef,useState } from 'react';
 import { toast } from 'sonner';
@@ -31,14 +32,73 @@ export default function StudentQRDisplay({
     studentUid,
     studentName,
     enrollmentId,
+    validUntil,
     isActive
 }: StudentQRDisplayProps) {
     const [copied, setCopied] = useState(false);
+    const [secureToken, setSecureToken] = useState<string | null>(null);
+    const [qrError, setQrError] = useState(false);
+    const [qrRetryNonce, setQrRetryNonce] = useState(0);
     const qrRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (!isOpen) setCopied(false);
     }, [isOpen]);
+
+    // Permanent-for-session opaque QR token (no raw UID, no 15-min rotation timer).
+    // Cached in localStorage so the downloaded/displayed QR stays identical & works offline.
+    useEffect(() => {
+        if (!isOpen || !isActive || !studentUid) {
+            setSecureToken(null);
+            setQrError(false);
+            return;
+        }
+
+        const cached = loadCachedQrToken(studentUid, validUntil);
+        if (cached) {
+            setSecureToken(cached);
+            setQrError(false);
+            return;
+        }
+
+        let cancelled = false;
+        setQrError(false);
+
+        const fetchSecureToken = async () => {
+            try {
+                const { auth } = await import('@/lib/firebase');
+                const idToken = await auth.currentUser?.getIdToken();
+                if (!idToken || cancelled) return;
+                const res = await fetch('/api/bus-pass/generate-secure-qr', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({ studentUid }),
+                });
+                if (!res.ok) {
+                    if (!cancelled) setQrError(true);
+                    return;
+                }
+                const data = await res.json();
+                if (!cancelled && typeof data?.token === 'string' && data.token.length > 60) {
+                    setSecureToken(data.token);
+                    saveCachedQrToken(studentUid, validUntil, data.token, data.expiresAt || null);
+                    setQrError(false);
+                } else if (!cancelled) {
+                    setQrError(true);
+                }
+            } catch {
+                if (!cancelled) setQrError(true);
+            }
+        };
+
+        void fetchSecureToken();
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, isActive, studentUid, validUntil, qrRetryNonce]);
 
     const handleCopyId = async () => {
         if (enrollmentId) {
@@ -323,30 +383,53 @@ export default function StudentQRDisplay({
                                     {/* QR Display */}
                                     <div className="flex-1 flex items-center justify-center relative z-10">
                                         <div className="relative p-4 bg-white rounded-[20px] shadow-2xl">
-                                            <div ref={qrRef} className="relative flex items-center justify-center">
-                                                <QRCodeCanvas
-                                                    value={studentUid}
-                                                    size={180}
-                                                    level="H"
-                                                    includeMargin={false}
-                                                    imageSettings={{
-                                                        src: "/icons/icon-192x192.png",
-                                                        height: 40,
-                                                        width: 40,
-                                                        excavate: true,
-                                                        crossOrigin: "anonymous",
-                                                    }}
-                                                />
-                                                {/* Circular Center Image Ring Overlay matching format */}
-                                                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                                                    <div className="w-[42px] h-[42px] rounded-full overflow-hidden border-2 border-white shadow-md bg-white flex items-center justify-center">
-                                                        <img
-                                                            src="/icons/icon-192x192.png"
-                                                            alt="Identity"
-                                                            className="w-full h-full object-cover rounded-full"
+                                            <div ref={qrRef} className="relative flex items-center justify-center w-[180px] h-[180px]">
+                                                {secureToken ? (
+                                                    <>
+                                                        <QRCodeCanvas
+                                                            value={secureToken}
+                                                            size={180}
+                                                            level="M"
+                                                            includeMargin={false}
+                                                            imageSettings={{
+                                                                src: "/icons/icon-192x192.png",
+                                                                height: 40,
+                                                                width: 40,
+                                                                excavate: true,
+                                                                crossOrigin: "anonymous",
+                                                            }}
                                                         />
+                                                        {/* Circular Center Image Ring Overlay matching format */}
+                                                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                                            <div className="w-[42px] h-[42px] rounded-full overflow-hidden border-2 border-white shadow-md bg-white flex items-center justify-center">
+                                                                <img
+                                                                    src="/icons/icon-192x192.png"
+                                                                    alt="Identity"
+                                                                    className="w-full h-full object-cover rounded-full"
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    </>
+                                                ) : qrError ? (
+                                                    <div className="flex flex-col items-center justify-center text-center px-2 gap-2">
+                                                        <QrCode className="h-7 w-7 text-slate-400" />
+                                                        <p className="text-[11px] font-medium text-slate-600 leading-snug">
+                                                            Connect once to load pass QR
+                                                        </p>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setQrRetryNonce((n) => n + 1)}
+                                                            className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                                        >
+                                                            Retry
+                                                        </button>
                                                     </div>
-                                                </div>
+                                                ) : (
+                                                    <div className="flex flex-col items-center justify-center gap-2 text-slate-500">
+                                                        <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+                                                        <span className="text-[11px] font-medium">Preparing pass…</span>
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
                                     </div>
@@ -372,7 +455,7 @@ export default function StudentQRDisplay({
                                     <Button onClick={handleShareQR} className="flex-1 h-12 bg-slate-900 hover:bg-slate-800 border border-white/10 text-white rounded-2xl shadow-lg transition-colors">
                                         <Share2 className="h-4 w-4 mr-2" /> Share
                                     </Button>
-                                    <Button onClick={handleDownloadQR} className="flex-1 h-12 bg-slate-900 hover:bg-slate-800 border border-white/10 text-white rounded-2xl shadow-lg transition-colors">
+                                    <Button onClick={handleDownloadQR} disabled={!secureToken} className="flex-1 h-12 bg-slate-900 hover:bg-slate-800 border border-white/10 text-white rounded-2xl shadow-lg transition-colors disabled:opacity-50">
                                         <Download className="h-4 w-4 mr-2" /> Save
                                     </Button>
                                 </div>

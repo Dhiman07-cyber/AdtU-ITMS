@@ -1,6 +1,6 @@
 import { queryAuditEvents,type AuditEventRow } from '@/domains/audit';
-import { adminAuth } from '@/lib/firebase-admin';
-import { resolveUserRole } from '@/lib/security/role-cache';
+import { verifyApiAuth } from '@/lib/security/api-auth';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import { NextRequest,NextResponse } from 'next/server';
 
 const PAGE_SIZE = 20;
@@ -43,21 +43,12 @@ function rowToResponse(row: AuditEventRow): AuditLogResponse {
 
 export async function GET(req: NextRequest) {
   try {
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
-    }
+    const auth = await verifyApiAuth(req, ['admin']);
+    if (!auth.authenticated) return auth.response;
 
-    const token = authHeader.slice(7).trim();
-    if (!token) {
-      return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
-    }
-    const decodedToken = await adminAuth.verifyIdToken(token);
-    const uid = decodedToken.uid;
-
-    const userRole = await resolveUserRole(uid);
-    if (userRole.role !== 'admin') {
-      return NextResponse.json({ message: 'Access denied. Admin only.' }, { status: 403 });
+    const rl = await applyRateLimit(createRateLimitId(auth.uid, 'admin-audit-logs'), RateLimits.ADMIN);
+    if (!rl.allowed) {
+      return NextResponse.json({ message: 'Too many requests' }, { status: 429, headers: rl.headers });
     }
 
     const { searchParams } = new URL(req.url);
@@ -67,16 +58,28 @@ export async function GET(req: NextRequest) {
     const search = searchParams.get('search') || '';
     const startDate = searchParams.get('startDate') || '';
     const endDate = searchParams.get('endDate') || '';
-    const page = parseInt(searchParams.get('page') || '1', 10);
-    const limit = Math.min(parseInt(searchParams.get('limit') || String(PAGE_SIZE), 10), 50);
+    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+    const rawLimit = Number.parseInt(searchParams.get('limit') || String(PAGE_SIZE), 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 50) : PAGE_SIZE;
+
+    const validDateOnly = /^\d{4}-\d{2}-\d{2}$/;
+    const fromIso = startDate && !Number.isNaN(Date.parse(startDate)) ? startDate : undefined;
+    const toIso = endDate
+      ? validDateOnly.test(endDate)
+        ? `${endDate}T23:59:59.999Z`
+        : !Number.isNaN(Date.parse(endDate))
+        ? endDate
+        : undefined
+      : undefined;
 
     const result = await queryAuditEvents(
       {
         category: category || undefined,
         severity: severity || undefined,
         actor_role: performedByRole || undefined,
-        from_date: startDate || undefined,
-        to_date: endDate ? endDate + 'T23:59:59.999Z' : undefined,
+        from_date: fromIso,
+        to_date: toIso,
         search: search || undefined,
       },
       { page, per_page: limit }

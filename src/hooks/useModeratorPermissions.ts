@@ -27,6 +27,7 @@ interface UseModeratorPermissionsReturn {
     canDriverDelete: boolean;
     canDriverRevoke: boolean;
     canDriverReassign: boolean;
+    canManagePickupBlocks: boolean;
 
     canBusView: boolean;
     canBusAdd: boolean;
@@ -213,6 +214,7 @@ export function useModeratorPermissions(): UseModeratorPermissionsReturn {
         canDriverDelete: permissions.drivers.canDelete,
         canDriverRevoke: Boolean(permissions.drivers.canRevoke),
         canDriverReassign: permissions.drivers.canReassign,
+        canManagePickupBlocks: Boolean(permissions.drivers.canManagePickupBlocks),
 
         // Bus
         canBusView: permissions.buses.canView,

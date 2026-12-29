@@ -25,27 +25,29 @@ export async function GET(request: NextRequest) {
     if (search && search.trim()) {
       const { getSupabaseServer } = await import('@/lib/supabase-server');
       const db = getSupabaseServer();
-      const escaped = search.trim().replace(/%/g, '\\%').replace(/_/g, '\\_');
-      const pattern = `%${escaped}%`;
-      const { data, error } = await db
-        .from('routes')
-        .select('*')
-        .or(`route_name.ilike.${pattern},id.ilike.${pattern}`)
-        .order('route_name', { ascending: true });
+      const sanitized = search.trim().replace(/[%_,().\\]/g, '');
+      if (sanitized) {
+        const pattern = `%${sanitized}%`;
+        const { data, error } = await db
+          .from('routes')
+          .select('*')
+          .or(`route_name.ilike.${pattern},id.ilike.${pattern}`)
+          .order('route_name', { ascending: true });
 
-      if (!error && data && data.length > 0) {
-        routes = data.map((r: any) => ({
-          ...r,
-          routeName: r.route_name || r.name,
-          stops: r.stops || [],
-        }));
-      } else {
-        const term = search.trim().toLowerCase();
-        routes = routes.filter(r =>
-          (r.routeName || r.route_name || '').toLowerCase().includes(term) ||
-          (r.id || '').toLowerCase().includes(term) ||
-          (r.stops || []).some((s: any) => (s.name || s.stopName || s.stop_name || '').toLowerCase().includes(term))
-        );
+        if (!error && data && data.length > 0) {
+          routes = data.map((r: any) => ({
+            ...r,
+            routeName: r.route_name || r.name,
+            stops: r.stops || [],
+          }));
+        } else {
+          const term = sanitized.toLowerCase();
+          routes = routes.filter(r =>
+            (r.routeName || r.route_name || '').toLowerCase().includes(term) ||
+            (r.id || '').toLowerCase().includes(term) ||
+            (r.stops || []).some((s: any) => (s.name || s.stopName || s.stop_name || '').toLowerCase().includes(term))
+          );
+        }
       }
     }
 
@@ -110,6 +112,8 @@ export async function POST(request: NextRequest) {
 
     const docId = await routeService.create(newRoute);
     routeService.invalidateRouteCache();
+    const { invalidateCapacityRouteCache } = await import('@/domains/fleet/services/capacity-cache');
+    invalidateCapacityRouteCache();
 
     return NextResponse.json({ id: docId, ...newRoute, active: mappedStatus === 'active' }, { status: 201, headers: rl.headers });
   } catch (error) {

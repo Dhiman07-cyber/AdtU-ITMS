@@ -55,6 +55,24 @@ if (typeof setInterval !== 'undefined' && !(globalThis as any).__roleCacheCleanu
 // Redis bridge bootstrap (once per process)
 // ============================================================================
 
+const ROLE_INVALIDATION_LISTENERS_KEY = '__itmsRoleInvalidationListeners';
+
+function getRoleInvalidationListeners(): Set<(uid: string) => void> {
+    const g = globalThis as Record<string, unknown>;
+    if (!(g[ROLE_INVALIDATION_LISTENERS_KEY] instanceof Set)) {
+        g[ROLE_INVALIDATION_LISTENERS_KEY] = new Set<(uid: string) => void>();
+    }
+    return g[ROLE_INVALIDATION_LISTENERS_KEY] as Set<(uid: string) => void>;
+}
+
+/**
+ * Register a cross-node invalidation callback (e.g. moderator permission cache,
+ * driver status cache) via a process-wide Set without circular imports or ESM require().
+ */
+export function registerRoleInvalidationListener(listener: (uid: string) => void): void {
+    getRoleInvalidationListeners().add(listener);
+}
+
 // Initialize lazily: if no REDIS_URL this is a no-op, so it is always safe.
 // The handler is called when a remote invalidation arrives via pub/sub so the
 // receiving instance deletes that uid from its own local cache.
@@ -62,12 +80,12 @@ if (typeof setInterval !== 'undefined' && !(globalThis as any).__roleCacheRedisB
     (globalThis as any).__roleCacheRedisBridgeStarted = true;
     initRoleCacheRedis((uid: string) => {
         _roleCache.delete(uid);
-        try {
-            // Also invalidate fine-grained moderator permissions and active-status cache across nodes
-            const { invalidateModeratorPermissionCache } = require('./moderator-permissions');
-            invalidateModeratorPermissionCache(uid);
-        } catch {
-            // best-effort
+        for (const listener of getRoleInvalidationListeners()) {
+            try {
+                listener(uid);
+            } catch {
+                // best-effort
+            }
         }
     });
 }
@@ -154,10 +172,21 @@ export function setCachedRole(uid: string, entry: { role: string; name: string; 
  * normal 5-minute TTL.
  */
 export function invalidateCachedRole(uid: string): void {
-    _roleCache.delete(uid);
+    if (uid === '*') {
+        _roleCache.clear();
+    } else {
+        _roleCache.delete(uid);
+    }
+    // Synchronously notify local listeners (moderator permissions, driver status,
+    // student assignment L1 cache) on the mutating node as well as remote peers.
+    for (const listener of getRoleInvalidationListeners()) {
+        try {
+            listener(uid);
+        } catch {
+            // best-effort
+        }
+    }
     // Broadcast to all other Next.js instances via Redis pub/sub.
-    // This is best-effort: if Redis is down or not configured, the invalidation
-    // is local-only and remote caches will expire after their TTL (5 min).
     publishRoleInvalidation(uid);
 }
 

@@ -15,7 +15,7 @@ import type { LastLocation, LocationUpdate, LocationUpdateNormalized, PipelineRe
 // via gps.service for measured future wiring — it is NOT on this hot path
 // today, and must not be assumed to be until wired + benchmarked.
 
-const MAX_SPEED_KMH = 200;
+const MAX_SPEED_KMH = 120;
 const MAX_JUMP_METERS = 5000;
 // Real-world Android GPS accuracy commonly ranges 80–300 m depending on
 // signal strength, device hardware and urban canyons. 80 m was silently
@@ -89,8 +89,16 @@ export function validateJump(n: LocationUpdateNormalized, last: LastLocation): s
 
   if (distance > effectiveMaxJump) return `Location jump too large (${Math.round(distance)}m)`;
 
-  if (distance > 100 && timeDiff > 0.5) {
-    const calculatedSpeedMps = distance / timeDiff;
+  if (distance > 100 && timeDiff > 0) {
+    const effectiveDt = Math.max(timeDiff, 0.1);
+    // Bounded accuracy-aware jitter deduction (prevents urban Android error-circle jitter
+    // from causing false rejections without raising MAX_SPEED_KMH or letting spoofed accuracy
+    // bypass the guard — allowance is capped strictly at 100 m).
+    const prevAcc = Math.min(Math.max(Number(last.accuracy ?? 0) || 0, 0), MAX_ACCURACY_METERS);
+    const currAcc = Math.min(Math.max(Number(n.accuracy ?? 0) || 0, 0), MAX_ACCURACY_METERS);
+    const jitterAllowance = Math.min((prevAcc + currAcc) * 0.5, 100);
+    const effectiveDistance = Math.max(0, distance - jitterAllowance);
+    const calculatedSpeedMps = effectiveDistance / effectiveDt;
     const maxSpeedMps = MAX_SPEED_KMH / 3.6;
     if (calculatedSpeedMps > maxSpeedMps) {
       const calculatedKmh = Math.round(calculatedSpeedMps * 3.6);
@@ -284,7 +292,7 @@ export async function processLocationUpdate(
       stale_raw: 'Out-of-order GPS packet (older than last accepted location)',
       out_of_order: 'Out-of-order GPS packet (older than last accepted location)',
       jump: `Location jump too large`,
-      speed: `Calculated speed exceeds limit (200 km/h)`,
+      speed: `Calculated speed exceeds limit (${MAX_SPEED_KMH} km/h)`,
       duplicate: 'Duplicate timestamp with significant coordinate jump',
       redis_unavailable: 'GPS guard cluster coordination unavailable; packet rejected to preserve spatial safety',
       authority_unavailable: 'Canonical trip location is temporarily unavailable',

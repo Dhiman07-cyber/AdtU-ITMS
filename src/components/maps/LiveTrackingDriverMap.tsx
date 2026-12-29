@@ -12,6 +12,7 @@ export type LiveTrackingDriverMapProps = {
     driverLocation: { lat: number; lng: number; accuracy: number } | null;
     waitingStudents: any[];
     tripActive: boolean;
+    busId?: string;
     busNumber?: string;
     routeName?: string;
     speed?: number;
@@ -26,6 +27,7 @@ export type LiveTrackingDriverMapProps = {
     primaryActionColor?: "red" | "blue" | "green";
     onQrScan?: () => void;
     onSwitchToCockpit?: () => void;
+    onMapThemeChange?: (theme: "light" | "dark") => void;
 };
 
 /**

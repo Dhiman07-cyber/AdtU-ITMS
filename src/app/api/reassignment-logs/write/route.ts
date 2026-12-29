@@ -23,9 +23,10 @@ export const POST = withSecurity<ReassignmentLogWriteBody>(
 
     // Direct append — preserve all historical reassignment snapshots for deterministic rollback.
 
+    // Derive actorLabel exclusively from server-verified identity (never trust body.actorLabel)
     const actorLabel = auth.name
       ? `${auth.name} (${auth.role})`
-      : body.actorLabel || auth.role;
+      : `${auth.role} (${auth.uid.slice(0, 8)})`;
 
     const { data, error } = await supabase
       .from('reassignment_logs')
@@ -50,7 +51,8 @@ export const POST = withSecurity<ReassignmentLogWriteBody>(
     return NextResponse.json({ success: true, data });
   },
   {
-    requiredRoles: ['admin', 'moderator'],
+    // SECURITY: Restrict direct reassignment log creation to admin only (prevents rollback payload injection)
+    requiredRoles: ['admin'],
     schema: ReassignmentLogWriteSchema,
     rateLimit: RateLimits.CREATE,
   }

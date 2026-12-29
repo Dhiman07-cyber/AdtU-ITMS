@@ -531,11 +531,11 @@ export default function StudentDashboard() {
             {/* Current Status Card - Uses tripActive from Supabase active_trips (dynamic) */}
             <div className="group cursor-pointer h-full min-w-0 w-full">
               <Card className={`relative overflow-hidden border-2 transition-transform duration-200 hover:scale-[1.02] h-full w-full min-w-0 ${tripActive
-                ? 'border-emerald-400/80 shadow-lg shadow-emerald-500/20 bg-gradient-to-br from-emerald-900/40 via-green-900/40 to-teal-900/40' // Active Green Theme - Trip is running
+                ? 'border-emerald-300/90 dark:border-emerald-400/80 shadow-md shadow-emerald-950/5 dark:shadow-lg dark:shadow-emerald-500/20 bg-gradient-to-br from-emerald-50/90 via-white to-teal-50/70 dark:from-emerald-900/40 dark:via-green-900/40 dark:to-teal-900/40' // Active Green Theme - Trip is running
                 : 'border-amber-200/90 dark:border-white/10 shadow-md shadow-amber-950/5 hover:shadow-xl hover:border-amber-300/80 bg-gradient-to-br from-orange-50/90 via-white to-amber-50/70 dark:from-orange-900/40 dark:via-yellow-950/40 dark:to-amber-950/30' // Idle Orange Theme - No active trip
                 }`}>
                 <div className={`absolute inset-0 transition-all duration-500 rounded-lg pointer-events-none ${tripActive
-                  ? 'bg-gradient-to-br from-green-500/10 via-emerald-500/10 to-teal-500/10 animate-pulse' // Active Glow
+                  ? 'bg-gradient-to-br from-green-500/5 via-emerald-500/5 to-teal-500/5 dark:from-green-500/10 dark:via-emerald-500/10 dark:to-teal-500/10 animate-pulse' // Active Glow
                   : 'bg-gradient-to-br from-orange-500/5 via-yellow-500/5 to-amber-500/5 md:group-hover:from-orange-500/15 md:group-hover:via-yellow-500/15 md:group-hover:to-amber-500/15'
                   }`} />
 
@@ -546,13 +546,13 @@ export default function StudentDashboard() {
                         Current Status
                       </p>
                       <p className={`text-lg md:text-2xl lg:text-3xl font-black bg-clip-text text-transparent leading-tight transition-all duration-500 truncate ${tripActive
-                        ? 'bg-gradient-to-r from-green-400 to-emerald-300 drop-shadow-[0_0_10px_rgba(34,197,94,0.5)]' // Glowing Green Text
+                        ? 'bg-gradient-to-r from-emerald-700 to-green-600 dark:from-green-400 dark:to-emerald-300 dark:drop-shadow-[0_0_10px_rgba(34,197,94,0.5)]' // Glowing Green Text
                         : 'bg-gradient-to-r from-gray-900 to-gray-700 dark:from-white dark:to-gray-300 md:group-hover:from-orange-600 md:group-hover:to-amber-600'
                         }`}>
                         {tripActive ? 'EnRoute' : 'Idle'}
                       </p>
                       <p className={`text-[10px] md:text-xs transition-colors duration-500 truncate ${tripActive
-                        ? 'text-green-300 font-medium'
+                        ? 'text-emerald-700 dark:text-green-300 font-medium'
                         : 'text-gray-600 dark:text-gray-400 md:group-hover:text-orange-600 dark:md:group-hover:text-orange-400'
                         }`}>
                         {tripActive ? 'Bus is on the way' : 'No active trip'}

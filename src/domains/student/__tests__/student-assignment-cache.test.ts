@@ -15,6 +15,7 @@ vi.mock('@/domains/gps/services/gps-redis-guard', () => ({
 }));
 
 vi.mock('@/lib/security/role-cache-redis', () => ({
+  initRoleCacheRedis: vi.fn(),
   publishRoleInvalidation: vi.fn(),
 }));
 
@@ -29,7 +30,7 @@ describe('Optimization 3: Student Assignment Metadata Cache (L1 Memory + Singlef
     const mockSupabase = {
       from: vi.fn().mockReturnValue({
         select: vi.fn().mockReturnValue({
-          or: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
             maybeSingle: vi.fn().mockImplementation(async () => {
               dbQueries++;
               await new Promise((r) => setTimeout(r, 15));
@@ -48,6 +49,13 @@ describe('Optimization 3: Student Assignment Metadata Cache (L1 Memory + Singlef
                 },
                 error: null,
               };
+            }),
+          }),
+        }),
+        update: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            in: vi.fn().mockReturnValue({
+              select: vi.fn().mockResolvedValue({ data: [], error: null }),
             }),
           }),
         }),

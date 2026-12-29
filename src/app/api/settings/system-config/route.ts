@@ -7,8 +7,9 @@ import { NextRequest,NextResponse } from 'next/server';
 export async function GET(req: NextRequest) {
     try {
         const systemConfigResult = await getSystemConfig();
+        const { updatedBy: _u, updatedByUid: _uid, ...publicSystemConfig } = (systemConfigResult.data || {}) as Record<string, any>;
         return NextResponse.json(
-            { config: systemConfigResult.data, updatedAt: systemConfigResult.updatedAt },
+            { config: publicSystemConfig, updatedAt: systemConfigResult.updatedAt },
             {
                 headers: {
                     'Cache-Control': 'public, max-age=60, stale-while-revalidate=600',

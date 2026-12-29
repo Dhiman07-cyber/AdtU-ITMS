@@ -2,7 +2,9 @@ type EventHandler = (payload: any) => void;
 type StatusHandler = (status: 'connected' | 'disconnected' | 'reconnecting' | 'error') => void;
 
 const STORAGE_KEY = 'ws_reconnect_token';
-const MAX_RECONNECT_JITTER_MS = 1000;
+// 4s jitter spreads mass reconnects (e.g. after proxy reload or campus WiFi blip)
+// so hundreds of students behind one campus NAT IP do not slam the handshake limiter at once.
+const MAX_RECONNECT_JITTER_MS = 4000;
 
 function getStorage(): Storage | null {
   if (typeof window === 'undefined') return null;
@@ -48,6 +50,7 @@ export class WebSocketClient {
   private currentToken: string;
   private visibilityHandler: (() => void) | null = null;
   private lastActivity = 0;
+  private authRefreshing = false;
 
   constructor(config: WsClientConfig) {
     this.config = {
@@ -254,12 +257,13 @@ export class WebSocketClient {
   }
 
   private async handleAuthRequired(): Promise<void> {
-    if (this.destroyed || this.reconnectAttempts >= 5) {
-      this.emitStatus('error');
+    if (this.destroyed || this.authRefreshing || this.reconnectAttempts >= 5) {
+      if (!this.authRefreshing) this.emitStatus('error');
       return;
     }
+    this.authRefreshing = true;
     this.reconnectAttempts++;
-    const delayMs = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 16000);
+    const delayMs = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 16000) + Math.floor(Math.random() * 1000);
     try {
       let newToken: string | null = null;
       if (this.config.getNewToken) {
@@ -272,13 +276,18 @@ export class WebSocketClient {
       }
       if (newToken && !this.destroyed) {
         this.currentToken = newToken;
-        setTimeout(() => {
-          if (!this.destroyed) this.connectInternal();
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.authRefreshing = false;
+          if (!this.destroyed && !this.paused) this.connectInternal();
         }, delayMs);
       } else {
+        this.authRefreshing = false;
         this.emitStatus('error');
       }
     } catch {
+      this.authRefreshing = false;
       this.emitStatus('error');
     }
   }

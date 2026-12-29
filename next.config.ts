@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import path from "path";
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -81,7 +82,7 @@ const nextConfig: NextConfig = {
     ],
     // Faster builds in development
     serverActions: {
-      bodySizeLimit: '10mb',
+      bodySizeLimit: '1mb',
       allowedOrigins: resolvedServerActionOrigins,
     },
 
@@ -168,40 +169,50 @@ const nextConfig: NextConfig = {
     return config;
   },
 
-  // Configure external image domains
+  // Configure external image domains (pinned to project cloud/bucket/Supabase host when env configured)
   images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: 'res.cloudinary.com',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'lh3.googleusercontent.com',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'api.dicebear.com',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'firebasestorage.googleapis.com',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: '**.supabase.co',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: '**.supabase.in',
-        pathname: '/**',
-      },
-    ],
+    remotePatterns: (() => {
+      const cloudName = (process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+      const fbBucket = (process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || '').trim();
+      let supabaseHost = '';
+      try {
+        if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
+          supabaseHost = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname;
+        }
+      } catch { /* ignore */ }
+      return [
+        {
+          protocol: 'https' as const,
+          hostname: 'res.cloudinary.com',
+          pathname: cloudName ? `/${cloudName}/**` : '/**',
+        },
+        {
+          protocol: 'https' as const,
+          hostname: 'lh3.googleusercontent.com',
+          pathname: '/**',
+        },
+        {
+          protocol: 'https' as const,
+          hostname: 'api.dicebear.com',
+          pathname: '/**',
+        },
+        {
+          protocol: 'https' as const,
+          hostname: 'firebasestorage.googleapis.com',
+          pathname: fbBucket ? `/v0/b/${fbBucket}/**` : '/**',
+        },
+        ...(supabaseHost
+          ? [{
+              protocol: 'https' as const,
+              hostname: supabaseHost,
+              pathname: '/storage/v1/**',
+            }]
+          : [
+              { protocol: 'https' as const, hostname: '**.supabase.co', pathname: '/storage/v1/**' },
+              { protocol: 'https' as const, hostname: '**.supabase.in', pathname: '/storage/v1/**' },
+            ]),
+      ];
+    })(),
     // Image optimization settings - prioritize quality
     formats: ['image/avif', 'image/webp'],
     minimumCacheTTL: 86400,
@@ -221,6 +232,33 @@ const nextConfig: NextConfig = {
     const emulatorConnectSource = !isProduction && process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.startsWith('demo-') &&
       authEmulator && /^(127\.0\.0\.1|localhost):\d+$/.test(authEmulator) ? `http://${authEmulator}` : '';
 
+    // Derive pinned project WS origins and Firebase auth domain for production CSP
+    const wsConnectSources = (() => {
+      const origins = new Set<string>();
+      for (const candidate of [process.env.NEXT_PUBLIC_WS_URL, process.env.WS_SERVER_URL]) {
+        if (!candidate) continue;
+        try {
+          const parsed = new URL(candidate);
+          if (parsed.protocol === 'wss:' || parsed.protocol === 'https:') {
+            origins.add(`wss://${parsed.host}`);
+            origins.add(`https://${parsed.host}`);
+          } else if (!isProduction && (parsed.protocol === 'ws:' || parsed.protocol === 'http:')) {
+            origins.add(`ws://${parsed.host}`);
+            origins.add(`http://${parsed.host}`);
+          }
+        } catch { /* ignore */ }
+      }
+      if (origins.size === 0) {
+        origins.add('wss://*.onrender.com');
+      }
+      return Array.from(origins).join(' ');
+    })();
+
+    const rawAuthDomain = (process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || '').trim();
+    const pinnedFirebaseAuthFrame = /^[a-z0-9.-]+\.(firebaseapp\.com|web\.app)$/i.test(rawAuthDomain)
+      ? `https://${rawAuthDomain}`
+      : 'https://adtu-bus-xq.firebaseapp.com';
+
     // Shared security headers for all routes
     const securityHeaders = [
       // HSTS: Force HTTPS in production
@@ -228,33 +266,44 @@ const nextConfig: NextConfig = {
         key: 'Strict-Transport-Security',
         value: 'max-age=31536000; includeSubDomains; preload',
       }] : []),
-      // COOP header configured for Firebase Auth popup compatibility
+      // COOP: isolate browsing context while keeping Firebase Google Sign-In popups functional
       {
         key: 'Cross-Origin-Opener-Policy',
-        value: 'unsafe-none',
+        value: 'same-origin-allow-popups',
       },
       {
         key: 'Cross-Origin-Embedder-Policy',
         value: 'unsafe-none',
       },
-      // CSP headers for Firebase Auth, Razorpay, and mobile compatibility
+      // CSP headers for Firebase Auth, Razorpay, MapLibre, and mobile compatibility
       {
         key: 'Content-Security-Policy',
         value: [
           "default-src 'self'",
-          "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://vercel.live https://*.vercel.live https://va.vercel-scripts.com",
+          isProduction
+            ? "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://va.vercel-scripts.com"
+            : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://vercel.live https://*.vercel.live https://va.vercel-scripts.com",
           // MapLibre uses a Blob worker in the browser.
           // If worker-src isn't explicitly set, browsers fall back to script-src and will block it.
           "worker-src 'self' blob:",
-          "style-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://vercel.live https://*.vercel.live",
-          "img-src 'self' data: blob: https: https://res.cloudinary.com https://lh3.googleusercontent.com https://api.dicebear.com https://checkout.razorpay.com https://www.google.com https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com https://*.googletagmanager.com https://vercel.live https://*.vercel.live",
-          "font-src 'self' data: https://checkout.razorpay.com https://fonts.openmaptiles.org https://demotiles.maplibre.org https://vercel.live https://*.vercel.live",
+          isProduction
+            ? "style-src 'self' 'unsafe-inline' https://checkout.razorpay.com"
+            : "style-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://vercel.live https://*.vercel.live",
+          isProduction
+            ? "img-src 'self' data: blob: https://res.cloudinary.com https://lh3.googleusercontent.com https://api.dicebear.com https://firebasestorage.googleapis.com https://*.supabase.co https://*.supabase.in https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com https://*.googletagmanager.com"
+            : "img-src 'self' data: blob: https: https://res.cloudinary.com https://lh3.googleusercontent.com https://api.dicebear.com https://checkout.razorpay.com https://www.google.com https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com https://*.googletagmanager.com https://vercel.live https://*.vercel.live",
+          isProduction
+            ? "font-src 'self' data: https://checkout.razorpay.com https://fonts.openmaptiles.org https://demotiles.maplibre.org"
+            : "font-src 'self' data: https://checkout.razorpay.com https://fonts.openmaptiles.org https://demotiles.maplibre.org https://vercel.live https://*.vercel.live",
           (isProduction
-            ? "connect-src 'self' ws://* wss://* ws: wss: https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vercel.live https://*.vercel.live https://vitals.vercel-insights.com"
-            : "connect-src 'self' ws://localhost:* ws://127.0.0.1:* ws://* wss://* ws: wss: http://localhost:* https://*.devtunnels.ms https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vercel.live https://*.vercel.live https://vitals.vercel-insights.com"
+            ? `connect-src 'self' ${wsConnectSources} https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vitals.vercel-insights.com https://*.ingest.de.sentry.io https://*.sentry.io`
+            : `connect-src 'self' ws://localhost:* ws://127.0.0.1:* wss://localhost:* ${wsConnectSources} http://localhost:* https://*.devtunnels.ms https://fonts.openmaptiles.org https://demotiles.maplibre.org https://*.razorpay.com https://api.razorpay.com wss://*.supabase.co https://*.supabase.co https://*.supabase.in https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.googletagmanager.com https://*.googletagmanager.com https://analytics.google.com https://*.analytics.google.com https://www.google-analytics.com https://*.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://api.cloudinary.com https://*.cloudinary.com https://vercel.live https://*.vercel.live https://vitals.vercel-insights.com https://*.ingest.de.sentry.io https://*.sentry.io`
           ) + (emulatorConnectSource ? ` ${emulatorConnectSource}` : ''),
-          "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com https://*.firebaseapp.com https://vercel.live https://*.vercel.live https://www.google.com",
-          "frame-ancestors 'self' https://accounts.google.com https://*.firebaseapp.com https://adtu-itms.vercel.app",
+          isProduction
+            ? `frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com ${pinnedFirebaseAuthFrame} https://www.google.com`
+            : `frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com ${pinnedFirebaseAuthFrame} https://vercel.live https://*.vercel.live https://www.google.com`,
+          // SECURITY (HIGH-3): Strictly forbid external framing (wildcard *.firebaseapp.com previously overrode X-Frame-Options)
+          "frame-ancestors 'self'",
           "media-src 'self' blob: data: https://*.supabase.co https://*.supabase.in",
           "base-uri 'self'",
           "form-action 'self' https://api.razorpay.com https://accounts.google.com",
@@ -273,15 +322,15 @@ const nextConfig: NextConfig = {
         key: 'Permissions-Policy',
         value: 'camera=(self), microphone=(), geolocation=(self), payment=(self), usb=(), bluetooth=(), serial=(), hid=(), magnetometer=(), gyroscope=(), accelerometer=(self), autoplay=()',
       },
-      { key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' },
+      { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
     ];
 
     return [
-      // ── Public static files: cache with revalidation ──
+      // ── Web App Manifest: Always revalidate so dev/prod names & icons stay fresh ──
       {
-        source: '/manifest.json',
+        source: '/manifest.webmanifest',
         headers: [
-          { key: 'Cache-Control', value: 'public, max-age=3600, stale-while-revalidate=86400' },
+          { key: 'Cache-Control', value: 'no-cache, must-revalidate' },
         ],
       },
       // ── API routes: Never cache sensitive data ──
@@ -315,4 +364,9 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default withSentryConfig(nextConfig, {
+  org: 'dhiman-saikia',
+  project: 'adtu_itms',
+  authToken: process.env.SENTRY_AUTH_TOKEN,
+  silent: !process.env.CI,
+});

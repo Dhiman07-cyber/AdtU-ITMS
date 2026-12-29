@@ -1,3 +1,4 @@
+import { createAuditEvent } from '@/domains/audit';
 import { adminDb } from '@/lib/firebase-admin';
 import { withSecurity } from '@/lib/security/api-security';
 import { RateLimits } from '@/lib/security/rate-limiter';
@@ -76,6 +77,19 @@ export const GET = withSecurity(
         }
 
         console.log(`📊 Total documents exported: ${totalDocuments}`);
+        void createAuditEvent({
+            action: 'admin_firestore_pii_exported',
+            category: 'security',
+            severity: 'high',
+            summary: `Admin exported ${totalDocuments} Firestore documents across ${COLLECTIONS_TO_EXPORT.length} collections`,
+            actor_id: auth.uid,
+            actor_name: auth.name || auth.email || 'Admin',
+            actor_role: 'admin',
+            target_type: 'database',
+            target_id: 'firestore:full-export',
+            target_name: 'Firestore Export',
+            metadata: { totalDocuments, collections: COLLECTIONS_TO_EXPORT },
+        });
         const jsonString = JSON.stringify(exportData, null, 2);
 
         return new NextResponse(jsonString, {

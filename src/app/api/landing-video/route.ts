@@ -17,8 +17,17 @@ export async function GET() {
         let videoPath = DEFAULT_VIDEO_PATH;
         try {
             const landingConfigResult = await getLandingConfig();
-            if (landingConfigResult.data && landingConfigResult.data.videoPath) {
-                videoPath = landingConfigResult.data.videoPath;
+            const candidate = landingConfigResult.data?.videoPath;
+            if (
+                typeof candidate === 'string' &&
+                candidate.length > 0 &&
+                candidate.length <= 256 &&
+                !candidate.includes('..') &&
+                !candidate.includes('://') &&
+                !candidate.startsWith('/') &&
+                /^[a-zA-Z0-9/_.-]+$/.test(candidate)
+            ) {
+                videoPath = candidate;
             }
         } catch (e) {
             console.warn('Could not fetch landing config, using default video path:', e);

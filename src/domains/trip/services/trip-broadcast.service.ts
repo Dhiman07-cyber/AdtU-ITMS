@@ -38,7 +38,7 @@ export async function broadcastTripEvent(params: {
   if (params.busNumber) payload.busNumber = params.busNumber;
   if (params.handover !== undefined) payload.handover = String(params.handover);
   if (params.previousDriverId) payload.previousDriverId = params.previousDriverId;
-  if (params.deviceId) payload.deviceId = params.deviceId;
+  // SECURITY: Do not broadcast internal driver deviceId on student-readable trip-status-* channels
 
   await transport.broadcast(channel, params.event, payload);
 }

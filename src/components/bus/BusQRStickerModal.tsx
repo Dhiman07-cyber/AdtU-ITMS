@@ -33,18 +33,28 @@ export function BusQRStickerModal({ isOpen, onClose, bus }: BusQRStickerModalPro
   const qrValue = `bus:${bus.id}`;
   const busLabel = formatIdForDisplay(bus.busNumber || bus.id);
 
+  const escapeHtml = (value: string) =>
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
   const handlePrint = () => {
     const printWindow = window.open("", "_blank");
     if (!printWindow) return;
 
     const canvas = qrRef.current?.querySelector("canvas");
     const dataUrl = canvas ? canvas.toDataURL("image/png") : "";
+    const safeBusLabel = escapeHtml(busLabel);
+    const safeRouteName = escapeHtml(bus.routeName || "University Transport Route");
 
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Bus QR Sticker - ${busLabel}</title>
+          <title>Bus QR Sticker - ${safeBusLabel}</title>
           <style>
             @page { size: auto; margin: 10mm; }
             body {
@@ -121,12 +131,12 @@ export function BusQRStickerModal({ isOpen, onClose, bus }: BusQRStickerModalPro
           <div class="sticker">
             <div class="header">Assam down town University</div>
             <div class="sub">Intelligent Transport Management System</div>
-            <div class="bus-box">${busLabel}</div>
-            <div class="route">${bus.routeName || "University Transport Route"}</div>
+            <div class="bus-box">${safeBusLabel}</div>
+            <div class="route">${safeRouteName}</div>
             <div class="qr-wrap">
               <img src="${dataUrl}" alt="Bus QR Code" />
             </div>
-            <div class="instruction">DRIVER & RELIEF CONDUCOR CHECK-IN</div>
+            <div class="instruction">DRIVER & RELIEF CONDUCTOR CHECK-IN</div>
             <div class="footer">Scan with Driver App to start Morning or Evening trip</div>
           </div>
           <script>

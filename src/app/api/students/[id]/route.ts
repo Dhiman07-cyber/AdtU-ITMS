@@ -17,6 +17,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
     const { id } = await params;
     const cleanId = decodeURIComponent(id || '').trim();
+
+    // Pre-query student self-access check: eliminates 404 vs 403 enrollment_id existence oracle
+    if (auth.role === 'student' && cleanId !== auth.uid) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     const student = await getById(cleanId);
 
     if (!student) {

@@ -23,7 +23,17 @@ export const POST = withSecurity(
         const { simulatedDate, dryRun = true, execute = false, manualMode = false, selectedForSoftBlock = [], selectedForHardDelete = [], customDeadlines = null, syncSessionYear = true } = body as any;
 
         const simDate = new Date(simulatedDate);
+        if (Number.isNaN(simDate.getTime())) {
+            return NextResponse.json({ error: 'Invalid simulatedDate provided.' }, { status: 400 });
+        }
         const simYear = simDate.getUTCFullYear();
+        // C1 FIX: Deadline simulation is strictly preview-only in production; destructive execution belongs exclusively to guarded cron jobs.
+        if (execute && !dryRun && process.env.NODE_ENV === 'production') {
+            return NextResponse.json(
+                { error: 'Live execution of deadline simulations is disabled in production. Use dry-run preview or the scheduled lifecycle cron jobs.' },
+                { status: 403 }
+            );
+        }
         if (execute && !dryRun && customDeadlines) {
             return NextResponse.json({ error: 'Custom deadline overrides are preview-only. Real lifecycle actions use stored dates or each student policy snapshot.' }, { status: 400 });
         }
@@ -144,15 +154,15 @@ export const POST = withSecurity(
                             if (releaseSeatAtSoftBlock && sbBusId) {
                                 void createAuditEvent({
                                     action: 'seat_released',
-                                    actor_id: 'system',
-                                    actor_name: 'System (Simulation)',
+                                    actor_id: auth.uid,
+                                    actor_name: auth.name || auth.email || 'Admin',
                                     actor_role: 'admin',
                                     target_id: student.uid,
                                     target_type: 'student',
                                     target_name: sbData.fullName || '',
                                     category: 'system',
                                     summary: 'Seat released during simulation',
-                                    severity: 'low',
+                                    severity: 'medium',
                                     metadata: {
                                         reason: 'soft_block_simulation',
                                         busId: sbBusId,
@@ -176,6 +186,19 @@ export const POST = withSecurity(
                             return;
                         }
                         executionResults.hardDeleted++;
+                        void createAuditEvent({
+                            action: 'student_hard_deleted_simulation',
+                            actor_id: auth.uid,
+                            actor_name: auth.name || auth.email || 'Admin',
+                            actor_role: 'admin',
+                            target_id: student.uid,
+                            target_type: 'student',
+                            target_name: student.name || '',
+                            category: 'system',
+                            summary: `Student hard-deleted via deadline simulation (${student.enrollmentId})`,
+                            severity: 'high',
+                            metadata: { simulatedDate: simDate.toISOString(), enrollmentId: student.enrollmentId },
+                        });
                     } catch (err: any) { executionResults.errors.push(`Hard delete failed for ${student.uid}: ${err.message}`); }
                 }));
             }

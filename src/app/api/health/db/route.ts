@@ -29,9 +29,9 @@ export async function GET() {
         } else {
             const supabaseStart = Date.now();
 
-            // Test read operation
+            // H3 FIX: Query canonical existing table `buses` instead of removed `realtime_driver_locations`
             const { error: readError } = await supabase
-                .from('realtime_driver_locations')
+                .from('buses')
                 .select('id')
                 .limit(1);
 

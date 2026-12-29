@@ -1,16 +1,16 @@
 // public/sw.js - Service Worker for PWA
-const CACHE_NAME = 'adtubus-cache-v2';
+const CACHE_NAME = 'adtubus-cache-v3';
 
 const urlsToCache = [
-  '/manifest.json',
-  '/icons/icon-72x72.svg',
-  '/icons/icon-192x192.svg',
-  '/icons/icon-512x512.png',
+  '/adtu-logo.png',
+  '/adtu-itms-logo.png',
 ];
 
 const NEVER_CACHE_PREFIXES = [
   '/api/',
   '/_next/',
+  '/manifest.webmanifest',
+  '/manifest.json',
   '/apply',
   '/login',
   '/student',

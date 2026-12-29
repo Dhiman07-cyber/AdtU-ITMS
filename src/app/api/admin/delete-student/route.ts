@@ -1,4 +1,4 @@
-﻿import { createAuditEvent,resolveAuditActor } from '@/domains/audit';
+import { createAuditEvent,resolveAuditActor } from '@/domains/audit';
 import { getStudentById } from '@/domains/identity';
 import { deleteUserAndData } from '@/lib/cleanup-helpers';
 import { wasSeatReleased } from '@/lib/config/capacity-flags';
@@ -28,7 +28,11 @@ export const POST = withSecurity(
         const result = await deleteUserAndData(uid, 'student');
 
         if (!result.success) {
-            return NextResponse.json({ success: false, error: result.error || 'Deletion failed' }, { status: 500 });
+            const isConflict = Boolean(result.error && /active transport status|active renewal/i.test(result.error));
+            return NextResponse.json(
+                { success: false, error: isConflict ? result.error : 'Deletion failed' },
+                { status: isConflict ? 409 : 500 }
+            );
         }
 
         // Emit audit event only after the entire deletion workflow completes successfully

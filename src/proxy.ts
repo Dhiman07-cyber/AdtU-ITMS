@@ -88,10 +88,9 @@ const PUBLIC_API_ROUTES = [
     '/api/health',
     '/api/health/db',
     '/api/check-first-user',
-    '/api/auth/google',
     '/api/landing-video',
-    '/api/get-rules-content',
     '/api/faculties',
+    '/api/academic-policy',
     '/api/settings/privacy-config',
     '/api/settings/terms-config',
     '/api/settings/ui-config',
@@ -101,11 +100,7 @@ const PUBLIC_API_ROUTES = [
     '/api/settings/bus-fees',
     '/api/auth/user',
     '/api/payment/webhook/razorpay', // Webhooks verify their own signatures
-    '/api/moderators/get-all',
-    '/api/moderators-list',
-    '/api/applications/check',
-    '/api/applications/my-status',
-    '/api/applications/my-application',
+    '/api/payment/razorpay/webhook', // Canonical webhook alias route
 ];
 
 /** 
@@ -174,10 +169,13 @@ function isPrivateIp(ip: string): boolean {
 }
 
 function getClientIp(request: NextRequest): string {
-    const cfRay = request.headers.get('cf-ray');
-    const cfConnectingIp = request.headers.get('cf-connecting-ip');
-    if (cfRay && cfConnectingIp) {
-        return cfConnectingIp.trim();
+    // Only trust CF-Connecting-IP when explicitly deployed behind Cloudflare (prevents spoofed CF-* header rate-limit bypass)
+    if (process.env.TRUST_CLOUDFLARE_HEADERS === 'true') {
+        const cfRay = request.headers.get('cf-ray');
+        const cfConnectingIp = request.headers.get('cf-connecting-ip');
+        if (cfRay && cfConnectingIp) {
+            return cfConnectingIp.trim();
+        }
     }
 
     const realIp = request.headers.get('x-real-ip');
@@ -198,11 +196,14 @@ function getClientIp(request: NextRequest): string {
 }
 
 function isStaticFile(pathname: string): boolean {
+    // Never classify API paths (e.g. /api/students/foo.json) as static assets
+    if (pathname.startsWith('/api/')) return false;
     return STATIC_EXTENSIONS.some(ext => pathname.endsWith(ext)) ||
         pathname.startsWith('/_next/') ||
         pathname.startsWith('/public/') ||
         pathname === '/favicon.ico' ||
         pathname === '/manifest.json' ||
+        pathname === '/manifest.webmanifest' ||
         pathname.startsWith('/manifest-icon/');
 }
 
@@ -218,7 +219,7 @@ function isPublicRoute(pathname: string): boolean {
 }
 
 function isPublicApiRoute(pathname: string): boolean {
-    return PUBLIC_API_ROUTES.some(route => pathname.startsWith(route));
+    return PUBLIC_API_ROUTES.some(route => pathname === route || pathname.startsWith(route + '/'));
 }
 
 function isCronRoute(pathname: string): boolean {
@@ -246,11 +247,19 @@ export function isOriginAllowed(origin: string): boolean {
     if (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) return true;
     if (process.env.VERCEL_PROJECT_PRODUCTION_URL && origin === `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`) return true;
 
-    // Local development loopback origins
+    // Local development loopback origins (URL-parsed so http://localhost:3000.evil.com is rejected)
     if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
-        if (origin === 'http://localhost:3000' || origin === 'http://127.0.0.1:3000') return true;
-        if (origin.startsWith('http://localhost:')) return true;
-        if (origin.includes('.devtunnels.ms')) return true;
+        try {
+            const parsed = new URL(origin);
+            const h = parsed.hostname.toLowerCase();
+            if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+                (h === 'localhost' || h === '127.0.0.1' || h === '::1')) {
+                return true;
+            }
+            if (parsed.protocol === 'https:' && h.endsWith('.devtunnels.ms')) return true;
+        } catch {
+            return false;
+        }
     }
 
     return false;
@@ -274,6 +283,7 @@ export function validateOrigin(request: NextRequest): boolean {
     const pathname = request.nextUrl.pathname;
     if (
         pathname.startsWith('/api/payment/webhook') ||
+        pathname === '/api/payment/razorpay/webhook' ||
         pathname.startsWith('/api/webhooks/') ||
         pathname.startsWith('/api/cron/') ||
         isCronRoute(pathname)
@@ -353,19 +363,15 @@ export async function proxy(request: NextRequest) {
 
     // ── 4. Global IP rate limiting (DDoS protection) ──
     const isLoadTestBypass = process.env.STAGING_MODE === 'true' &&
-        process.env.LOAD_TEST_SECRET &&
+        Boolean(process.env.LOAD_TEST_SECRET) &&
         request.headers.get('x-load-test-bypass') === process.env.LOAD_TEST_SECRET;
 
-    const hasAuthToken = Boolean(
-        // NOTE: Only real Bearer auth tokens qualify for the higher rate-limit tier.
-        // x-internal-token was previously included here but had no comparator; it allowed
-        // any client to self-grant a 10x rate-limit allowance. Removed (R-02).
-        request.headers.get('authorization')?.startsWith('Bearer ')
-    );
-
-    const rateLimit = checkGlobalRateLimit(clientIp, hasAuthToken);
+    // Do NOT grant a 10x proxy rate-limit tier solely from an unverified JWT shape;
+    // unauthenticated attackers could trivially forge a 3-segment header to 10x their DoS quota.
+    // Keep one consistent campus-friendly per-IP ceiling here while per-route limits enforce fine caps.
+    const rateLimit = checkGlobalRateLimit(clientIp, false);
     if (!isLoadTestBypass && !rateLimit.allowed) {
-        console.warn(`[PROXY] Rate limit exceeded for IP ${clientIp} on ${pathname} (auth: ${hasAuthToken})`);
+        console.warn(`[PROXY] Rate limit exceeded for IP ${clientIp} on ${pathname}`);
         return jsonError('Too many requests', 429, {
             'Retry-After': '60',
             'X-RateLimit-Limit': String(rateLimit.limit),
@@ -379,7 +385,7 @@ export async function proxy(request: NextRequest) {
     // Security headers (complement next.config.ts)
     response.headers.set('X-Content-Type-Options', 'nosniff');
     response.headers.set('X-Frame-Options', 'SAMEORIGIN');
-    response.headers.set('Cross-Origin-Opener-Policy', 'unsafe-none');
+    response.headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     response.headers.set('X-XSS-Protection', '1; mode=block');
     response.headers.set('X-RateLimit-Remaining', String(rateLimit.remaining));
 

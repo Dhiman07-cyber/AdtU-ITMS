@@ -10,6 +10,11 @@ interface CachedDriverStatus {
 
 const driverStatusCache = new Map<string, CachedDriverStatus>();
 
+const _roleListeners = ((globalThis as any).__itmsRoleInvalidationListeners ??= new Set<(uid: string) => void>());
+_roleListeners.add((uid: string) => {
+  driverStatusCache.delete(uid);
+});
+
 export function invalidateDriverStatusCache(uid?: string): void {
   if (uid) {
     driverStatusCache.delete(uid);

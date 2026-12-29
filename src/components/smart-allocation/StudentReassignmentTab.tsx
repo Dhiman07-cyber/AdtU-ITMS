@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/auth-context";
+import { escapeCsvCell } from "@/lib/export-helpers";
 import { cn } from "@/lib/utils";
 import { motion } from "motion/react";
 import {
@@ -298,7 +299,8 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
       fetchBusData();
     }, [fetchBusData]);
 
-    // Fetch students when a bus is selected
+    // Fetch students when a bus is selected (reusable so post-reassignment / rollback reloads roster too)
+    const [rosterVersion, setRosterVersion] = useState(0);
     useEffect(() => {
       if (!selectedBusId || !currentUser) {
         setStudents([]);
@@ -314,6 +316,7 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
           const token = await currentUser?.getIdToken();
           const res = await fetch(`/api/students?busId=${selectedBusId}&limit=200`, {
             headers: token ? { Authorization: `Bearer ${token}` } : {},
+            cache: "no-store",
           });
           if (!res.ok) throw new Error("Failed to fetch students");
           const data = await res.json();
@@ -334,7 +337,12 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
       return () => {
         isMounted = false;
       };
-    }, [selectedBusId, currentUser]);
+    }, [selectedBusId, currentUser, rosterVersion]);
+
+    // Clear student selection when switching shift tab so students from the other shift are never kept selected
+    useEffect(() => {
+      setSelectedStudents(new Set());
+    }, [shiftFilter]);
 
     // Selected bus object
     const selectedBus = useMemo(
@@ -429,13 +437,17 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
       return detectOverloadedShift(selectedBus, threshold);
     }, [selectedBus, threshold]);
 
-    // Students to display: show all students assigned to the selected bus
-    // Note: The shift filter on the left filters the bus fleet; within the selected bus, all enrolled students
-    // are visible in the roster with their shift badges (matching original design).
+    // Students to display: match the active shiftFilter so the roster, stop badges,
+    // header count ("N students enrolled in {shiftFilter} shift"), and Select All stay 100% consistent.
     const displayStudents = useMemo(() => {
       if (!students || students.length === 0) return [];
-      return students;
-    }, [students]);
+      return students.filter((s) => {
+        const sShift = (s.shift || "").toLowerCase().trim();
+        if (!sShift) return true;
+        if (shiftFilter === "morning") return sShift.includes("morn") || sShift === "both";
+        return sShift.includes("even") || sShift === "both";
+      });
+    }, [students, shiftFilter]);
 
     // Selection handlers
     const toggleStudentSelection = (studentId: string) => {
@@ -492,7 +504,17 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
       const csvHeader = `Bus Number,Route,Capacity,${shiftFilter === "morning" ? "Morning" : "Evening"} Load,Load %,Shift,Status\n`;
       const csvBody = rows
         .map((r) =>
-          `"${r["Bus Number"]}","${r.Route}","${r.Capacity}","${r[`${shiftFilter === "morning" ? "Morning" : "Evening"} Load`]}","${r["Load %"]}","${r.Shift}","${r.Status}"`
+          [
+            r["Bus Number"],
+            r.Route,
+            r.Capacity,
+            r[`${shiftFilter === "morning" ? "Morning" : "Evening"} Load`],
+            r["Load %"],
+            r.Shift,
+            r.Status,
+          ]
+            .map(escapeCsvCell)
+            .join(",")
         )
         .join("\n");
       const blob = new Blob([csvHeader + csvBody], { type: "text/csv;charset=utf-8;" });
@@ -1018,8 +1040,9 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
               setSelectedStudents(new Set());
               setShowSuggestions(false);
 
-              // Refresh bus data
+              // Refresh bus data and student roster
               await fetchBusData(true);
+              setRosterVersion((v) => v + 1);
             }}
           />
         )}
@@ -1051,6 +1074,7 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
               }
 
               await fetchBusData(true);
+              setRosterVersion((v) => v + 1);
               toast.success(`✅ Rolled back ${result.studentCount || revertBuffer.affectedStudents.length} student(s)`);
               setRevertBuffer(null);
               setShowSnackbar(false);

@@ -148,6 +148,7 @@ describe('Final Pre-Push Behavioral Regression Suite', () => {
   describe('F-ADM-03 & F-ADM-05: GET /api/feedback clamps limit, preserves page >= 2 items, and skips destructive GET cleanup', () => {
     it('returns page 2 items without double-slicing and never runs cleanupOldFeedback on GET', async () => {
       const { GET } = await import('@/app/api/feedback/route');
+      mockVerifyApiAuth.mockResolvedValue({ authenticated: true, uid: 'admin-1', role: 'admin' });
       mockReadFeedbackPaginated.mockResolvedValue({
         total: 40,
         entries: [

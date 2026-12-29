@@ -1,4 +1,5 @@
 import * as net from 'net';
+import * as tls from 'tls';
 import { sessionManager } from './session-manager';
 import { subscriptionManager } from './subscription-manager';
 import { connectionRegistry } from './connection-registry';
@@ -6,6 +7,14 @@ import { connectionRegistry } from './connection-registry';
 let cachedRedisMemory = 0;
 let cachedRedisCommands = 0;
 let lastRedisPoll = 0;
+
+function encodeResp(args: string[]): string {
+  let out = `*${args.length}\r\n`;
+  for (const a of args) {
+    out += `$${Buffer.byteLength(a)}\r\n${a}\r\n`;
+  }
+  return out;
+}
 
 function pollRedisStats() {
   const now = Date.now();
@@ -17,18 +26,29 @@ function pollRedisStats() {
     const parsed = new URL(redisUrl);
     const host = parsed.hostname || '127.0.0.1';
     const port = parseInt(parsed.port || '6379', 10);
+    const isTls = parsed.protocol === 'rediss:';
+    const username = parsed.username ? decodeURIComponent(parsed.username) : undefined;
     const password = parsed.password ? decodeURIComponent(parsed.password) : process.env.ITMS_REDIS_PASSWORD;
 
-    const socket = net.createConnection({ host, port, timeout: 1500 });
+    const socket = isTls
+      ? tls.connect({ host, port, servername: host, timeout: 1500 })
+      : net.createConnection({ host, port, timeout: 1500 });
+    const connectEvent = isTls ? 'secureConnect' : 'connect';
     let buf = '';
+    const MAX_BUF = 64 * 1024;
 
-    socket.on('connect', () => {
-      if (password) socket.write(`*2\r\n$4\r\nAUTH\r\n$${Buffer.byteLength(password)}\r\n${password}\r\n`);
+    socket.on(connectEvent, () => {
+      if (password) {
+        const authArgs = username && username !== 'default' ? ['AUTH', username, password] : ['AUTH', password];
+        socket.write(encodeResp(authArgs));
+      }
       socket.write('INFO memory\r\nINFO stats\r\nQUIT\r\n');
     });
 
     socket.on('data', (d) => {
-      buf += d.toString();
+      if (buf.length < MAX_BUF) {
+        buf += d.toString('utf8');
+      }
     });
 
     socket.on('end', () => {

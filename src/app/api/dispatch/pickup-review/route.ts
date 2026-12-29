@@ -1,8 +1,12 @@
 import { transitionPickup } from '@/domains/gps/services/pickup-transition';
+import { BLOCK_RETENTION_DAYS, getPickupBlockStatus } from '@/lib/pickup-blocks';
 import { withSecurity } from '@/lib/security/api-security';
+import {
+  getModeratorPermissions,
+  requireModeratorPermission,
+} from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { isWaitingFlagExpired } from '@/lib/waiting-flag-helpers';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -24,75 +28,112 @@ const DispatchActionSchema = z.discriminatedUnion('action', [
 /**
  * GET /api/dispatch/pickup-review
  *
- * Authorized administrative/moderator oversight endpoint for dispatch_review
- * pickup requests, active driver-student blocks, and block audit history.
- * Does not expose sensitive pickup coordinates.
+ * Lightweight read endpoint for the Fleet Map "Blocks" tab.
+ * Returns driver-student pickup blocks from the last 7 days enriched with
+ * student, driver, and bus display info. Does not expose pickup coordinates.
  */
 export const GET = withSecurity(
-  async () => {
-    const supabase = getSupabaseServer();
-
-    const [flagsRes, blocksRes, auditRes] = await Promise.all([
-      supabase
-        .from('waiting_flags')
-        .select('id, student_uid, student_name, bus_id, route_id, trip_id, status, created_at, expires_at, dispatch_review')
-        .eq('dispatch_review', true)
-        .order('created_at', { ascending: false })
-        .limit(50),
-      supabase
-        .from('pickup_driver_blocks')
-        .select('driver_uid, student_uid, active, reason, updated_by, updated_at')
-        .eq('active', true)
-        .order('updated_at', { ascending: false })
-        .limit(100),
-      supabase
-        .from('pickup_block_audit')
-        .select('id, driver_uid, student_uid, actor_uid, action, reason, created_at')
-        .order('created_at', { ascending: false })
-        .limit(100),
-    ]);
-
-    if (flagsRes.error || blocksRes.error || auditRes.error) {
-      return NextResponse.json({ error: 'Failed to load dispatch pickup review data' }, { status: 500 });
+  async (_request, { auth }) => {
+    let canUnblock = auth.role === 'admin';
+    if (auth.role === 'moderator') {
+      const perms = await getModeratorPermissions(auth.uid);
+      const canView = Boolean(
+        perms.buses.canView || perms.drivers.canView || perms.drivers.canManagePickupBlocks
+      );
+      if (!canView) {
+        return NextResponse.json({ error: 'Moderator permission not granted' }, { status: 403 });
+      }
+      canUnblock = Boolean(perms.drivers.canManagePickupBlocks);
     }
 
-    const uids = Array.from(
-      new Set([
-        ...(blocksRes.data || []).flatMap((b: any) => [b.driver_uid, b.student_uid]),
-        ...(auditRes.data || []).flatMap((a: any) => [a.driver_uid, a.student_uid, a.actor_uid]),
-      ].filter(Boolean))
-    );
+    const supabase = getSupabaseServer();
+    const nowMs = Date.now();
+    const sinceIso = new Date(nowMs - BLOCK_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-    const userNames = new Map<string, string>();
-    if (uids.length > 0) {
-      const { data: users } = await supabase
-        .from('users')
-        .select('uid, name, email, role')
-        .in('uid', uids);
-      for (const u of users || []) {
-        userNames.set(u.uid, u.name || u.email || u.uid);
+    const { data: rawBlocks, error: blocksError } = await supabase
+      .from('pickup_driver_blocks')
+      .select('driver_uid, student_uid, active, reason, updated_by, updated_at, expires_at')
+      .gte('updated_at', sinceIso)
+      .order('updated_at', { ascending: false })
+      .limit(100);
+
+    if (blocksError) {
+      return NextResponse.json({ error: 'Failed to load pickup blocks' }, { status: 500 });
+    }
+
+    const rows = rawBlocks || [];
+    if (rows.length === 0) {
+      return NextResponse.json({
+        success: true,
+        data: {
+          blocks: [],
+          canUnblock,
+          retentionDays: BLOCK_RETENTION_DAYS,
+        },
+      });
+    }
+
+    const studentUids = Array.from(new Set(rows.map((b: any) => b.student_uid).filter(Boolean)));
+    const driverUids = Array.from(new Set(rows.map((b: any) => b.driver_uid).filter(Boolean)));
+
+    const [studentsRes, driversRes] = await Promise.all([
+      studentUids.length > 0
+        ? supabase.from('student_profiles').select('uid, full_name, enrollment_id').in('uid', studentUids)
+        : Promise.resolve({ data: [] }),
+      driverUids.length > 0
+        ? supabase.from('driver_profiles').select('uid, full_name, bus_id, assigned_bus_id').in('uid', driverUids)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const studentNames = new Map<string, string>();
+    for (const s of (studentsRes as any).data || []) {
+      studentNames.set(s.uid, s.full_name || s.enrollment_id || s.uid);
+    }
+
+    const driverInfo = new Map<string, { name: string; busId: string | null }>();
+    const busIds = new Set<string>();
+    for (const d of (driversRes as any).data || []) {
+      const busId = d.bus_id || d.assigned_bus_id || null;
+      if (busId) busIds.add(busId);
+      driverInfo.set(d.uid, { name: d.full_name || d.uid, busId });
+    }
+
+    const busNumbers = new Map<string, string>();
+    if (busIds.size > 0) {
+      const { data: busRows } = await supabase
+        .from('buses')
+        .select('id, bus_number')
+        .in('id', Array.from(busIds));
+      for (const b of busRows || []) {
+        busNumbers.set(b.id, b.bus_number || b.id);
       }
     }
 
-    const activeReviewFlags = (flagsRes.data || []).filter(
-      (f: any) => ['raised', 'waiting', 'acknowledged'].includes(f.status) && !isWaitingFlagExpired(f)
-    );
+    const blocks = rows.map((b: any) => {
+      const drv = driverInfo.get(b.driver_uid);
+      const busId = drv?.busId || null;
+      return {
+        driver_uid: b.driver_uid,
+        student_uid: b.student_uid,
+        active: Boolean(b.active),
+        reason: b.reason,
+        updated_by: b.updated_by,
+        updated_at: b.updated_at,
+        expires_at: b.expires_at ?? null,
+        status: getPickupBlockStatus(b, nowMs),
+        studentName: studentNames.get(b.student_uid) || b.student_uid,
+        driverName: drv?.name || b.driver_uid,
+        busId,
+        busNumber: busId ? busNumbers.get(busId) || busId : null,
+      };
+    });
 
     return NextResponse.json({
       success: true,
       data: {
-        reviewFlags: activeReviewFlags,
-        activeBlocks: (blocksRes.data || []).map((b: any) => ({
-          ...b,
-          driverName: userNames.get(b.driver_uid) || b.driver_uid,
-          studentName: userNames.get(b.student_uid) || b.student_uid,
-        })),
-        auditHistory: (auditRes.data || []).map((a: any) => ({
-          ...a,
-          driverName: userNames.get(a.driver_uid) || a.driver_uid,
-          studentName: userNames.get(a.student_uid) || a.student_uid,
-          actorName: userNames.get(a.actor_uid) || a.actor_uid,
-        })),
+        blocks,
+        canUnblock,
+        retentionDays: BLOCK_RETENTION_DAYS,
       },
     });
   },
@@ -105,17 +146,23 @@ export const GET = withSecurity(
 /**
  * POST /api/dispatch/pickup-review
  *
- * Allows Admin or Moderator dispatch oversight to dismiss or approve a
- * dispatch_review request, or unblock a driver-student block with full auditability.
+ * Allows Admin or a Moderator explicitly granted `drivers.canManagePickupBlocks`
+ * to unblock a student or resolve a dispatch review flag.
  */
 export const POST = withSecurity(
-  async (_request, { auth, body }) => {
+  async (_request, { auth, body, requestId }) => {
+    const denied = await requireModeratorPermission(auth, 'drivers', 'canManagePickupBlocks', requestId);
+    if (denied) return denied;
+
     const payload = body as z.infer<typeof DispatchActionSchema>;
 
     if (payload.action === 'unblock_student') {
       const { driverUid, studentUid, reason } = payload;
       const { data, error } = await getSupabaseServer().rpc('resolve_dispatch_pickup_block', {
-        p_driver_uid: driverUid, p_student_uid: studentUid, p_actor: auth.uid, p_reason: reason,
+        p_driver_uid: driverUid,
+        p_student_uid: studentUid,
+        p_actor: auth.uid,
+        p_reason: reason,
       });
       if (data?.error === 'FORBIDDEN') {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
@@ -132,11 +179,17 @@ export const POST = withSecurity(
 
     const { flagId, resolution, reason } = payload;
     const result = await transitionPickup(
-      flagId, auth.uid, resolution === 'approve' ? 'approve_review' : 'dismiss_review', { reason },
+      flagId,
+      auth.uid,
+      resolution === 'approve' ? 'approve_review' : 'dismiss_review',
+      { reason }
     );
     if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status });
-    return NextResponse.json({ success: true, resolution: resolution === 'approve' ? 'approved' : 'dismissed', flagId });
-
+    return NextResponse.json({
+      success: true,
+      resolution: resolution === 'approve' ? 'approved' : 'dismissed',
+      flagId,
+    });
   },
   {
     requiredRoles: ['admin', 'moderator'],

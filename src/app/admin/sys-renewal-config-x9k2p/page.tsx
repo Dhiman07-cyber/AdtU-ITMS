@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
+import { useUnsavedChangesWarning } from '@/hooks/useUnsavedChangesWarning';
 import { DeadlineConfig } from '@/lib/types/deadline-config';
 import { deriveAcademicLifecycle } from '@/lib/utils/deadline-computation';
 import {
@@ -348,6 +349,7 @@ export default function SystemRenewalConfigPage() {
 
     // Cycle-scoped Academic Policy revision state (10-min grace window + 1 pending + 2 backups)
     const [policyCycleYear, setPolicyCycleYear] = useState<number>(new Date().getUTCFullYear());
+    const [policyCycleInitialized, setPolicyCycleInitialized] = useState<boolean>(false);
     const [policyEffectiveFrom, setPolicyEffectiveFrom] = useState<string>(() => {
         const d = new Date(Date.now() + 15 * 60 * 1000);
         return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -390,6 +392,40 @@ export default function SystemRenewalConfigPage() {
         return `${mins}m ${secs}s`;
     };
 
+    const calculateDerivedMilestones = useCallback((sessionStart: MonthDayValue) => {
+        const startMonth = Math.max(0, Math.min(11, sessionStart.month - 1));
+        const startDay = sessionStart.day;
+        const referenceYear = new Date().getFullYear();
+
+        const lifecycle = deriveAcademicLifecycle(startMonth, startDay, referenceYear);
+
+        return {
+            academicYearEnd: { month: lifecycle.expiry.getUTCMonth() + 1, day: lifecycle.expiry.getUTCDate() },
+            renewalNotificationStart: { month: lifecycle.reminder1.getUTCMonth() + 1, day: lifecycle.reminder1.getUTCDate() },
+            renewalDeadline: { month: lifecycle.deadline.getUTCMonth() + 1, day: lifecycle.deadline.getUTCDate() },
+            softBlockDate: { month: lifecycle.softBlock.getUTCMonth() + 1, day: lifecycle.softBlock.getUTCDate() },
+            hardDeleteDate: { month: lifecycle.hardDelete.getUTCMonth() + 1, day: lifecycle.hardDelete.getUTCDate() }
+        };
+    }, []);
+
+    const applyPolicyToForm = useCallback((policy: DeadlineConfig | null | undefined) => {
+        if (!policy?.academicSessionStart) return;
+        const startVal = fromConfigFormat(policy.academicSessionStart);
+        const derived = calculateDerivedMilestones(startVal);
+        const editableDates: EditableDates = {
+            academicSessionStart: startVal,
+            academicYearEnd: derived.academicYearEnd,
+            renewalNotificationStart: derived.renewalNotificationStart,
+            renewalDeadline: derived.renewalDeadline,
+            softBlockDate: derived.softBlockDate,
+            hardDeleteDate: derived.hardDeleteDate,
+            urgentWarningDays: policy.urgentWarningThreshold?.days ?? 15,
+        };
+        setOriginalDeadlineConfig(policy);
+        setDates(editableDates);
+        setOriginalDates({ ...editableDates });
+    }, [calculateDerivedMilestones]);
+
     const loadPolicyState = useCallback(async (cycleYear: number) => {
         if (!currentUser) return;
         try {
@@ -400,21 +436,46 @@ export default function SystemRenewalConfigPage() {
             });
             if (!res.ok) return;
             const data = await res.json();
-            setActivePolicyRev(data.activePolicy || null);
+            const active = data.activePolicy || null;
+            setActivePolicyRev(active);
             setPendingPolicyRev(data.pendingPolicy || null);
             setPolicyBackups(Array.isArray(data.backups) ? data.backups : []);
             setPolicyCurrentRevision(Number(data.currentRevision || 0));
             setConfirmCancelPolicy(false);
+            if (active?.policy) {
+                applyPolicyToForm(active.policy as DeadlineConfig);
+            }
         } catch {
             // Non-blocking — main config still loads.
         }
-    }, [currentUser]);
+    }, [currentUser, applyPolicyToForm]);
 
     useEffect(() => {
-        if (currentUser && userData?.role === 'admin') {
+        if (!currentUser || userData?.role !== 'admin' || policyCycleInitialized) return;
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await fetch('/api/academic-policy', { cache: 'no-store' });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (!cancelled && Number.isInteger(data?.cycleStartYear)) {
+                        setPolicyCycleYear(Number(data.cycleStartYear));
+                    }
+                }
+            } catch {
+                // Keep default UTC year if lookup fails
+            } finally {
+                if (!cancelled) setPolicyCycleInitialized(true);
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [currentUser, userData?.role, policyCycleInitialized]);
+
+    useEffect(() => {
+        if (currentUser && userData?.role === 'admin' && policyCycleInitialized) {
             void loadPolicyState(policyCycleYear);
         }
-    }, [currentUser, userData?.role, policyCycleYear, loadPolicyState]);
+    }, [currentUser, userData?.role, policyCycleYear, policyCycleInitialized, loadPolicyState]);
 
     useEffect(() => {
         if (!pendingPolicyRev) return;
@@ -514,22 +575,6 @@ export default function SystemRenewalConfigPage() {
         });
     };
 
-    const calculateDerivedMilestones = (sessionStart: MonthDayValue) => {
-        const startMonth = sessionStart.month;
-        const startDay = sessionStart.day;
-        const referenceYear = new Date().getFullYear();
-
-        const lifecycle = deriveAcademicLifecycle(startMonth, startDay, referenceYear);
-
-        return {
-            academicYearEnd: { month: lifecycle.expiry.getUTCMonth() + 1, day: lifecycle.expiry.getUTCDate() },
-            renewalNotificationStart: { month: lifecycle.reminder1.getUTCMonth() + 1, day: lifecycle.reminder1.getUTCDate() },
-            renewalDeadline: { month: lifecycle.deadline.getUTCMonth() + 1, day: lifecycle.deadline.getUTCDate() },
-            softBlockDate: { month: lifecycle.softBlock.getUTCMonth() + 1, day: lifecycle.softBlock.getUTCDate() },
-            hardDeleteDate: { month: lifecycle.hardDelete.getUTCMonth() + 1, day: lifecycle.hardDelete.getUTCDate() }
-        };
-    };
-
     const handleSessionStartChange = (val: MonthDayValue) => {
         if (pendingPolicyRev) return; // Lock only while a pending future revision awaits activation
         const derived = calculateDerivedMilestones(val);
@@ -582,8 +627,8 @@ export default function SystemRenewalConfigPage() {
 
             // Fetch all configs in parallel to drastically improve load time
             const [deadlineResponse, systemResponse, termsResponse, privacyResponse] = await Promise.all([
-                fetch('/api/settings/deadline-config'),
-                fetch('/api/settings/system-config'),
+                fetch('/api/settings/deadline-config', { cache: 'no-store' }),
+                fetch('/api/settings/system-config', { cache: 'no-store' }),
                 fetch('/api/settings/terms-config'),
                 fetch('/api/settings/privacy-config')
             ]);
@@ -675,6 +720,9 @@ export default function SystemRenewalConfigPage() {
     };
 
     const hasDeadlineChanges = () => {
+        if (policyCycleInitialized && !activePolicyRev && !pendingPolicyRev && dates.academicSessionStart) {
+            return true;
+        }
         return dates.academicSessionStart?.month !== originalDates.academicSessionStart?.month ||
             dates.academicSessionStart?.day !== originalDates.academicSessionStart?.day ||
             dates.urgentWarningDays !== originalDates.urgentWarningDays;
@@ -689,6 +737,7 @@ export default function SystemRenewalConfigPage() {
     };
 
     const hasChanges = hasSystemChanges() || hasDeadlineChanges() || hasTermsChanges() || hasPrivacyChanges();
+    useUnsavedChangesWarning(hasChanges && !saving);
 
     const handleSave = async () => {
         if (!currentUser) return;

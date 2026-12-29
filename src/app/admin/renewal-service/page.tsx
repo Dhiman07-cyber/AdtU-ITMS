@@ -18,7 +18,7 @@ import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/auth-context';
 import { useModeratorPermissions } from '@/hooks/useModeratorPermissions';
-import { safeImageSrc } from '@/lib/security/url-sanitizer';
+import { safeExternalUrl, safeImageSrc } from '@/lib/security/url-sanitizer';
 import {
 	AlertTriangle,
 	AlertCircle,
@@ -1884,17 +1884,21 @@ export default function AdminRenewalServicePage() {
                       <IndianRupee className="h-4 w-4 text-emerald-600 dark:text-emerald-500" />
                       Payment Summary
                     </h3>
-                    {selectedRequest?.receiptImageUrl && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => window.open(selectedRequest?.receiptImageUrl, '_blank')}
-                        className="h-7 text-[10px] border-slate-300 bg-white hover:bg-slate-100 text-slate-700 dark:border-zinc-700 dark:bg-gray-800/60 dark:hover:bg-zinc-800 dark:text-zinc-300 dark:hover:text-white"
-                      >
-                        <Eye className="h-3 w-3 mr-1.5" />
-                        View Receipt
-                      </Button>
-                    )}
+                    {(() => {
+                      const safeReceiptUrl = safeExternalUrl(selectedRequest?.receiptImageUrl, ['res.cloudinary.com']);
+                      if (!safeReceiptUrl) return null;
+                      return (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => window.open(safeReceiptUrl, '_blank', 'noopener,noreferrer')}
+                          className="h-7 text-[10px] border-slate-300 bg-white hover:bg-slate-100 text-slate-700 dark:border-zinc-700 dark:bg-gray-800/60 dark:hover:bg-zinc-800 dark:text-zinc-300 dark:hover:text-white"
+                        >
+                          <Eye className="h-3 w-3 mr-1.5" />
+                          View Receipt
+                        </Button>
+                      );
+                    })()}
                   </div>
 
                   <div className="grid grid-cols-2 gap-y-5 gap-x-4 border-t border-dashed border-slate-200 dark:border-gray-700 pt-5">

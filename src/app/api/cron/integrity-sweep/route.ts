@@ -70,7 +70,7 @@ export async function GET(request: NextRequest) {
     const hasNotableReconciliation =
       Boolean(recon) &&
       !recon?.skipped &&
-      (Boolean(recon?.error) || Number(recon?.released || 0) > 0);
+      (Boolean(recon?.error) || Number(recon?.busesCorrected || 0) > 0 || Number(recon?.busesWithDiscrepancies || 0) > 0);
     if (integrity.totalFindings > 0 || hasNotableReconciliation) {
       await createAuditEvent({
         category: 'system',

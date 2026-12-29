@@ -81,8 +81,9 @@ function getKeyPair(): { privateKey: string; publicKey: string } {
         return cachedKeyPair;
     }
 
-    if (process.env.NODE_ENV === 'production') {
-        throw new Error('DOCUMENT_PRIVATE_KEY and DOCUMENT_PUBLIC_KEY are required in production');
+    const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || !!process.env.VITEST;
+    if (!isDevOrTest) {
+        throw new Error('DOCUMENT_PRIVATE_KEY and DOCUMENT_PUBLIC_KEY are required outside development/test');
     }
 
     // Development-only fallback. These signatures are not durable across restarts.
@@ -233,22 +234,41 @@ export function signDocumentPayload(payload: DocumentPayload): string {
     }
 }
 
+function getVerificationPublicKeys(): string[] {
+    const keys: string[] = [getKeyPair().publicKey];
+    const rawPrev = process.env.DOCUMENT_PREVIOUS_PUBLIC_KEYS;
+    if (rawPrev) {
+        const prevList = rawPrev
+            .split('||')
+            .map((k) => normalizePem(k))
+            .filter((k) => k.includes('BEGIN PUBLIC KEY'));
+        keys.push(...prevList);
+    }
+    return keys;
+}
+
 /**
- * Verify a document signature using RSA-2048 public key
+ * Verify a document signature using active + rotated RSA-2048 public keys
  * @param payload - The document payload to verify
  * @param signature - The base64 signature to verify against
  */
 export function verifyDocumentSignature(payload: DocumentPayload, signature: string): boolean {
     try {
-        const { publicKey } = getKeyPair();
         const payloadHash = hashDocumentPayload(payload);
 
-        // Verify the signature
-        const verify = crypto.createVerify('RSA-SHA256');
-        verify.update(payloadHash, 'utf8');
-        verify.end();
-
-        return verify.verify(publicKey, signature, 'base64');
+        for (const publicKey of getVerificationPublicKeys()) {
+            try {
+                const verify = crypto.createVerify('RSA-SHA256');
+                verify.update(payloadHash, 'utf8');
+                verify.end();
+                if (verify.verify(publicKey, signature, 'base64')) {
+                    return true;
+                }
+            } catch {
+                // Try next key in rotation keyring
+            }
+        }
+        return false;
     } catch (error) {
         console.error('Signature verification failed:', error);
         return false;
@@ -368,10 +388,14 @@ export function verifyReceiptIntegrity(
     truncatedSignature?: string
 ): SignatureVerificationResult {
     try {
-        // Step 1: If truncated signature provided (from QR), verify it matches stored
+        // Step 1: If truncated signature provided (from QR), verify it matches stored in constant time
         if (truncatedSignature) {
-            const storedPrefix = storedSignature.substring(0, 64);
-            if (storedPrefix !== truncatedSignature) {
+            const storedPrefixBuf = Buffer.from(storedSignature.substring(0, 64), 'utf8');
+            const truncatedBuf = Buffer.from(truncatedSignature, 'utf8');
+            const prefixMatches =
+                storedPrefixBuf.length === truncatedBuf.length &&
+                crypto.timingSafeEqual(storedPrefixBuf, truncatedBuf);
+            if (!prefixMatches) {
                 return {
                     valid: false,
                     status: 'tampered',

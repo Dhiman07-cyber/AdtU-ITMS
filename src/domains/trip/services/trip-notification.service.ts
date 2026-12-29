@@ -1,6 +1,6 @@
 import { notifyRoute } from '@/lib/services/fcm-notification-service';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { normalizeShift } from '@/lib/utils/shift-utils';
+import { areShiftsCompatible, normalizeShift } from '@/lib/utils/shift-utils';
 import type { TokenWithMeta } from '@/lib/services/fcm-token-service';
 import { hasTransportEntitlement } from '@/lib/entitlement/transport-entitlement';
 
@@ -56,8 +56,61 @@ export async function processTripNotifications(target?: {
                   tokens.push({ token, platform, studentId });
                 }
               }
-              if (recipients.length < 500) return tokens;
+              if (recipients.length < 500) break;
             }
+            if (tokens.length > 0) return tokens;
+
+            // Fallback lookup when the RPC returns 0 rows (e.g., case/whitespace mismatch
+            // in student_profiles.shift or NULL fcm_tokens.valid on older rows).
+            const busVariations = [
+              job.bus_id,
+              job.bus_id.startsWith('bus_') ? job.bus_id.slice(4) : `bus_${job.bus_id}`,
+            ];
+            const { data: students, error: studentErr } = await db
+              .from('student_profiles')
+              .select('uid, shift, status, soft_block, valid_until')
+              .in('bus_id', busVariations);
+            if (studentErr) throw new Error('Trip notification recipients unavailable');
+            if (!students?.length) return tokens;
+
+            const eligibleUids = (students as Array<{
+              uid: string;
+              shift: string | null;
+              status: string | null;
+              soft_block: string | null;
+              valid_until: string | null;
+            }>)
+              .filter(s =>
+                areShiftsCompatible(s.shift, shift) &&
+                hasTransportEntitlement({
+                  busId: job.bus_id,
+                  status: s.status,
+                  softBlock: s.soft_block,
+                  validUntil: s.valid_until,
+                })
+              )
+              .map(s => s.uid);
+
+            if (eligibleUids.length === 0) return tokens;
+
+            const { data: tokenRows, error: tokenErr } = await db
+              .from('fcm_tokens')
+              .select('token, platform, user_id, valid')
+              .in('user_id', eligibleUids);
+            if (tokenErr) throw new Error('Trip notification tokens unavailable');
+            if (!tokenRows?.length) return tokens;
+
+            const seen = new Set<string>();
+            for (const row of tokenRows as Array<{ token: string; platform: string | null; user_id: string; valid: boolean | null }>) {
+              if (row.valid === false || !row.token || seen.has(row.token)) continue;
+              seen.add(row.token);
+              tokens.push({
+                token: row.token,
+                platform: row.platform || 'web',
+                studentId: row.user_id,
+              });
+            }
+            return tokens;
           },
           beginHandoff: async () => {
             const handoff = await db.rpc('begin_trip_notification_handoff', {
@@ -77,8 +130,12 @@ export async function processTripNotifications(target?: {
       }).eq('trip_id', job.trip_id).eq('event', job.event).eq('lease', job.lease)
         .eq('status', outcome.skipped === 'no_recipients' ? 'pending' : 'handing_off');
       if (finished.error) throw new Error('Trip notification result unavailable');
-    } catch {
-      console.warn('Trip notification preparation or handoff did not complete', { tripId: job.trip_id, event: job.event });
+    } catch (err) {
+      console.warn('Trip notification preparation or handoff did not complete', {
+        tripId: job.trip_id,
+        event: job.event,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 }

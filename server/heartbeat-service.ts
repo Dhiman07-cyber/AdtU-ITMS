@@ -1,5 +1,8 @@
 import { sessionManager } from './session-manager';
 import { connectionRegistry } from './connection-registry';
+import { connectionCleanupService } from './connection-cleanup-service';
+import { invalidateTokenAuthCache } from './authenticator';
+import { clearQueue } from './offline-queue';
 import { metricsService } from './metrics-service';
 import { logger } from './structured-logger';
 import { getSupabaseServer } from '@/lib/supabase-server';
@@ -58,16 +61,31 @@ export class HeartbeatService {
     const supabase = getSupabaseServer();
     const now = new Date();
 
-    // 1. Revalidate active student sessions
+    // 1. Revalidate active student sessions in bounded UID chunks (prevents 414 URI Too Long
+    //    on PostgREST GET queries when hundreds of students connect during morning rush).
+    const UID_CHUNK_SIZE = 100;
     if (studentSessions.length > 0) {
       const uids = Array.from(new Set(studentSessions.map((s) => s.uid)));
-      const { data: profiles, error } = await supabase
-        .from('student_profiles')
-        .select('uid, bus_id, status, soft_block, valid_until')
-        .in('uid', uids);
+      const profileMap = new Map<string, any>();
+      let hadError = false;
 
-      if (!error && profiles) {
-        const profileMap = new Map(profiles.map((p) => [p.uid, p]));
+      for (let i = 0; i < uids.length; i += UID_CHUNK_SIZE) {
+        const chunk = uids.slice(i, i + UID_CHUNK_SIZE);
+        const { data: profiles, error } = await supabase
+          .from('student_profiles')
+          .select('uid, bus_id, status, soft_block, valid_until')
+          .in('uid', chunk);
+        if (error) {
+          hadError = true;
+          logger.warn('entitlement_revalidation_student_query_error', { error: error.message, chunkSize: chunk.length });
+          continue;
+        }
+        for (const p of profiles || []) {
+          profileMap.set(p.uid, p);
+        }
+      }
+
+      if (!hadError) {
         for (const session of studentSessions) {
           const profile = profileMap.get(session.uid);
           let revokeReason: string | null = null;
@@ -90,6 +108,10 @@ export class HeartbeatService {
 
           if (revokeReason) {
             const entry = connectionRegistry.get(session.socketId);
+            invalidateTokenAuthCache(session.uid);
+            sessionManager.revokeByUid(session.uid);
+            clearQueue(session.uid);
+            connectionCleanupService.cleanup(session.socketId, { allowReconnect: false });
             if (entry) {
               logger.warn('ws_entitlement_revoked_by_revalidation', {
                 uid: session.uid,
@@ -99,28 +121,38 @@ export class HeartbeatService {
               try {
                 entry.ws.close(4401, `Entitlement revoked: ${revokeReason}`);
               } catch {}
-              connectionRegistry.unregister(session.socketId);
             }
-            sessionManager.delete(session.socketId);
           }
         }
       }
     }
 
-    // 2. Revalidate non-student roles (moderator, driver, admin) against users + profile status tables (F-WS-01)
+    // 2. Revalidate non-student roles (moderator, driver, admin) in bounded UID chunks (F-WS-01)
     if (nonStudentSessions.length > 0) {
       const uids = Array.from(new Set(nonStudentSessions.map((s) => s.uid)));
       const modUids = Array.from(new Set(nonStudentSessions.filter((s) => s.role === 'moderator').map((s) => s.uid)));
       const drvUids = Array.from(new Set(nonStudentSessions.filter((s) => s.role === 'driver').map((s) => s.uid)));
 
+      const fetchChunked = async (table: string, cols: string, idList: string[]) => {
+        const rows: any[] = [];
+        let queryError: any = null;
+        for (let i = 0; i < idList.length; i += UID_CHUNK_SIZE) {
+          const chunk = idList.slice(i, i + UID_CHUNK_SIZE);
+          const { data, error } = await supabase.from(table).select(cols).in('uid', chunk);
+          if (error) {
+            queryError = error;
+            logger.warn('entitlement_revalidation_role_query_error', { table, error: error.message, chunkSize: chunk.length });
+          } else if (data) {
+            rows.push(...data);
+          }
+        }
+        return { data: rows, error: queryError };
+      };
+
       const [usersRes, modsRes, drvsRes] = await Promise.all([
-        supabase.from('users').select('uid, role').in('uid', uids),
-        modUids.length > 0
-          ? supabase.from('moderator_profiles').select('uid, status').in('uid', modUids)
-          : Promise.resolve({ data: [], error: null }),
-        drvUids.length > 0
-          ? supabase.from('driver_profiles').select('uid, status').in('uid', drvUids)
-          : Promise.resolve({ data: [], error: null }),
+        fetchChunked('users', 'uid, role', uids),
+        modUids.length > 0 ? fetchChunked('moderator_profiles', 'uid, status', modUids) : Promise.resolve({ data: [], error: null }),
+        drvUids.length > 0 ? fetchChunked('driver_profiles', 'uid, status', drvUids) : Promise.resolve({ data: [], error: null }),
       ]);
 
       if (!usersRes.error && usersRes.data) {
@@ -136,6 +168,10 @@ export class HeartbeatService {
 
           if (!currentRole || currentRole !== session.role || modInactive || drvInactive) {
             const entry = connectionRegistry.get(session.socketId);
+            invalidateTokenAuthCache(session.uid);
+            sessionManager.revokeByUid(session.uid);
+            clearQueue(session.uid);
+            connectionCleanupService.cleanup(session.socketId, { allowReconnect: false });
             if (entry) {
               logger.warn('ws_role_revoked_by_revalidation', {
                 uid: session.uid,
@@ -148,9 +184,7 @@ export class HeartbeatService {
               try {
                 entry.ws.close(4401, 'Account suspended or role revoked - please re-authenticate');
               } catch {}
-              connectionRegistry.unregister(session.socketId);
             }
-            sessionManager.delete(session.socketId);
           }
         }
       }
@@ -160,10 +194,16 @@ export class HeartbeatService {
   private check(): void {
     const now = Date.now();
     const threshold = PING_INTERVAL + TIMEOUT_GRACE;
-    for (const session of sessionManager.getActiveSockets()) {
+    for (const session of Array.from(sessionManager.getActiveSockets())) {
       const entry = connectionRegistry.get(session.socketId);
 
-      if (entry && entry.ws.readyState === entry.ws.OPEN) {
+      // Reap already-closed zombie sockets immediately
+      if (!entry || entry.ws.readyState === entry.ws.CLOSED || entry.ws.readyState === entry.ws.CLOSING) {
+        connectionCleanupService.cleanup(session.socketId);
+        continue;
+      }
+
+      if (entry.ws.readyState === entry.ws.OPEN) {
         entry.ws.ping();
       }
 
@@ -173,11 +213,15 @@ export class HeartbeatService {
         this.missedCount.set(session.socketId, missed);
 
         if (missed >= MAX_MISSED_BEFORE_WARN) {
-          if (entry) {
-            logger.warn('heartbeat_timeout', { uid: session.uid, socketId: session.socketId, elapsedMs: elapsed, missed });
+          logger.warn('heartbeat_timeout', { uid: session.uid, socketId: session.socketId, elapsedMs: elapsed, missed });
+          metricsService.inc('heartbeatTimeouts');
+          connectionCleanupService.cleanup(session.socketId);
+          try {
             entry.ws.close(4002, 'Heartbeat timeout');
-            metricsService.inc('heartbeatTimeouts');
-          }
+            if (typeof entry.ws.terminate === 'function' && entry.ws.readyState !== entry.ws.OPEN) {
+              entry.ws.terminate();
+            }
+          } catch {}
         }
       } else {
         this.missedCount.delete(session.socketId);

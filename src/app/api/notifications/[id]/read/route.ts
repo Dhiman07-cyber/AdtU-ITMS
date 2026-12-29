@@ -7,6 +7,7 @@
 import * as Notification from '@/domains/notification';
 import { getByUid as getStudentByUid, getCachedStudentAssignment } from '@/domains/student';
 import { withSecurity } from '@/lib/security/api-security';
+import { safeErrorMessage } from '@/lib/security/safe-error';
 import { NextResponse } from 'next/server';
 
 function extractId(url: string): string | null {
@@ -54,6 +55,14 @@ export const POST = withSecurity(
           } catch {
             userRouteId = null;
           }
+        } else if (auth.role === 'driver') {
+          try {
+            const { getDriverById } = await import('@/domains/identity');
+            const driver = await getDriverById(auth.uid);
+            userRouteId = (driver as any)?.routeId || (driver as any)?.route_id || (driver as any)?.assignedRouteId || (driver as any)?.assigned_route_id || null;
+          } catch {
+            userRouteId = null;
+          }
         }
         const visibility = Notification.isNotificationVisibleToUser(
           notification,
@@ -76,7 +85,7 @@ export const POST = withSecurity(
     } catch (error: any) {
       console.error('[API] Error marking notification as read:', error);
       return NextResponse.json(
-        { success: false, error: error.message || 'Failed to mark as read' },
+        { success: false, error: safeErrorMessage(error, 'Failed to mark as read') },
         { status: 500 }
       );
     }

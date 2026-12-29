@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/auth-context";
+import { escapeCsvCell } from "@/lib/export-helpers";
 import { cn } from "@/lib/utils";
 import { motion } from "motion/react";
 import {
@@ -213,7 +214,7 @@ export const BusRouteAllocationTab = forwardRef<BusRouteAllocationTabRef, BusRou
       }
 
       const selectedBusesList = buses.filter((b) => selectedBusIds.has(b.id));
-      let stagedCount = 0;
+      const newStagedItems: StagedRouteAssignment[] = [];
 
       selectedBusesList.forEach((bus) => {
         const mergedRoute = getMergedRouteForBus(bus);
@@ -221,7 +222,7 @@ export const BusRouteAllocationTab = forwardRef<BusRouteAllocationTabRef, BusRou
           return; // already assigned or staged to this route
         }
 
-        const assignment: StagedRouteAssignment = {
+        newStagedItems.push({
           id: generateStagingId(),
           busId: bus.id,
           busNumber: bus.busNumber,
@@ -232,21 +233,23 @@ export const BusRouteAllocationTab = forwardRef<BusRouteAllocationTabRef, BusRou
           oldRouteId: bus.routeId || null,
           oldRouteName: bus.routeName || null,
           status: "pending",
-        };
-
-        const existingIdx = stagedAssignments.findIndex((s) => s.busId === bus.id);
-        if (existingIdx >= 0) {
-          const updated = [...stagedAssignments];
-          updated[existingIdx] = assignment;
-          setStagedAssignments(updated);
-        } else {
-          setStagedAssignments((prev) => [...prev, assignment]);
-        }
-        stagedCount++;
+        });
       });
 
-      if (stagedCount > 0) {
-        toast.success(`Staged ${stagedCount} bus(es) → ${route.routeName}`);
+      if (newStagedItems.length > 0) {
+        setStagedAssignments((prev) => {
+          const next = [...prev];
+          for (const assignment of newStagedItems) {
+            const existingIdx = next.findIndex((s) => s.busId === assignment.busId);
+            if (existingIdx >= 0) {
+              next[existingIdx] = assignment;
+            } else {
+              next.push(assignment);
+            }
+          }
+          return next;
+        });
+        toast.success(`Staged ${newStagedItems.length} bus(es) → ${route.routeName}`);
       }
     };
 
@@ -407,7 +410,9 @@ export const BusRouteAllocationTab = forwardRef<BusRouteAllocationTabRef, BusRou
       const csvHeader = "Bus Number,Assigned Route,Shift,Capacity,Current Load\n";
       const csvBody = rows
         .map((r) =>
-          `"${r["Bus Number"]}","${r["Assigned Route"]}","${r.Shift}","${r.Capacity}","${r["Current Load"]}"`
+          [r["Bus Number"], r["Assigned Route"], r.Shift, r.Capacity, r["Current Load"]]
+            .map(escapeCsvCell)
+            .join(",")
         )
         .join("\n");
       const blob = new Blob([csvHeader + csvBody], { type: "text/csv;charset=utf-8;" });

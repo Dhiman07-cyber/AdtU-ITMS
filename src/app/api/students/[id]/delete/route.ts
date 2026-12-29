@@ -18,9 +18,11 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const result = await deleteUserAndData(id, 'student');
     
     if (!result.success) {
+      const isConflict = Boolean(result.error && /active transport status|active renewal/i.test(result.error));
+      const isNotFound = result.error === 'User not found';
       return NextResponse.json({ 
-        error: result.error || 'Failed to delete student' 
-      }, { status: 500 });
+        error: isConflict || isNotFound ? result.error : 'Failed to delete student' 
+      }, { status: isNotFound ? 404 : isConflict ? 409 : 500 });
     }
     
     return NextResponse.json({ 

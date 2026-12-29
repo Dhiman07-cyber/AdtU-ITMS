@@ -327,10 +327,11 @@ export default function DriverScanPassPage() {
         throw new Error('Unable to get authentication token');
       }
 
-      // Use reactive userData with ref fallback to handle intermittent context updates
-      const scannerBusId = userData?.busId ||
-        (userData?.busIds && userData.busIds[0]) ||
-        lastBusIdRef.current || 'driver_bus';
+      // H-7 FIX: Omit static/hardcoded scannerBusId for drivers so the server binds verification
+      // strictly to the driver's authoritative active_trips.bus_id (supports relief & substitute drivers).
+      const scannerBusId = userData?.role === 'driver'
+        ? undefined
+        : (userData?.busId || (userData?.busIds && userData.busIds[0]) || lastBusIdRef.current || undefined);
 
       // 1. Basic Client-side Validation
       const isEncryptedToken = studentUid.length > 60 && /^[A-Za-z0-9_-]+$/.test(studentUid);
@@ -365,7 +366,7 @@ export default function DriverScanPassPage() {
           },
           body: JSON.stringify({
             secureToken: studentUid,
-            scannerBusId
+            ...(scannerBusId ? { scannerBusId } : {}),
           }),
         });
       } else {
@@ -377,7 +378,7 @@ export default function DriverScanPassPage() {
           },
           body: JSON.stringify({
             studentUid,
-            scannerBusId
+            ...(scannerBusId ? { scannerBusId } : {}),
           }),
         });
       }
@@ -385,10 +386,12 @@ export default function DriverScanPassPage() {
       const result = await response.json();
       let sData = result.studentData;
 
-      // Fetch profile photo from API if missing from API
+      // Fetch profile photo from API if missing from API (with Bearer token)
       if (sData?.uid && (!sData.profilePhotoUrl || sData.profilePhotoUrl === '')) {
         try {
-          const studentRes = await fetch(`/api/students/${sData.uid}`);
+          const studentRes = await fetch(`/api/students/${encodeURIComponent(sData.uid)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
           if (studentRes.ok) {
             const studentDoc = await studentRes.json();
             sData = {

@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/contexts/auth-context";
+import { escapeCsvCell } from "@/lib/export-helpers";
 import { cn } from "@/lib/utils";
 import { normalizeShift } from "@/lib/utils/shift-utils";
 import { motion } from "motion/react";
@@ -289,8 +290,9 @@ export const DriverReassignmentTab = forwardRef<DriverReassignmentTabRef, Driver
           s.oldDrivers.some((od) => od.id === driver.id && od.impact === "swapped")
         );
         if (asSwapped) {
-          const newDriverOldBus = getBusForDriver({ id: asSwapped.newDriver.id } as DriverData);
-          return { bus: newDriverOldBus || null, isStaged: true, isReserved: false };
+          const incomingDriver = drivers.find((d) => d.id === asSwapped.newDriver.id);
+          const newDriverOldBus = incomingDriver ? getBusForDriver(incomingDriver) : null;
+          return { bus: newDriverOldBus || null, isStaged: true, isReserved: !newDriverOldBus };
         }
 
         const liveBus = getBusForDriver(driver);
@@ -470,8 +472,9 @@ export const DriverReassignmentTab = forwardRef<DriverReassignmentTabRef, Driver
       }
 
       const legacyAssignments: StagedDriverAssignment[] = stagedChanges.map((change) => {
+        const driverRecord = drivers.find((d) => d.id === change.newDriver.id);
         const currentBus =
-          change.action !== "make_reserved" ? getBusForDriver({ id: change.newDriver.id } as DriverData) : null;
+          change.action !== "make_reserved" && driverRecord ? getBusForDriver(driverRecord) : null;
 
         return {
           id: change.id,
@@ -656,7 +659,9 @@ export const DriverReassignmentTab = forwardRef<DriverReassignmentTabRef, Driver
       const csvHeader = "Driver ID,Full Name,Phone,Status,Assigned Bus,Shift\n";
       const csvBody = rows
         .map((r) =>
-          `"${r["Driver ID"]}","${r["Full Name"]}","${r.Phone}","${r.Status}","${r["Assigned Bus"]}","${r.Shift}"`
+          [r["Driver ID"], r["Full Name"], r.Phone, r.Status, r["Assigned Bus"], r.Shift]
+            .map(escapeCsvCell)
+            .join(",")
         )
         .join("\n");
       const blob = new Blob([csvHeader + csvBody], { type: "text/csv;charset=utf-8;" });

@@ -40,6 +40,9 @@
   "exclude": [
     "node_modules",
     "e2e",
-    "scripts"
+    "scripts",
+    "android",
+    "capacitor-web",
+    "capacitor.config.ts"
   ]
 }

@@ -1,40 +1,52 @@
 /**
- * Utility functions for downloading files
+ * Utility functions for downloading files through the authenticated /api/download proxy.
  */
 import { safeDownloadUrl } from '@/lib/security/url-sanitizer';
 
 /**
- * Downloads a file from a URL
- * @param url - The URL of the file to download
- * @param filename - The filename to save as (optional)
+ * Downloads a file from a URL using an authenticated fetch to /api/download.
  */
 export async function downloadFile(url: string, filename?: string): Promise<void> {
+  const safeUrl = safeDownloadUrl(url);
+  if (!safeUrl) {
+    console.error('Unsafe download URL rejected');
+    return;
+  }
+
+  const fileExtension = safeUrl.split('.').pop()?.split('?')[0] || 'file';
+  const finalFilename = filename || safeUrl.split('/').pop()?.split('?')[0] || `receipt.${fileExtension}`;
+
   try {
-    const safeUrl = safeDownloadUrl(url);
-    if (!safeUrl) throw new Error('Unsafe download URL');
+    const { auth } = await import('@/lib/firebase');
+    const token = await auth.currentUser?.getIdToken();
+    if (!token) throw new Error('Not authenticated');
 
-    // Determine the final filename
-    const fileExtension = safeUrl.split('.').pop()?.split('?')[0] || 'file';
-    const finalFilename = filename || safeUrl.split('/').pop()?.split('?')[0] || `receipt.${fileExtension}`;
-
-    // Construct the proxy URL
     const proxyUrl = `/api/download?url=${encodeURIComponent(safeUrl)}&filename=${encodeURIComponent(finalFilename)}`;
+    const response = await fetch(proxyUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
 
-    // Create a temporary anchor element pointing to the proxy
-    const link = document.createElement('a');
-    link.href = proxyUrl;
-    link.download = finalFilename; // Hint to browser, though Content-Disposition in API response is the real enforcer
+    if (!response.ok) {
+      throw new Error(`Download failed with status ${response.status}`);
+    }
 
-    // Append to body, click, and remove
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = finalFilename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+    }
   } catch (error) {
-    console.error('Download via proxy failed:', error);
-
-    // Attempt Fallback: Direct window open if something goes wrong with the link trick
-    const safeUrl = safeDownloadUrl(url);
-    if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    console.error('Download via authenticated proxy failed:', error);
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
   }
 }

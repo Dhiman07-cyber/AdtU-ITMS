@@ -36,12 +36,7 @@ if (process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME) {
  * - Hard Deletes students who have passed the hard delete date.
  * - Keyset paginated with a 240s time budget to safely handle populations up to 10,000+ (CRON-04).
  */
-export async function GET(request: NextRequest) {
-    try {
-        if (!verifyCronAuth(request)) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
-
+async function executeExpiredStudentsCleanup() {
         const cronStartTime = Date.now();
         // Time budget: 240 seconds (leaving 60s of maxDuration=300 for upcoming apps pass, reconciliation, audit log)
         const MAX_STUDENTS_TIME_MS = 240_000;
@@ -465,19 +460,36 @@ export async function GET(request: NextRequest) {
                                 upcomingResults.expired++;
                             }
                         } else if (!appData.eligible_reminder_sent_at) {
-                            // (1) Eligible now, within grace, not yet reminded → notify once.
-                            await Notification.createNotification(
-                                { userId: 'system', userName: 'System', userRole: 'admin' },
-                                { type: 'specific_users', specificUserIds: [appData.applicant_uid || appId] },
-                                `Seats for your upcoming session (${appData.target_session?.startYear || ''}-${appData.target_session?.endYear || ''}) are now available. Visit the Bus Office to complete your approval.`,
-                                'Your application is now eligible',
-                                { applicationId: appId, statusPage: `/apply/status/${appId}` }
-                            );
-                            await db
+                            // (1) Eligible now, within grace, not yet reminded → atomically claim before notifying
+                            // so overlapping cron invocations never send duplicate eligibility reminders.
+                            const claimIso = new Date().toISOString();
+                            const { data: claimedRows, error: claimErr } = await db
                                 .from('applications')
-                                .update({ eligible_reminder_sent_at: new Date().toISOString() })
-                                .eq('application_id', appId);
-                            upcomingResults.reminded++;
+                                .update({ eligible_reminder_sent_at: claimIso })
+                                .eq('application_id', appId)
+                                .eq('state', 'submitted')
+                                .is('eligible_reminder_sent_at', null)
+                                .select('application_id');
+                            if (claimErr || !claimedRows || claimedRows.length === 0) continue;
+
+                            try {
+                                await Notification.createNotification(
+                                    { userId: 'system', userName: 'System', userRole: 'admin' },
+                                    { type: 'specific_users', specificUserIds: [appData.applicant_uid || appId] },
+                                    `Seats for your upcoming session (${appData.target_session?.startYear || ''}-${appData.target_session?.endYear || ''}) are now available. Visit the Bus Office to complete your approval.`,
+                                    'Your application is now eligible',
+                                    { applicationId: appId, statusPage: `/apply/status/${appId}` }
+                                );
+                                upcomingResults.reminded++;
+                            } catch (notifyErr) {
+                                // Release claim on notification failure so next cron run can retry
+                                await db
+                                    .from('applications')
+                                    .update({ eligible_reminder_sent_at: null })
+                                    .eq('application_id', appId)
+                                    .eq('eligible_reminder_sent_at', claimIso);
+                                throw notifyErr;
+                            }
                         }
                     } catch (appErr: any) {
                         console.error(`❌ Error processing upcoming application ${appId}:`, appErr);
@@ -570,9 +582,34 @@ export async function GET(request: NextRequest) {
 
         console.log(`✅ Cron Job Completed:`, results);
         return NextResponse.json({ success: true, results, upcomingApplications: upcomingResults, reconciliation });
+}
 
+export async function GET(request: NextRequest) {
+    try {
+        if (!verifyCronAuth(request)) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        }
+        return await executeExpiredStudentsCleanup();
     } catch (error: any) {
         console.error('❌ Cron Job Fatal Error:', error);
+        return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    }
+}
+
+export async function POST(request: NextRequest) {
+    try {
+        const { verifyApiAuth } = await import('@/lib/security/api-auth');
+        const auth = await verifyApiAuth(request, ['admin']);
+        if (!auth.authenticated) return auth.response;
+
+        const { applyRateLimit, createRateLimitId, RateLimits } = await import('@/lib/security/rate-limiter');
+        const rl = await applyRateLimit(createRateLimitId(auth.uid, 'cron:cleanup-expired-manual'), RateLimits.CREATE);
+        if (!rl.allowed) {
+            return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: rl.headers });
+        }
+        return await executeExpiredStudentsCleanup();
+    } catch (error: any) {
+        console.error('❌ Manual Cron Job Fatal Error:', error);
         return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }
 }

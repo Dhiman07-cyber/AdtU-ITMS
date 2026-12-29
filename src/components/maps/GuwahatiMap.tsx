@@ -103,9 +103,6 @@ const TOP_DOWN_BUS_SVG = `
   <path d="M10 16 C10 11 15 8 22 8 C29 8 34 11 34 16 L33 22 C33 22 28 20 22 20 C16 20 11 22 11 22 Z" fill="#38bdf8"/>
   <!-- Front Windshield Reflection -->
   <path d="M13 14 Q22 10 31 14" stroke="rgba(255,255,255,0.7)" stroke-width="1.5" stroke-linecap="round"/>
-  <!-- Side Mirrors -->
-  <rect x="2" y="16" width="4" height="7" rx="2" fill="#0f172a" stroke="#ffffff" stroke-width="0.8"/>
-  <rect x="38" y="16" width="4" height="7" rx="2" fill="#0f172a" stroke="#ffffff" stroke-width="0.8"/>
   <!-- Rooftop A/C unit -->
   <rect x="13" y="29" width="18" height="24" rx="3.5" fill="rgba(0,0,0,0.12)" stroke="rgba(0,0,0,0.25)" stroke-width="1"/>
   <!-- Rooftop Vent Slats -->
@@ -114,12 +111,12 @@ const TOP_DOWN_BUS_SVG = `
   <line x1="16" y1="47" x2="28" y2="47" stroke="rgba(0,0,0,0.25)" stroke-width="1.2" stroke-linecap="round"/>
   <!-- Rear Window -->
   <rect x="11" y="66" width="22" height="4" rx="1.5" fill="#38bdf8" opacity="0.85"/>
-  <!-- Front Headlights (Warm White / Bright Glow) -->
-  <rect x="8" y="2.5" width="6" height="2" rx="1" fill="#ffffff"/>
-  <rect x="30" y="2.5" width="6" height="2" rx="1" fill="#ffffff"/>
-  <!-- Tail Lights (Ruby Red) -->
-  <rect x="8" y="72.5" width="6" height="2" rx="1" fill="#ef4444"/>
-  <rect x="30" y="72.5" width="6" height="2" rx="1" fill="#ef4444"/>
+  <!-- Front Headlights (flush along front rounded bumper) -->
+  <path d="M9.5 4.2 Q11.8 2.1 15.2 2" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round" fill="none"/>
+  <path d="M34.5 4.2 Q32.2 2.1 28.8 2" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round" fill="none"/>
+  <!-- Tail Lights (flush along rear rounded bumper) -->
+  <path d="M9.5 71.8 Q11.8 73.9 15.2 74" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round" fill="none"/>
+  <path d="M34.5 71.8 Q32.2 73.9 28.8 74" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round" fill="none"/>
   <!-- Defs for Gradient -->
   <defs>
     <linearGradient id="busBodyGradient" x1="6" y1="2" x2="38" y2="74" gradientUnits="userSpaceOnUse">
@@ -149,7 +146,25 @@ const SVG_ICONS = {
   stop: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8"/></svg>`,
 };
 
-function makeMarkerEl(kind: MapPoint["kind"], theme: MapTheme, label?: string, heading?: number) {
+const MARKER_COLOR_PALETTE: ReadonlyArray<[string, string]> = [
+  ["#ef4444", "#b91c1c"], // Red
+  ["#22c55e", "#15803d"], // Green
+  ["#3b82f6", "#1d4ed8"], // Blue
+  ["#eab308", "#ca8a04"], // Yellow
+  ["#14b8a6", "#0f766e"], // Teal
+  ["#f97316", "#c2410c"], // Orange
+];
+
+function pickColorPair(seed?: string): [string, string] {
+  if (!seed) return MARKER_COLOR_PALETTE[0];
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return MARKER_COLOR_PALETTE[hash % MARKER_COLOR_PALETTE.length];
+}
+
+function makeMarkerEl(kind: MapPoint["kind"], theme: MapTheme, label?: string, heading?: number, colorSeed?: string) {
   const isDark = theme === "dark";
   const isBus = kind === "bus" || kind === "driver";
   const isUni = kind === "university";
@@ -202,46 +217,69 @@ function makeMarkerEl(kind: MapPoint["kind"], theme: MapTheme, label?: string, h
   } else {
     el.style.width = `${size}px`;
     el.style.height = `${size}px`;
-    el.style.borderRadius = "50%";
-    el.style.display = "grid";
-    el.style.placeItems = "center";
-    el.style.position = "relative";
-    el.style.boxShadow = isDark ? "0 10px 25px rgba(0,0,0,0.6)" : "0 10px 25px rgba(0,0,0,0.15)";
-    el.style.border = isDark ? "2px solid rgba(255,255,255,0.15)" : "2px solid rgba(255,255,255,0.9)";
-    el.style.backgroundColor = isDark ? "#1e293b" : "#ffffff";
-    el.style.transition = "transform 0.3s ease";
-    const inner = document.createElement("div");
-    inner.className = "bus-marker-inner";
-    inner.style.width = `${innerSize}px`;
-    inner.style.height = `${innerSize}px`;
-    inner.style.borderRadius = "50%";
-    inner.style.display = "grid";
-    inner.style.placeItems = "center";
-    inner.style.fontWeight = "800";
-    inner.style.color = "white";
-    inner.style.transition = "transform 0.4s cubic-bezier(0.4, 0, 0.2, 1)";
-
-    if (kind === "university") {
-      inner.style.background = "linear-gradient(135deg, #dc2626, #991b1b)";
-      inner.innerHTML = SVG_ICONS.university;
-    } else if (kind === "student") {
-      inner.style.background = "linear-gradient(135deg, #f97316, #db2777)";
-      inner.innerHTML = SVG_ICONS.student;
-    } else if (kind === "waiting") {
-      inner.style.background = "linear-gradient(135deg, #ea580c, #c026d3)";
-      inner.innerHTML = SVG_ICONS.waiting;
+    if (kind === "student") {
+      // Compact rounded-square student marker with icon + "ME" inside
+      el.style.width = "auto";
+      el.style.height = "auto";
+      el.style.borderRadius = "12px";
+      el.style.padding = "5px 7px";
+      el.style.display = "inline-flex";
+      el.style.flexDirection = "column";
+      el.style.alignItems = "center";
+      el.style.justifyContent = "center";
+      el.style.gap = "2px";
+      el.style.background = "linear-gradient(135deg, #f97316, #db2777)";
+      el.style.border = isDark ? "1.5px solid rgba(255,255,255,0.28)" : "1.5px solid rgba(255,255,255,0.95)";
+      el.style.boxShadow = isDark ? "0 6px 18px rgba(0,0,0,0.55)" : "0 6px 18px rgba(0,0,0,0.18)";
+      el.style.color = "#ffffff";
+      el.style.fontSize = "10px";
+      el.style.fontWeight = "700";
+      el.style.letterSpacing = "0.04em";
+      el.style.lineHeight = "1";
+      el.style.whiteSpace = "nowrap";
+      el.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>${(label || "ME").toUpperCase()}</span>`;
     } else {
-      inner.style.background = "linear-gradient(135deg, #64748b, #94a3b8)";
-      inner.innerHTML = SVG_ICONS.stop;
+      el.style.borderRadius = "50%";
+      el.style.display = "grid";
+      el.style.placeItems = "center";
+      el.style.position = "relative";
+      el.style.boxShadow = isDark ? "0 10px 25px rgba(0,0,0,0.6)" : "0 10px 25px rgba(0,0,0,0.15)";
+      el.style.border = isDark ? "2px solid rgba(255,255,255,0.15)" : "2px solid rgba(255,255,255,0.9)";
+      el.style.backgroundColor = isDark ? "#1e293b" : "#ffffff";
+      el.style.transition = "transform 0.3s ease";
+      const inner = document.createElement("div");
+      inner.className = "bus-marker-inner";
+      inner.style.width = `${innerSize}px`;
+      inner.style.height = `${innerSize}px`;
+      inner.style.borderRadius = "50%";
+      inner.style.display = "grid";
+      inner.style.placeItems = "center";
+      inner.style.fontWeight = "800";
+      inner.style.color = "white";
+      inner.style.transition = "transform 0.4s cubic-bezier(0.4, 0, 0.2, 1)";
+
+      if (kind === "university") {
+        inner.style.background = "linear-gradient(135deg, #dc2626, #991b1b)";
+        inner.innerHTML = SVG_ICONS.university;
+      } else if (kind === "waiting") {
+        const [c1, c2] = pickColorPair(colorSeed || label);
+        inner.style.background = `linear-gradient(135deg, ${c1}, ${c2})`;
+        inner.innerHTML = SVG_ICONS.student;
+      } else {
+        inner.style.background = "linear-gradient(135deg, #64748b, #94a3b8)";
+        inner.innerHTML = SVG_ICONS.stop;
+      }
+      el.appendChild(inner);
     }
-    el.appendChild(inner);
   }
 
   container.appendChild(el);
-  if (!isBus && label) {
+  if (!isBus && kind !== "student" && label) {
     const labelEl = document.createElement("div");
-    labelEl.className = "mt-2 px-2.5 py-1 bg-white dark:bg-slate-900 shadow-xl rounded-lg text-[10px] font-black tracking-wider uppercase border border-black/5 dark:border-white/10 whitespace-nowrap";
-    labelEl.style.color = isDark ? "#cbd5e1" : "#1e293b";
+    labelEl.className = "mt-1.5 px-2 py-0.5 shadow-md rounded-md text-[10px] font-semibold whitespace-nowrap";
+    labelEl.style.backgroundColor = isDark ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)";
+    labelEl.style.color = isDark ? "#e2e8f0" : "#1e293b";
+    labelEl.style.border = isDark ? "1px solid rgba(255,255,255,0.12)" : "1px solid rgba(15,23,42,0.08)";
     labelEl.textContent = label;
     container.appendChild(labelEl);
   }
@@ -303,16 +341,9 @@ type Props = {
   followBus?: boolean;
   routeGeometry?: Array<{ lat: number; lng: number }> | null;
   routeId?: string;
-  enableRouteAlignment?: boolean;
 };
 
 import { useScreenWakeLock } from "@/hooks/useScreenWakeLock";
-import {
-  alignBusPositionToRoute,
-  createInitialAlignmentState,
-  type RouteAlignmentState,
-} from "@/lib/maps/route-alignment-engine";
-import { getCanonicalRouteGeometry } from "@/domains/route/data/canonical-route-geometries";
 
 const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
   theme,
@@ -329,7 +360,6 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
   followBus = false,
   routeGeometry,
   routeId,
-  enableRouteAlignment = true,
 }, ref) => {
   // Prevent screen auto-off whenever map is active / full screened
   useScreenWakeLock(true);
@@ -491,14 +521,8 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
 
   const lastThemeRef = useRef<MapTheme>(theme);
   const lastKindRef = useRef(primaryKind);
-  const routeAlignmentStateRef = useRef<RouteAlignmentState>(createInitialAlignmentState());
   const lastValidHeadingRef = useRef<number>(0);
   const cumulativeHeadingRef = useRef<number>(0);
-
-  // Reset alignment state if routeId or routeGeometry changes
-  useEffect(() => {
-    routeAlignmentStateRef.current = createInitialAlignmentState();
-  }, [routeId, routeGeometry]);
 
   // Clean unmount of animation loop
   useEffect(() => {
@@ -516,9 +540,7 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
       if (busMarkerRef.current) { busMarkerRef.current.remove(); busMarkerRef.current = null; }
       if (typeof window !== 'undefined') {
         (window as any).__itmsMarkerPosition = null;
-        (window as any).__itmsRouteAlignStats = null;
       }
-      routeAlignmentStateRef.current = createInitialAlignmentState();
       onBusOutOfBounds?.(false);
       return;
     }
@@ -538,51 +560,10 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
       return;
     }
 
-    // Resolve route geometry: explicitly passed geometry or canonical geometry by routeId
-    const activeRouteGeometry = routeGeometry || (routeId ? getCanonicalRouteGeometry(routeId) : null);
-
-    let displayLat = busLat;
-    let displayLng = busLng;
-    let isAligned = false;
-
-    if (enableRouteAlignment && activeRouteGeometry && activeRouteGeometry.length >= 2) {
-      const alignment = alignBusPositionToRoute(
-        {
-          lat: busLat,
-          lng: busLng,
-          heading: effectiveHeading,
-          speed: busPosition.speed,
-          accuracy: busPosition.accuracy,
-        },
-        activeRouteGeometry,
-        routeAlignmentStateRef.current,
-        routeId || 'active'
-      );
-
-      displayLat = alignment.displayPoint.lat;
-      displayLng = alignment.displayPoint.lng;
-      isAligned = alignment.isSnapped;
-
-      if (typeof window !== 'undefined') {
-        const state = routeAlignmentStateRef.current;
-        (window as any).__itmsRouteAlignStats = {
-          mode: alignment.mode,
-          confidence: alignment.confidence,
-          isSnapped: alignment.isSnapped,
-          distanceToRouteMeters: alignment.distanceToRouteMeters,
-          consecutiveOffRouteCount: alignment.consecutiveOffRouteCount,
-          calculationTimeMs: alignment.calculationTimeMs,
-          rawPoint: alignment.rawPoint,
-          displayPoint: alignment.displayPoint,
-          snappedPoint: alignment.snappedPoint,
-          totalCalculations: state.totalCalculations,
-          avgCalculationTimeMs: state.totalCalculations > 0
-            ? Math.round((state.totalCalculationTimeMs / state.totalCalculations) * 1000) / 1000
-            : 0,
-          maxCalculationTimeMs: state.maxCalculationTimeMs,
-        };
-      }
-    }
+    // Alpha V1: Render raw live GPS position directly (no static route geometry snapping)
+    const displayLat = busLat;
+    const displayLng = busLng;
+    const isAligned = false;
 
     const isOutOfBounds = restrictToGuwahati && !isWithinGuwahatiBounds(displayLat, displayLng);
     onBusOutOfBounds?.(isOutOfBounds);
@@ -650,7 +631,7 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
         essential: true,
       });
     }
-  }, [busPosition?.lat, busPosition?.lng, busPosition?.heading, busPosition?.speed, busPosition?.accuracy, theme, primaryKind, mapLoaded, followBus, routeId, routeGeometry, enableRouteAlignment]);
+  }, [busPosition?.lat, busPosition?.lng, busPosition?.heading, busPosition?.speed, busPosition?.accuracy, theme, primaryKind, mapLoaded, followBus, routeId, routeGeometry]);
 
 
   useEffect(() => {
@@ -664,7 +645,7 @@ const GuwahatiMap = forwardRef<GuwahatiMapHandles, Props>(({
         outOfBoundsIds.push(p.id);
         return;
       }
-      const m = new maplibregl.Marker({ element: makeMarkerEl(p.kind, theme, p.label) })
+      const m = new maplibregl.Marker({ element: makeMarkerEl(p.kind, theme, p.label, undefined, p.id) })
         .setLngLat([p.lng, p.lat])
         .addTo(mapRef.current!);
       markersRef.current.set(p.id, m);

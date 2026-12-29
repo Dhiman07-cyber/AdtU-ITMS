@@ -7,9 +7,10 @@
  * Authentication: Required (Admin, Moderator, or owning Student)
  */
 
-import { getUserById } from '@/domains/identity';
-import { verifyToken } from '@/lib/firebase-admin';
 import { getPaymentDetails } from '@/lib/payment/payment.service';
+import { verifyApiAuth } from '@/lib/security/api-auth';
+import { requireModeratorPermission } from '@/lib/security/moderator-permissions';
+import { applyRateLimit, createRateLimitId, RateLimits } from '@/lib/security/rate-limiter';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(
@@ -17,33 +18,33 @@ export async function GET(
     { params }: { params: Promise<{ paymentId: string }> }
 ) {
     try {
-        const token = request.headers.get('Authorization')?.replace('Bearer ', '');
-        if (!token) {
+        const auth = await verifyApiAuth(request, ['admin', 'moderator', 'student']);
+        if (!auth.authenticated) return auth.response;
+
+        const rateCheck = await applyRateLimit(
+            createRateLimitId(auth.uid, 'payments:detail'),
+            RateLimits.READ
+        );
+        if (!rateCheck.allowed) {
             return NextResponse.json(
-                { success: false, error: 'Unauthorized' },
-                { status: 401 }
+                { success: false, error: 'Too many requests. Please slow down.' },
+                {
+                    status: 429,
+                    headers: {
+                        ...rateCheck.headers,
+                        'Retry-After': String(Math.ceil(rateCheck.resetIn / 1000)),
+                    },
+                }
             );
         }
 
-        let decodedToken;
-        try {
-            decodedToken = await verifyToken(token);
-        } catch {
-            return NextResponse.json(
-                { success: false, error: 'Invalid or expired authentication token' },
-                { status: 401 }
+        if (auth.role === 'moderator') {
+            const denied = await requireModeratorPermission(
+                { uid: auth.uid, email: auth.email || '', role: auth.role, name: auth.name || '' },
+                'payments',
+                'canViewTransactions'
             );
-        }
-        const userId = decodedToken.uid;
-
-        const user = await getUserById(userId);
-        const userData = user as any;
-
-        if (!userData) {
-            return NextResponse.json(
-                { success: false, error: 'User not found' },
-                { status: 404 }
-            );
+            if (denied) return denied;
         }
 
         const { paymentId } = await params;
@@ -64,14 +65,12 @@ export async function GET(
             );
         }
 
-        // Authorization check: Only Admin, Moderator, or the owning Student can view payment details
-        if (userData.role !== 'admin' && userData.role !== 'moderator') {
-            if (userData.role !== 'student' || details.studentUid !== userId) {
-                return NextResponse.json(
-                    { success: false, error: 'Access denied' },
-                    { status: 403 }
-                );
-            }
+        // Authorization check: Only Admin, permitted Moderator, or the owning Student can view payment details
+        if (auth.role === 'student' && details.studentUid !== auth.uid) {
+            return NextResponse.json(
+                { success: false, error: 'Access denied' },
+                { status: 403 }
+            );
         }
 
         const serializedDetails = {
@@ -90,7 +89,7 @@ export async function GET(
         return NextResponse.json({
             success: true,
             data: serializedDetails
-        });
+        }, { headers: rateCheck.headers });
     } catch (error) {
         console.error('Error fetching payment details:', error);
         return NextResponse.json(

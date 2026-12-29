@@ -337,7 +337,8 @@ export function isPaymentImmutable(payment: PaymentDocument): boolean {
 // ============================================================================
 
 /**
- * Generate a cryptographically secure random string of a given length
+ * Generate a cryptographically secure random string of a given length.
+ * Fails closed instead of falling back to predictable Math.random().
  */
 function getSecureRandomString(len: number = 8): string {
     const cryptoObj = typeof window !== 'undefined' ? (window.crypto || (window as any).msCrypto) : globalThis.crypto;
@@ -351,14 +352,8 @@ function getSecureRandomString(len: number = 8): string {
             result += array[i].toString(36);
         }
         return result.substring(0, len).toUpperCase();
-    } else {
-        let result = '';
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-        for (let i = 0; i < len; i++) {
-            result += chars[Math.floor(Math.random() * chars.length)];
-        }
-        return result;
     }
+    throw new Error('Cryptographically secure random generation is unavailable');
 }
 
 /**

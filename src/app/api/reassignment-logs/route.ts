@@ -14,6 +14,7 @@
  */
 
 import { withSecurity } from '@/lib/security/api-security';
+import { getModeratorPermissions } from '@/lib/security/moderator-permissions';
 import { RateLimits } from '@/lib/security/rate-limiter';
 import { getSupabaseServer } from '@/lib/supabase-server';
 import type { ReassignmentLogsDatabase } from '@/lib/types/reassignment-logs';
@@ -51,7 +52,18 @@ function getSupabase() {
 // ============================================================================
 
 export const GET = withSecurity(
-    async (request) => {
+    async (request, { auth }) => {
+        if (auth.role === 'moderator') {
+            const perms = await getModeratorPermissions(auth.uid);
+            const canViewLogs =
+                perms.drivers?.canReassign ||
+                perms.buses?.canReassign ||
+                perms.students?.canReassign;
+            if (!canViewLogs) {
+                return NextResponse.json({ error: 'Insufficient permissions to view reassignment logs' }, { status: 403 });
+            }
+        }
+
         const supabase = getSupabase();
         if (!supabase) {
             return NextResponse.json({ error: 'Server configuration error' }, { status: 500 });
@@ -132,7 +144,8 @@ export const POST = withSecurity<z.infer<typeof ReassignmentLogCreateSchema>>(
         return NextResponse.json({ success: true, data });
     },
     {
-        requiredRoles: ['admin', 'moderator'],
+        // SECURITY: Only admins may write raw reassignment/rollback audit log entries directly
+        requiredRoles: ['admin'],
         schema: ReassignmentLogCreateSchema,
         rateLimit: RateLimits.CREATE,
     }

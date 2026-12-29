@@ -28,19 +28,19 @@ describe('WAITING-FLAG-HELPERS: Expiry, Malformed Timestamps & Fallback Guard', 
   });
 
   // 3. Missing expires_at with valid created_at (recent -> active)
-  it('falls back to created_at + 15m TTL when expires_at is undefined and created_at is recent', () => {
+  it('falls back to created_at + 4h safety ceiling when expires_at is undefined and created_at is within 4h', () => {
     const flag = {
       expires_at: undefined,
-      created_at: new Date(FIXED_NOW - 5 * 60 * 1000).toISOString(), // 5m ago
+      created_at: new Date(FIXED_NOW - 45 * 60 * 1000).toISOString(), // 45m ago
     };
     expect(isWaitingFlagExpired(flag)).toBe(false);
   });
 
-  // 3b. Missing expires_at with valid created_at (older than 15m -> expired)
-  it('returns true when expires_at is undefined and created_at is older than 15m TTL', () => {
+  // 3b. Missing expires_at with valid created_at (older than 4h -> expired)
+  it('returns true when expires_at is undefined and created_at is older than 4h safety ceiling', () => {
     const flag = {
       expires_at: undefined,
-      created_at: new Date(FIXED_NOW - 16 * 60 * 1000).toISOString(), // 16m ago
+      created_at: new Date(FIXED_NOW - (4 * 60 + 5) * 60 * 1000).toISOString(), // 4h 5m ago
     };
     expect(isWaitingFlagExpired(flag)).toBe(true);
   });
@@ -49,13 +49,13 @@ describe('WAITING-FLAG-HELPERS: Expiry, Malformed Timestamps & Fallback Guard', 
   it('falls back to created_at when expires_at is a malformed string', () => {
     const flagRecent = {
       expires_at: 'NOT_A_VALID_DATE_STRING',
-      created_at: new Date(FIXED_NOW - 2 * 60 * 1000).toISOString(), // 2m ago
+      created_at: new Date(FIXED_NOW - 35 * 60 * 1000).toISOString(), // 35m ago
     };
     expect(isWaitingFlagExpired(flagRecent)).toBe(false);
 
     const flagStale = {
       expires_at: 'corrupt-timestamp-xyz',
-      created_at: new Date(FIXED_NOW - 20 * 60 * 1000).toISOString(), // 20m ago
+      created_at: new Date(FIXED_NOW - (4 * 60 + 10) * 60 * 1000).toISOString(), // 4h 10m ago
     };
     expect(isWaitingFlagExpired(flagStale)).toBe(true);
   });

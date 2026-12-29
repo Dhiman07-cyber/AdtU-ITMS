@@ -129,7 +129,7 @@ export async function fetchDashboardRawData(): Promise<DashboardRawData> {
     getAllBuses(),
     routeService.getAll(),
     adminDb.collection('feedback').where('created_at', '>=', sevenDaysAgo.toISOString()).count().get().catch(() => ({ data: () => ({ count: 0 }) })),
-    supabase.from('active_trips').select('id, trip_id, bus_id, route_id, driver_id, driver_uid, status, start_time, started_at').eq('status', 'active'),
+    supabase.from('active_trips').select('id, trip_id, bus_id, route_id, driver_id, status, start_time').eq('status', 'active').gt('expires_at', new Date().toISOString()),
     paymentsSupabaseService.getPaymentStats(),
     getSystemConfig(),
     getDeadlineConfig(),

@@ -19,17 +19,26 @@ async function loadExcelJS() {
 
 /**
  * Sanitizes a cell value against CSV/Excel formula injection (CWE-1236).
- * Prepends a single quote if the string begins with =, +, -, @, \t, or \r.
+ * Prepends a single quote if the raw or trimmed string begins with =, +, -, @, \t, \r, or \n.
  */
 export function sanitizeCellValue(val: any): any {
   if (val === null || val === undefined) return val;
   if (typeof val === 'string') {
-    const trimmed = val.trim();
-    if (/^[=+\-@\t\r]/.test(trimmed)) {
+    if (/^[\t\r\n=+\-@]|^\s*[=+\-@]/.test(val)) {
       return `'${val}`;
     }
   }
   return val;
+}
+
+/**
+ * Safely encodes a value as an RFC 4180 CSV cell with CWE-1236 formula neutralization.
+ */
+export function escapeCsvCell(val: unknown): string {
+  if (val === null || val === undefined) return '""';
+  const raw = String(val);
+  const safe = /^[\t\r\n=+\-@]|^\s*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 /**
@@ -461,9 +470,9 @@ export async function generateBusServicesReport(
     // Generate report data with proper formatting
     const reportData = await generateReportData(students, drivers, moderators, buses, routes);
 
-    // Add rows from report data
+    // Add rows from report data with formula-injection sanitization
     reportData.forEach(row => {
-      worksheet.addRow(row);
+      worksheet.addRow(Array.isArray(row) ? row.map(sanitizeCellValue) : sanitizeCellValue(row));
     });
 
     // Set column widths for better readability

@@ -119,14 +119,14 @@ groups:
           summary: "GPS rejection rate exceeds 20%"
           description: "Over 20% of driver GPS packets are being rejected. Check driver app version, signal quality, and jump guard thresholds."
 
-      # No GPS updates at all from any bus for > 3 min (during expected-active hours)
+      # No GPS updates at all from any bus for > 5 min while WS clients are active
       - alert: GPSFeedSilent
-        expr: sum(rate(itms_gps_accepted[3m])) == 0
-        for: 3m
+        expr: sum(rate(itms_gps_accepted[5m])) == 0 and sum(itms_ws_connections_active) > 0
+        for: 5m
         labels:
           severity: warning
           category: GPS
         annotations:
-          summary: "No GPS updates accepted in the last 3 minutes"
-          description: "Either all buses are stationary, all drivers have disconnected, or the GPS pipeline is broken."
+          summary: "No GPS updates accepted in the last 5 minutes"
+          description: "Active WebSocket clients are connected, but no GPS packets were accepted. Either all buses are stationary or the GPS pipeline is broken."
 

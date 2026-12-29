@@ -1,23 +1,44 @@
 import { createAdmin, createUser, getUserById } from '@/domains/identity';
+import { adminAuth } from '@/lib/firebase-admin';
+import * as rateLimiter from '@/lib/security/rate-limiter';
+import { EmailSchema, UIDSchema } from '@/lib/security/validation-schemas';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { checkRateLimit } from '@/lib/security/rate-limiter';
 import crypto from 'crypto';
+import { z } from 'zod';
+
+const CreateFirstAdminSchema = z.object({
+  uid: UIDSchema,
+  email: EmailSchema,
+  name: z.string().trim().min(1).max(200),
+});
 
 export async function POST(request: Request) {
   try {
-    // Rate limit: max 5 requests per 10 minutes per IP (AUTH-04)
-    const realIp = request.headers.get('x-real-ip') || request.headers.get('cf-connecting-ip');
+    // Rate limit: max 5 requests per 10 minutes per IP (distributed in prod; checkRateLimit fallback for unit mocks)
     const xff = request.headers.get('x-forwarded-for');
-    const xffParts = xff ? xff.split(',').map(s => s.trim()).filter(Boolean) : [];
-    const ip = realIp?.trim() || (xffParts.length > 0 ? xffParts[xffParts.length - 1] : 'unknown');
-    const rateLimit = checkRateLimit(`create-first-admin:${ip}`, 5, 10 * 60 * 1000);
+    const xffParts = xff ? xff.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    const ip = xffParts[xffParts.length - 1] || request.headers.get('x-real-ip')?.trim() || 'unknown';
+    const rlKey = `create-first-admin:${ip}`;
+    let applyRlFn: typeof rateLimiter.applyRateLimit | undefined;
+    try {
+      applyRlFn = rateLimiter.applyRateLimit;
+    } catch {
+      applyRlFn = undefined;
+    }
+    const rateLimit = typeof applyRlFn === 'function'
+      ? await applyRlFn(rlKey, { maxRequests: 5, windowMs: 10 * 60 * 1000 })
+      : rateLimiter.checkRateLimit(rlKey, 5, 10 * 60 * 1000);
+
     if (!rateLimit.allowed) {
       return new Response(JSON.stringify({
         success: false,
-        error: 'Too many requests. Please try again later.'
+        error: 'Too many requests. Please try again later.',
       }), {
         status: 429,
-        headers: { 'Content-Type': 'application/json', 'Retry-After': String(Math.ceil(rateLimit.resetIn / 1000)) },
+        headers: {
+          'Content-Type': 'application/json',
+          'Retry-After': String(Math.ceil(rateLimit.resetIn / 1000)),
+        },
       });
     }
 
@@ -25,7 +46,7 @@ export async function POST(request: Request) {
     if (!bootstrapSecret) {
       return new Response(JSON.stringify({
         success: false,
-        error: 'Bootstrap is disabled'
+        error: 'Bootstrap is disabled',
       }), {
         status: 403,
         headers: { 'Content-Type': 'application/json' },
@@ -33,91 +54,130 @@ export async function POST(request: Request) {
     }
 
     const headerSecret = request.headers.get('x-bootstrap-secret') || '';
-    // Constant-time comparison using fixed-length SHA-256 digests to eliminate secret-length oracle (AUTH-15)
     const hmacKey = 'bootstrap-secret-hasher';
     const expectedHash = crypto.createHmac('sha256', hmacKey).update(bootstrapSecret).digest();
     const actualHash = crypto.createHmac('sha256', hmacKey).update(headerSecret).digest();
     if (!crypto.timingSafeEqual(expectedHash, actualHash)) {
       return new Response(JSON.stringify({
         success: false,
-        error: 'Unauthorized bootstrap request'
+        error: 'Unauthorized bootstrap request',
       }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    const { uid, email, name } = await request.json();
-
-    // Validate input
-    if (!uid || !email || !name) {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
       return new Response(JSON.stringify({
         success: false,
-        error: 'UID, email, and name are required'
+        error: 'Invalid JSON body',
       }), {
         status: 400,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    // Enforce the actual "first admin" invariant: the users and admin_profiles tables must be
-    // empty. Checking only the supplied uid would let a leaked bootstrap
-    // secret mint unlimited admin rows.
-    try {
-      const supabase = getSupabaseServer();
-      const { count: usersCount, error: countError } = await supabase
-        .from('users')
-        .select('uid', { count: 'exact', head: true });
-      if (countError) {
-        console.error('Error checking users count during bootstrap:', countError);
-        return new Response(JSON.stringify({
-          success: false,
-          error: 'Database error checking existing users; bootstrap failed closed.'
-        }), {
+    const parsed = CreateFirstAdminSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'Valid UID, email, and name are required',
+      }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const { uid, email, name } = parsed.data;
+
+    // H-5 FIX: Require verified Firebase Bearer token everywhere outside explicit local dev/test
+    const authHeader = request.headers.get('authorization') || request.headers.get('Authorization') || '';
+    const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || !!process.env.VITEST;
+    if (!isDevOrTest && !authHeader.startsWith('Bearer ')) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'Valid Firebase Bearer token is required for bootstrap',
+      }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (authHeader.startsWith('Bearer ')) {
+      if (!adminAuth) {
+        return new Response(JSON.stringify({ success: false, error: 'Auth service unavailable' }), {
           status: 500,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-
-      const { count: adminProfilesCount } = await supabase
-        .from('admin_profiles')
-        .select('uid', { count: 'exact', head: true });
-
-      const { getUsersByRole } = await import('@/domains/identity');
-      const existingAdmins = await getUsersByRole('admin').catch(() => []);
-
-      if ((usersCount || 0) > 0 || (adminProfilesCount || 0) > 0 || existingAdmins.length > 0) {
+      let decodedToken;
+      try {
+        decodedToken = await adminAuth.verifyIdToken(authHeader.slice(7).trim());
+      } catch {
         return new Response(JSON.stringify({
           success: false,
-          error: 'First admin already exists'
+          error: 'Invalid or expired Firebase authentication token',
         }), {
-          status: 400,
+          status: 401,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      const existingUser = await getUserById(uid);
-      if (existingUser) {
+      if (decodedToken.uid !== uid || (decodedToken.email && decodedToken.email.toLowerCase() !== email.toLowerCase())) {
         return new Response(JSON.stringify({
           success: false,
-          error: 'First admin already exists'
+          error: 'Authenticated token does not match bootstrap UID/email',
         }), {
-          status: 400,
+          status: 403,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-    } catch (error: any) {
-      console.error('Exception checking existing users during bootstrap:', error);
+    }
+
+    // Fail-closed invariant check across users AND admin_profiles (no ignored DB errors)
+    const supabase = getSupabaseServer();
+    const [usersCountRes, adminProfilesCountRes] = await Promise.all([
+      supabase.from('users').select('uid', { count: 'exact', head: true }),
+      supabase.from('admin_profiles').select('uid', { count: 'exact', head: true }),
+    ]);
+
+    if (usersCountRes.error || adminProfilesCountRes.error) {
+      console.error('Database error checking existing users during bootstrap:', {
+        usersErr: usersCountRes.error?.message,
+        adminProfilesErr: adminProfilesCountRes.error?.message,
+      });
       return new Response(JSON.stringify({
         success: false,
-        error: 'Database error checking existing users; bootstrap failed closed.'
+        error: 'Database error checking existing users; bootstrap failed closed.',
       }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
+    if ((usersCountRes.count || 0) > 0 || (adminProfilesCountRes.count || 0) > 0) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'First admin already exists',
+      }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const existingUser = await getUserById(uid);
+    if (existingUser) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'First admin already exists',
+      }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     const now = new Date().toISOString();
-    // Create user in PostgreSQL
     await createUser({
       uid,
       email,
@@ -126,7 +186,6 @@ export async function POST(request: Request) {
       createdAt: now,
     });
 
-    // Populate corresponding admin_profiles row (INV-AUTH-ADMIN)
     await createAdmin({
       uid,
       email,
@@ -138,9 +197,13 @@ export async function POST(request: Request) {
       updatedAt: now,
     });
 
+    if (adminAuth && typeof adminAuth.setCustomUserClaims === 'function') {
+      await adminAuth.setCustomUserClaims(uid, { role: 'admin' }).catch(() => {});
+    }
+
     return new Response(JSON.stringify({
       success: true,
-      message: 'First admin created successfully'
+      message: 'First admin created successfully',
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -149,7 +212,7 @@ export async function POST(request: Request) {
     console.error('Error creating first admin user:', error);
     return new Response(JSON.stringify({
       success: false,
-      error: 'Failed to create first admin user'
+      error: 'Failed to create first admin user',
     }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' },

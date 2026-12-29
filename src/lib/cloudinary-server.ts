@@ -103,20 +103,92 @@ export async function deleteAsset(
 }
 
 /**
- * Extract the Cloudinary public_id from a secure_url.
+ * Validate image file magic bytes against JPEG, PNG, and WebP signatures.
+ * Prevents spoofed Content-Type headers (e.g. SVG/HTML disguised as image/png).
+ */
+export function isAllowedImageBuffer(buffer: Buffer): boolean {
+    if (!buffer || buffer.length < 12) return false;
+    // JPEG: FF D8 FF
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+        buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
+        buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
+    ) return true;
+    // WebP: RIFF....WEBP
+    if (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) return true;
+    return false;
+}
+
+/**
+ * Verify a URL points strictly to this project's Cloudinary account over HTTPS.
+ */
+export function isProjectCloudinaryUrl(url: string): boolean {
+    if (!url || typeof url !== 'string') return false;
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:') return false;
+        if (parsed.hostname.toLowerCase() !== 'res.cloudinary.com') return false;
+        const segments = parsed.pathname.split('/').filter(Boolean);
+        if (segments.length < 4) return false;
+        const cloudName =
+            process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME ??
+            process.env.CLOUDINARY_CLOUD_NAME ??
+            CLOUD_NAME;
+        if (cloudName && segments[0].toLowerCase() !== cloudName.toLowerCase()) {
+            return false;
+        }
+        if (segments[1] !== 'image' && segments[1] !== 'raw' && segments[1] !== 'video') {
+            return false;
+        }
+        return segments[2] === 'upload';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Verify whether a Cloudinary public_id is owned by the given user UID
+ * via path-segment or boundary-delimited naming.
+ */
+export function isUserOwnedPublicId(publicId: string, uid: string): boolean {
+    if (!publicId || !uid) return false;
+    const segments = publicId.split('/');
+    const lastSegment = segments[segments.length - 1] || '';
+    return (
+        segments.includes(uid) ||
+        lastSegment === uid ||
+        lastSegment.startsWith(`${uid}_`) ||
+        lastSegment.startsWith(`${uid}-`) ||
+        lastSegment.endsWith(`_${uid}`) ||
+        lastSegment.endsWith(`-${uid}`)
+    );
+}
+
+/**
+ * Extract the Cloudinary public_id from a strict project Cloudinary secure_url.
  * e.g. https://res.cloudinary.com/<cloud>/image/upload/v123/ADTU/profile_123.jpg
  *   → "ADTU/profile_123"
  */
 export function extractPublicId(url: string): string | null {
-    if (!url?.includes('cloudinary')) return null;
+    if (!isProjectCloudinaryUrl(url)) return null;
     try {
         const pathname = new URL(url).pathname;
-        const parts = pathname.split('/');
+        const parts = pathname.split('/').filter(Boolean);
         const uploadIdx = parts.indexOf('upload');
-        if (uploadIdx === -1 || parts.length < uploadIdx + 3) return null;
-        // Skip "upload" and version segment
-        const tail = parts.slice(uploadIdx + 2).join('/');
-        return tail.replace(/\.[^/.]+$/, '') || null;
+        if (uploadIdx === -1 || parts.length < uploadIdx + 2) return null;
+        // Skip "upload" and optional version segment (v123456)
+        let tailParts = parts.slice(uploadIdx + 1);
+        if (tailParts.length > 1 && /^v\d+$/.test(tailParts[0])) {
+            tailParts = tailParts.slice(1);
+        }
+        const tail = tailParts.join('/');
+        const cleaned = tail.replace(/\.[^/.]+$/, '');
+        if (!cleaned || !/^[a-zA-Z0-9/_-]+$/.test(cleaned)) return null;
+        return cleaned;
     } catch {
         return null;
     }
