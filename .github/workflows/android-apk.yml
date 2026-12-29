@@ -224,3 +224,17 @@ jobs:
             dist-apk/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prune older build snapshot APKs (keep only latest snapshot)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          KEEP_SNAPSHOT: COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk
+        run: |
+          gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' \
+            | grep '^COOL-ITMS-build-.*\.apk$' \
+            | grep -v "^${KEEP_SNAPSHOT}$" \
+            | while read -r old_asset; do
+                echo "Deleting old snapshot asset: $old_asset"
+                gh release delete-asset "$TAG" "$old_asset" --repo "${{ github.repository }}" --yes || true
+              done
