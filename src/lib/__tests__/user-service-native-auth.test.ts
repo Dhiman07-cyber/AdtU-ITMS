@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockIsNativePlatform = vi.fn(() => false);
-const mockIsPluginAvailable = vi.fn(() => false);
+const mockIsPluginAvailable = vi.fn((_name: string) => false);
 const mockNativeSignInWithGoogle = vi.fn();
 const mockNativeSignOut = vi.fn();
 const mockSignInWithPopup = vi.fn();
