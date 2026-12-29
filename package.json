@@ -80,7 +80,7 @@
     "@capacitor/android": "^8.7.2",
     "@capacitor/core": "^8.7.2",
     "@capacitor/splash-screen": "^8.0.3",
-    "@capacitor/status-bar": "^8.0.6",
+    "@capacitor/status-bar": "^9.0.3",
     "@google-analytics/data": "^6.1.0",
     "@radix-ui/react-alert-dialog": "^1.1.23",
     "@radix-ui/react-avatar": "^1.2.6",
