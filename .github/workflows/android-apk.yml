@@ -96,6 +96,26 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "server_url=$SERVER_URL" >> "$GITHUB_OUTPUT"
 
+      - name: Check optional Firebase google-services.json secret
+        id: google_services
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+            if node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync('android/app/google-services.json','utf8'));if(!d.project_info||!Array.isArray(d.client))process.exit(1);"; then
+              echo "present=true" >> "$GITHUB_OUTPUT"
+              echo "Configured android/app/google-services.json from GitHub Secret."
+            else
+              rm -f android/app/google-services.json
+              echo "::error::GOOGLE_SERVICES_JSON_BASE64 did not decode to a valid Firebase google-services.json file."
+              exit 1
+            fi
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not set. Native Android Google Sign-In requires google-services.json."
+          fi
+
       - name: Check optional release signing secrets
         id: signing
         env:
@@ -132,6 +152,10 @@ jobs:
         if: always() && steps.signing.outputs.signed == 'true'
         run: rm -f android/app/release.keystore
 
+      - name: Clean temporary google-services.json
+        if: always() && steps.google_services.outputs.present == 'true'
+        run: rm -f android/app/google-services.json
+
       - name: Package APK and checksum
         id: pkg
         run: |
@@ -155,6 +179,14 @@ jobs:
           ls -lh dist-apk
           echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
 
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          if [ -x "$APKSIGNER" ]; then
+            echo "### APK Signing Certificate Fingerprints" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            "$APKSIGNER" verify --print-certs "$SRC_APK" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -176,6 +208,7 @@ jobs:
             - **Download:** `COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk` (always updated to the latest build)
             - **Snapshot:** `COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk`
             - **Build type:** `${{ steps.pkg.outputs.build_type }}`
+            - **Native Google Sign-In:** `${{ steps.google_services.outputs.present == 'true' && 'configured' || 'pending google-services.json' }}`
             - **Commit:** `${{ steps.meta.outputs.short_sha }}`
             - **Target URL:** `${{ steps.meta.outputs.server_url }}`
 

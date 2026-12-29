@@ -1,6 +1,8 @@
+import { Capacitor } from '@capacitor/core';
 import { auth } from '@/lib/firebase';
 import {
 	GoogleAuthProvider,
+	signInWithCredential,
 	signInWithPopup,
 	signOut
 } from 'firebase/auth';
@@ -28,17 +30,62 @@ export async function getSafeIdToken(user: any, forceRefresh = false, retries = 
 }
 
 /**
+ * Check whether the native Capacitor FirebaseAuthentication plugin is available.
+ * Guards against SSR, standard web/PWA browsers, and older APKs that do not yet
+ * include the native plugin binary (since server.url serves live web code).
+ */
+function isNativeFirebaseAuthAvailable(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    Capacitor.isNativePlatform() &&
+    Capacitor.isPluginAvailable('FirebaseAuthentication')
+  );
+}
+
+function isTransientIndexedDbError(err: any): boolean {
+  const msg = (err?.message || '').toLowerCase();
+  return msg.includes('closing') || msg.includes('hidden') || err?.code === 'auth/internal-error';
+}
+
+function isNativeSignInCancelled(error: unknown): boolean {
+  const err = error as { code?: string | number; message?: string } | null;
+  const code = String(err?.code ?? '').toLowerCase();
+  const message = String(err?.message ?? '').toLowerCase();
+  return (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === '12501' ||
+    code === '16' ||
+    code.includes('cancel') ||
+    message.includes('cancel')
+  );
+}
+
+/**
  * Resilient signInWithPopup wrapper that retries on transient IndexedDB lock / pagehide
  */
 async function safeSignInWithPopup(authInstance: any, provider: GoogleAuthProvider, retries = 2, delayMs = 400): Promise<any> {
   try {
     return await signInWithPopup(authInstance, provider);
   } catch (err: any) {
-    const msg = (err?.message || '').toLowerCase();
-    const isDbClosing = msg.includes('closing') || msg.includes('hidden') || err?.code === 'auth/internal-error';
-    if (isDbClosing && retries > 0) {
+    if (isTransientIndexedDbError(err) && retries > 0) {
       await new Promise(r => setTimeout(r, delayMs));
       return safeSignInWithPopup(authInstance, provider, retries - 1, delayMs * 1.5);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Resilient signInWithCredential wrapper that retries on transient IndexedDB lock / pagehide
+ */
+async function safeSignInWithCredential(authInstance: any, credential: any, retries = 2, delayMs = 400): Promise<any> {
+  try {
+    return await signInWithCredential(authInstance, credential);
+  } catch (err: any) {
+    if (isTransientIndexedDbError(err) && retries > 0) {
+      await new Promise(r => setTimeout(r, delayMs));
+      return safeSignInWithCredential(authInstance, credential, retries - 1, delayMs * 1.5);
     }
     throw err;
   }
@@ -47,8 +94,26 @@ async function safeSignInWithPopup(authInstance: any, provider: GoogleAuthProvid
 // Function to sign in a user with Google (client-safe)
 export async function signInWithGoogle() {
   try {
-    const provider = new GoogleAuthProvider();
-    const result = await safeSignInWithPopup(auth, provider);
+    let result: any;
+
+    if (isNativeFirebaseAuthAvailable()) {
+      // Use native Android/iOS account picker (Credential Manager on Android)
+      // with skipNativeAuth: true so Firebase JS SDK remains the single session owner.
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      const nativeResult = await FirebaseAuthentication.signInWithGoogle({
+        skipNativeAuth: true,
+      });
+      const idToken = nativeResult?.credential?.idToken;
+      if (!idToken) {
+        throw new Error('Native Google Sign-In did not return an ID token.');
+      }
+      const credential = GoogleAuthProvider.credential(idToken);
+      result = await safeSignInWithCredential(auth, credential);
+    } else {
+      const provider = new GoogleAuthProvider();
+      result = await safeSignInWithPopup(auth, provider);
+    }
+
     const user = result.user;
 
     // Look up user in PostgreSQL via secure API endpoint (client-safe)
@@ -125,6 +190,11 @@ export async function signInWithGoogle() {
       'auth/popup-blocked'
     ];
 
+    // Handle expected user cancellations across both web popup and native Credential Manager
+    if (isNativeSignInCancelled(error)) {
+      return { success: false, error: 'Sign in was cancelled' };
+    }
+
     // Only log unexpected errors (exclude permission errors and user cancellations)
     if (!error.message?.includes('permission') &&
       error.code !== 'permission-denied' &&
@@ -133,11 +203,7 @@ export async function signInWithGoogle() {
     }
 
     // Handle specific Firebase errors
-    if (error.code === 'auth/popup-closed-by-user') {
-      return { success: false, error: 'Sign in was cancelled' };
-    } else if (error.code === 'auth/cancelled-popup-request') {
-      return { success: false, error: 'Sign in was cancelled' };
-    } else if (error.code === 'auth/popup-blocked') {
+    if (error.code === 'auth/popup-blocked') {
       console.warn('⚠️ Sign-in popup was blocked by browser or ad blocker');
       return { success: false, error: 'Sign-in popup was blocked by your browser or ad blocker. Please allow popups or pause your ad blocker for this site to continue.' };
     } else if (error.code === 'auth/network-request-failed') {
@@ -160,6 +226,14 @@ export async function signInUser() {
 // Function to sign out a user
 export async function signOutUser() {
   try {
+    if (isNativeFirebaseAuthAvailable()) {
+      try {
+        const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+        await FirebaseAuthentication.signOut();
+      } catch (nativeSignOutError) {
+        console.warn('⚠️ Could not clear native Google credential state:', nativeSignOutError);
+      }
+    }
     await signOut(auth);
     return { success: true };
   } catch (error) {
