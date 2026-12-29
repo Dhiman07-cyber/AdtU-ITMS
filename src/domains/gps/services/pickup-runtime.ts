@@ -30,9 +30,28 @@ type PickupFailure = 'not_configured' | 'invalid_endpoint' | 'connect_timeout' |
   'command_timeout' | 'queue_full' | 'command_rejected' | 'authentication_failed' | 'protocol_error' | 'persistent_storage';
 
 export class PickupRuntimeError extends Error {
-  constructor(readonly reason: PickupFailure) {
+  constructor(readonly reason: PickupFailure, readonly isPermissionDenied = false) {
     super(`Pickup runtime unavailable (${reason})`);
   }
+}
+
+export function isInfoPersistenceEphemeral(raw: unknown): boolean {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  const fields = new Map<string, string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const sep = trimmed.indexOf(':');
+    if (sep <= 0) continue;
+    fields.set(trimmed.slice(0, sep), trimmed.slice(sep + 1));
+  }
+  if (fields.get('aof_enabled') !== '0') return false;
+  if (fields.get('rdb_bgsave_in_progress') !== '0') return false;
+  const rdbSaves = fields.get('rdb_saves');
+  if (rdbSaves !== undefined && rdbSaves !== '0') return false;
+  const rdbLastBgsave = fields.get('rdb_last_bgsave_time_sec');
+  if (rdbLastBgsave !== undefined && rdbLastBgsave !== '-1') return false;
+  return true;
 }
 
 function parse(buffer: Buffer, offset = 0): { value: any; next: number } | null {
@@ -40,7 +59,10 @@ function parse(buffer: Buffer, offset = 0): { value: any; next: number } | null 
   if (end < 0) return null;
   const kind = String.fromCharCode(buffer[offset]);
   const line = buffer.toString('utf8', offset + 1, end);
-  if (kind === '-') return { value: new PickupRuntimeError('command_rejected'), next: end + 2 };
+  if (kind === '-') {
+    const isPermissionDenied = /^NOPERM\b|^ERR unknown command\b/i.test(line);
+    return { value: new PickupRuntimeError('command_rejected', isPermissionDenied), next: end + 2 };
+  }
   if (kind === '+' || kind === ':') return { value: kind === ':' ? Number(line) : line, next: end + 2 };
   if (kind === '$') {
     const length = Number(line);
@@ -158,7 +180,7 @@ class PickupConnection {
   }
 
   async command(args: string[]): Promise<any> {
-    const command = ['CONFIG', 'EVAL', 'GET', 'MGET', 'SMEMBERS', 'SREM'].includes(args[0]) ? args[0] : 'other';
+    const command = ['CONFIG', 'EVAL', 'GET', 'INFO', 'MGET', 'SMEMBERS', 'SREM'].includes(args[0]) ? args[0] : 'other';
     if (this.inFlight >= 256) {
       metrics.counter('pickup_redis_failures_total', 'Private Redis command failures', { command, reason: 'queue_full' });
       throw new PickupRuntimeError('queue_full');
@@ -188,17 +210,31 @@ class PickupConnection {
       return Promise.resolve();
     }
     if (!this.checkingStorage) {
-      this.checkingStorage = this.command(['CONFIG', 'GET', 'save', 'appendonly']).then((config: string[]) => {
-        const values = new Map<string, string>();
-        for (let i = 0; i < config.length; i += 2) values.set(config[i], config[i + 1]);
-        if (values.get('save') !== '' || values.get('appendonly') !== 'no') {
-          metrics.counter('pickup_redis_failures_total', 'Private Redis command failures', { command: 'CONFIG', reason: 'persistent_storage' });
-          throw new PickupRuntimeError('persistent_storage');
+      this.checkingStorage = (async () => {
+        try {
+          const config: string[] = await this.command(['CONFIG', 'GET', 'save', 'appendonly']);
+          const values = new Map<string, string>();
+          for (let i = 0; i < config.length; i += 2) values.set(config[i], config[i + 1]);
+          if (values.get('save') !== '' || values.get('appendonly') !== 'no') {
+            metrics.counter('pickup_redis_failures_total', 'Private Redis command failures', { command: 'CONFIG', reason: 'persistent_storage' });
+            throw new PickupRuntimeError('persistent_storage');
+          }
+        } catch (error) {
+          // Managed Redis/Valkey (e.g. Render Key Value) restricts CONFIG GET via ACL.
+          // Fall back to INFO persistence and still fail closed if AOF or RDB saves are active.
+          if (!(error instanceof PickupRuntimeError && error.reason === 'command_rejected' && error.isPermissionDenied)) {
+            throw error;
+          }
+          const info = await this.command(['INFO', 'persistence']);
+          if (!isInfoPersistenceEphemeral(info)) {
+            metrics.counter('pickup_redis_failures_total', 'Private Redis command failures', { command: 'INFO', reason: 'persistent_storage' });
+            throw new PickupRuntimeError('persistent_storage');
+          }
         }
         // Cache successful ephemeral verification for 60s per connection so morning
-        // waiting-flag bursts do not issue redundant CONFIG GET commands per student.
+        // waiting-flag bursts do not issue redundant verification commands per student.
         this.ephemeralVerifiedUntil = Date.now() + 60_000;
-      }).finally(() => { this.checkingStorage = undefined; });
+      })().finally(() => { this.checkingStorage = undefined; });
     }
     return this.checkingStorage;
   }

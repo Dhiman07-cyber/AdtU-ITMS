@@ -10,7 +10,7 @@ import { getSupabaseServer } from '@/lib/supabase-server';
 import { isWaitingFlagExpired } from '@/lib/waiting-flag-helpers';
 import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
 import { isShiftCompatible, isMatchingBusId, getBusIdVariations } from '@/lib/utils';
-import { putPickupPoint, deletePickupPoint, PICKUP_TTL_SECONDS } from '@/domains/gps/services/pickup-runtime';
+import { putPickupPoint, deletePickupPoint, PICKUP_TTL_SECONDS, PickupRuntimeError } from '@/domains/gps/services/pickup-runtime';
 import { recoverPickupPoint } from '@/domains/gps/services/recover-pickup-point';
 import { NextResponse } from 'next/server';
 
@@ -23,7 +23,8 @@ async function reusePickup(db: ReturnType<typeof getSupabaseServer>, flag: {
     let point;
     try {
         point = await recoverPickupPoint(db, flag);
-    } catch {
+    } catch (err) {
+        console.error('[waiting-flag] reusePickup failed:', err instanceof PickupRuntimeError ? err.reason : 'unknown');
         return NextResponse.json({ error: 'Private pickup storage is temporarily unavailable', code: 'PICKUP_RUNTIME_UNAVAILABLE' }, { status: 503 });
     }
     if (point) {
@@ -149,7 +150,8 @@ export const POST = withSecurity(async (_request, { auth, body }) => {
         ...(sanitizedAccuracy !== undefined ? { accuracy: sanitizedAccuracy } : {}),
         ...(hasCoordinates ? { approximate: isApproximate } : { noLocation: true }),
       });
-    } catch {
+    } catch (err) {
+      console.error('[waiting-flag] putPickupPoint failed:', err instanceof PickupRuntimeError ? err.reason : 'unknown');
       return NextResponse.json({ error: 'Private pickup location storage is unavailable. Please retry.', code: 'PICKUP_RUNTIME_UNAVAILABLE' }, { status: 503 });
     }
     // No coordinates, derived route position, or stop identifier enter PostgreSQL.
