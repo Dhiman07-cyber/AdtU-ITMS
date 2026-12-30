@@ -4,12 +4,12 @@ import { SignOutButton } from "@/components/signout-button";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuSeparator,
-	DropdownMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAppName } from "@/hooks/useAppName";
 import { useAppVersion } from "@/hooks/useAppVersion";
@@ -19,23 +19,23 @@ import { useTransportEntitlement } from "@/hooks/useTransportEntitlement";
 import { safeImageSrc } from "@/lib/security/url-sanitizer";
 import { cn } from "@/lib/utils";
 import {
-	ArrowLeftRight,
-	Bell,
-	Bus,
-	ChevronRight,
-	GraduationCap,
-	LayoutDashboard,
-	LogOut,
-	Map,
-	MapPin,
-	MessageCircle,
-	QrCode,
-	RefreshCcw,
-	Settings2,
-	ShieldCheck,
-	User,
-	UserCog,
-	X
+  ArrowLeftRight,
+  Bell,
+  Bus,
+  ChevronRight,
+  GraduationCap,
+  LayoutDashboard,
+  LogOut,
+  Map,
+  MapPin,
+  MessageCircle,
+  QrCode,
+  RefreshCcw,
+  Settings2,
+  ShieldCheck,
+  User,
+  UserCog,
+  X
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -64,8 +64,8 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
   const displayName = (rawProfileName && !rawProfileName.includes('@'))
     ? rawProfileName
     : ((currentUser?.displayName && !currentUser.displayName.includes('@'))
-        ? currentUser.displayName
-        : "User");
+      ? currentUser.displayName
+      : "User");
   const rawProfilePhoto =
     userData?.profilePhotoUrl ||
     (userData as any)?.profile_photo_url ||
@@ -200,9 +200,9 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
         { label: 'Dashboard', href: '/student', icon: LayoutDashboard, color: 'text-blue-500' },
         ...(transportEntitled
           ? [
-              { label: 'Track Bus', href: '/student/track-bus', icon: MapPin, color: 'text-emerald-500' },
-              { label: 'My Pass', href: '/student/bus-pass', icon: QrCode, color: 'text-purple-500' },
-            ]
+            { label: 'Track Bus', href: '/student/track-bus', icon: MapPin, color: 'text-emerald-500' },
+            { label: 'My Pass', href: '/student/bus-pass', icon: QrCode, color: 'text-purple-500' },
+          ]
           : []),
         { label: 'Renew Service', href: '/student/renew', icon: RefreshCcw, color: 'text-orange-500' },
         { label: 'Notifications', href: '/student/notifications', icon: Bell, color: 'text-red-500' },
@@ -243,7 +243,7 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
 
   return (
     <nav
-      className="fixed top-0 left-0 right-0 z-[9999] bg-white dark:bg-neutral-900 border-b border-rose-100/70 dark:border-[rgba(255,255,255,0.06)] shadow-sm transition-colors duration-200"
+      className="fixed top-0 left-0 right-0 z-[9999] bg-white dark:bg-neutral-900 border-b border-rose-100/70 dark:border-[rgba(255,255,255,0.06)] shadow-sm transition-colors duration-200 overscroll-none"
       role="navigation"
       aria-label="Main navigation"
     >
@@ -270,27 +270,43 @@ const Navbar = React.memo(function Navbar({ onMenuToggle, isSidebarOpen = false 
               <ThemeToggle />
             </div>
 
-            {userData?.role && (
-              <Link href={`/${userData.role}/notifications`}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    "relative rounded-full hover:bg-slate-100 dark:hover:bg-white/10 h-10 w-10 sm:h-9 sm:w-9 transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                  )}
-                  title={`Your Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
-                  aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
+            {userData?.role && (() => {
+              const notificationsPath = `/${userData.role}/notifications`;
+              const isNotificationsActive = Boolean(pathname?.startsWith(notificationsPath));
+              return (
+                <Link
+                  href={notificationsPath}
+                  aria-current={isNotificationsActive ? "page" : undefined}
                 >
-                  <Bell className="h-3.5 w-3.5" />
-                  {unreadCount > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn(
+                      "relative rounded-full hover:bg-slate-100 dark:hover:bg-white/10 h-10 w-10 sm:h-9 sm:w-9 transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white",
+                      isNotificationsActive && "hover:bg-transparent dark:hover:bg-transparent text-blue-600 dark:text-blue-400"
+                    )}
+                    title={`Your Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
+                    aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
+                  >
                     <span
-                      className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500"
-                      aria-hidden="true"
-                    />
-                  )}
-                </Button>
-              </Link>
-            )}
+                      className={cn(
+                        "flex items-center justify-center w-8 h-8 rounded-full transition-colors duration-150",
+                        isNotificationsActive &&
+                          "bg-blue-50 text-blue-600 ring-1 ring-blue-200/80 dark:bg-blue-500/20 dark:text-blue-400 dark:ring-blue-400/30"
+                      )}
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                    </span>
+                    {unreadCount > 0 && (
+                      <span
+                        className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </Button>
+                </Link>
+              );
+            })()}
 
             {/* Animated Hamburger Menu Toggle (Mobile) — matches notification bell size & color */}
             <div className="md:hidden">

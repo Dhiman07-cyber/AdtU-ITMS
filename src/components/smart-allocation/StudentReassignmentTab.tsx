@@ -550,9 +550,9 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
           <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 shadow-md flex-1 flex flex-col h-full overflow-hidden !p-0 !gap-0">
             <CardHeader className="p-3.5 pb-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40 shrink-0 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <CardTitle className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                <CardTitle className="text-xs sm:text-sm font-bold text-foreground flex items-center gap-1.5">
                   <Bus className="w-4 h-4 text-blue-500" />
-                  <span>Bus Capacity Status</span>
+                  <span>Bus capacity status</span>
                 </CardTitle>
                 <div className="flex items-center gap-1.5">
                   <Badge
@@ -575,39 +575,37 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
                 />
               </div>
 
-              {/* Shift Filter Buttons */}
-              <div className="flex items-center justify-between gap-1">
-                <div className="flex items-center gap-1">
-                  {[
-                    { key: "morning", label: "Morning" },
-                    { key: "evening", label: "Evening" },
-                  ].map((f) => (
-                    <button
-                      key={f.key}
-                      type="button"
-                      onClick={() => setShiftFilter(f.key as any)}
-                      className={cn(
-                        "px-2.5 py-0.5 rounded-md text-[11px] font-semibold transition-all cursor-pointer",
-                        shiftFilter === f.key
-                          ? "bg-blue-600 text-white shadow-xs"
-                          : "bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-foreground"
-                      )}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
+              {/* Shift Filter & Threshold Buttons (Full Width) */}
+              <div className="grid grid-cols-3 gap-1.5 w-full">
+                {[
+                  { key: "morning", label: "Morning" },
+                  { key: "evening", label: "Evening" },
+                ].map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setShiftFilter(f.key as any)}
+                    className={cn(
+                      "min-h-[36px] sm:min-h-[32px] w-full px-2 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap border",
+                      shiftFilter === f.key
+                        ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                        : "bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700/60 hover:text-foreground"
+                    )}
+                  >
+                    {f.label}
+                  </button>
+                ))}
 
                 {/* Interactive Threshold Popover */}
                 <Popover>
                   <PopoverTrigger asChild>
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-blue-500 hover:bg-blue-500/10 dark:hover:bg-blue-500/10 border border-zinc-200 dark:border-zinc-700/60 transition-colors cursor-pointer"
+                      className="min-h-[36px] sm:min-h-[32px] w-full inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-mono font-semibold bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-blue-500 hover:bg-blue-500/10 dark:hover:bg-blue-500/10 border border-zinc-200 dark:border-zinc-700/60 transition-colors cursor-pointer whitespace-nowrap"
                       title="Click to adjust overload threshold"
                     >
-                      <SlidersHorizontal className="w-3 h-3 text-blue-500" />
-                      <span>≥{threshold}% Threshold</span>
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                      <span className="truncate">≥{threshold}%<span className="hidden sm:inline"> Limit</span></span>
                     </button>
                   </PopoverTrigger>
                   <PopoverContent align="end" className="w-64 p-3 space-y-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xl rounded-xl z-50">
@@ -743,11 +741,11 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
         </div>
 
         {/* RIGHT COLUMN: INTEGRATED ROSTER + VERTICAL ROUTE STOPS */}
-        <div className="lg:col-span-8 flex flex-col min-w-0 h-auto lg:h-full overflow-visible lg:overflow-hidden">
-          <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 shadow-md flex-1 flex flex-col h-auto lg:h-full overflow-visible lg:overflow-hidden !p-0 !gap-0">
+        <div className="lg:col-span-8 flex flex-col min-w-0 h-auto lg:h-full overflow-hidden rounded-xl">
+          <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 shadow-md flex-1 flex flex-col h-auto lg:h-full overflow-hidden rounded-xl !p-0 !gap-0">
             {selectedBus ? (
               <>
-                <CardHeader className="p-3 pb-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40 shrink-0">
+                <CardHeader className="p-3 pb-2.5 rounded-t-xl border-b border-zinc-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40 shrink-0">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     {/* Left: Bus Title & Shift details */}
                     <div className="flex items-center gap-3">
@@ -949,9 +947,9 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
                   )}
                 </div>
 
-                {/* DOCKED REASSIGN ACTION BAR AT BOTTOM OF CARD */}
+                {/* DOCKED REASSIGN ACTION BAR AT BOTTOM OF CARD (Desktop only; mobile uses fixed bottom bar) */}
                 {selectedStudents.size > 0 && (
-                  <div className="p-2.5 px-3 border-t border-zinc-200 dark:border-zinc-800 bg-blue-500/5 dark:bg-blue-950/20 shrink-0 flex items-center justify-between gap-2">
+                  <div className="hidden md:flex p-2.5 px-3 border-t border-zinc-200 dark:border-zinc-800 bg-blue-500/5 dark:bg-blue-950/20 shrink-0 items-center justify-between gap-2 rounded-b-xl">
                     <div className="flex items-center gap-2">
                       <Badge className="bg-blue-600 text-white font-bold text-[10px] px-1.5 py-0.5">
                         {selectedStudents.size} Selected
@@ -1102,10 +1100,10 @@ export const StudentReassignmentTab = forwardRef<StudentReassignmentTabRef, Stud
             disabled={!selectedBus || selectedStudents.size === 0}
             onClick={() => setShowSuggestions(true)}
             className={cn(
-              "w-full h-[52px] rounded-full text-xs font-bold shadow-xl transition-all flex items-center justify-center gap-2",
+              "w-full h-[52px] rounded-full text-xs font-bold transition-all flex items-center justify-center gap-2",
               selectedBus && selectedStudents.size > 0
-                ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 text-white shadow-blue-500/25 active:scale-[0.98]"
-                : "bg-slate-900/90 text-zinc-500 border border-slate-800 shadow-none cursor-not-allowed opacity-80"
+                ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 text-white shadow-xl shadow-blue-500/25 active:scale-[0.98]"
+                : "bg-white/95 dark:bg-zinc-900/95 text-slate-500 dark:text-zinc-400 border border-slate-200 dark:border-zinc-700/80 shadow-md backdrop-blur-md cursor-not-allowed disabled:opacity-100"
             )}
           >
             <ArrowRightLeft className="w-4 h-4 shrink-0" />

@@ -1,6 +1,5 @@
 "use client";
 
-import { ExportButton } from '@/components/ExportButton';
 import { TableRowLoader } from '@/components/LoadingSpinner';
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -520,10 +519,9 @@ export default function RoutesPage() {
               <RefreshCw className={cn("h-3.5 w-3.5 transition-transform duration-500", isRefreshing ? "animate-spin" : "group-hover:rotate-180")} />
               <span>Refresh</span>
             </Button>
-            <ExportButton onClick={handleExportRoutes} />
           </div>
 
-          {/* Mobile Refresh & Export Buttons */}
+          {/* Mobile Refresh Button */}
           <div className="flex md:hidden items-center gap-2 shrink-0">
             <Button
               size="sm"
@@ -534,7 +532,6 @@ export default function RoutesPage() {
               <RefreshCw className={cn("h-3.5 w-3.5 transition-transform duration-500", isRefreshing ? "animate-spin text-emerald-600" : "group-hover:rotate-180")} />
               <span>Refresh</span>
             </Button>
-            <ExportButton onClick={handleExportRoutes} className="h-8 px-3 bg-white dark:bg-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-700 text-gray-700 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700 shadow-sm rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0" />
           </div>
         </div>
       </div>

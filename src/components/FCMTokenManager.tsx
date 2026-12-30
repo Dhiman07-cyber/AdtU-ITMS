@@ -7,7 +7,14 @@ import {
   onForegroundMessage,
   saveFCMToken,
 } from "@/lib/fcm-service";
-import { usePathname } from "next/navigation";
+import {
+  checkNativePushPermission,
+  getNativeFcmToken,
+  isNativePushAvailable,
+  subscribeNativePushEvents,
+} from "@/lib/native/push-notifications";
+import { Capacitor } from "@capacitor/core";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -17,28 +24,83 @@ const LS_LAST_SYNC_PREFIX = "fcm_last_sync_";
 
 export function FCMTokenManager() {
   const { currentUser, userData } = useAuth();
-  const pathname = usePathname();
+  const router = useRouter();
   const { addToast } = useToast();
   const addToastRef = useRef(addToast);
+  const routerRef = useRef(router);
   const isSyncing = useRef(false);
   const refreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Keep toast ref current to avoid stale closures
   useEffect(() => {
     addToastRef.current = addToast;
   }, [addToast]);
 
-  const isStudent = userData?.role === "student";
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
 
-  // ── Core Token Sync ──────────────────────────────────────────────────────
+  const isStudent = userData?.role === "student";
+  const isNativePush = isNativePushAvailable();
+
+  const persistToken = async (
+    uid: string,
+    fcmToken: string,
+    platform: "android" | "ios" | "web",
+    force: boolean
+  ): Promise<void> => {
+    if (!currentUser) return;
+
+    const ssSyncKey = `fcm_session_synced_${uid}_${platform}`;
+    const lsTokenKey = `${LS_TOKEN_KEY_PREFIX}${uid}_${platform}`;
+    const cachedToken = localStorage.getItem(lsTokenKey);
+    const isNewToken = cachedToken !== fcmToken;
+    const sessionSynced = sessionStorage.getItem(ssSyncKey) === "true";
+
+    if (!force && !isNewToken && sessionSynced) {
+      return;
+    }
+
+    const idToken = await currentUser.getIdToken(true);
+    const saved = await saveFCMToken(uid, fcmToken, platform, idToken);
+    if (saved) {
+      localStorage.setItem(lsTokenKey, fcmToken);
+      localStorage.setItem(`${LS_LAST_SYNC_PREFIX}${uid}`, String(Date.now()));
+      sessionStorage.setItem(ssSyncKey, "true");
+    } else {
+      console.error(
+        `❌ [FCMTokenManager] saveFCMToken() returned false for ${platform} token — check /api/save-fcm-token.`
+      );
+      localStorage.removeItem(lsTokenKey);
+      sessionStorage.removeItem(ssSyncKey);
+    }
+  };
+
+  // ── Core Token Sync (Native Android/iOS FCM + Web Push) ──────────────────
   const syncToken = async (force = false): Promise<void> => {
     if (!currentUser?.uid || !isStudent) return;
 
-    if (isSyncing.current) return; // Prevent concurrent syncs
+    if (isSyncing.current) return;
     isSyncing.current = true;
 
     try {
-      // 1. Check browser support
+      if (isNativePush) {
+        const nativePerm = await checkNativePushPermission();
+        if (nativePerm !== "granted") {
+          return;
+        }
+        const nativeToken = await getNativeFcmToken();
+        if (!nativeToken) {
+          console.warn(
+            "⚠️ [FCMTokenManager] Native FCM token unavailable (verify google-services.json in APK build)."
+          );
+          return;
+        }
+        const platform = Capacitor.getPlatform() === "ios" ? "ios" : "android";
+        await persistToken(currentUser.uid, nativeToken, platform, force);
+        return;
+      }
+
+      // 1. Check browser support (Web / PWA)
       if (
         typeof window === "undefined" ||
         !("serviceWorker" in navigator) ||
@@ -51,12 +113,11 @@ export function FCMTokenManager() {
       }
 
       // 2. Do NOT trigger a second native prompt here — FloatingPermissionBanner owns the prompt.
-      // Only register the FCM token once Notification permission is already granted.
       if (!("Notification" in window) || Notification.permission !== "granted") {
         return;
       }
 
-      // 3. Get FCM token from Firebase SDK
+      // 3. Get FCM token from Firebase Web SDK
       const fcmToken = await getFCMToken();
       if (!fcmToken) {
         console.error(
@@ -66,53 +127,7 @@ export function FCMTokenManager() {
         return;
       }
 
-      // 4. Check if sync is needed (sessionStorage ensures every new app session syncs with Supabase)
-      const ssSyncKey = `fcm_session_synced_${currentUser.uid}`;
-      const lsTokenKey = `${LS_TOKEN_KEY_PREFIX}${currentUser.uid}`;
-      const cachedToken = localStorage.getItem(lsTokenKey);
-      const isNewToken = cachedToken !== fcmToken;
-      const sessionSynced = sessionStorage.getItem(ssSyncKey) === "true";
-
-      // Skip ONLY if token is unchanged AND we already synced in this browser session
-      if (!force && !isNewToken && sessionSynced) {
-        return;
-      }
-
-      if (isNewToken) {
-        console.log("🔑 FCM token changed or first registration, saving...");
-      } else {
-        console.log("🔄 Periodic FCM token refresh (keeping token alive)...");
-      }
-
-      // 5. Get fresh auth ID token
-      const idToken = await currentUser.getIdToken(true);
-
-      // 6. Save to PostgreSQL via API
-      const saved = await saveFCMToken(currentUser.uid, fcmToken, "web", idToken);
-      if (saved) {
-        localStorage.setItem(lsTokenKey, fcmToken);
-        localStorage.setItem(
-          `${LS_LAST_SYNC_PREFIX}${currentUser.uid}`,
-          String(Date.now())
-        );
-        sessionStorage.setItem(ssSyncKey, "true");
-        if (isNewToken) {
-          console.log(
-            "✅ [FCMTokenManager] FCM token registered successfully (token length:",
-            fcmToken.length,
-            ")"
-          );
-        } else {
-          console.log("🔄 [FCMTokenManager] FCM token refreshed successfully.");
-        }
-      } else {
-        console.error(
-          "❌ [FCMTokenManager] saveFCMToken() returned false — token NOT saved to fcm_tokens table. " +
-            "Check /api/save-fcm-token response in Network tab for HTTP 400/403/500."
-        );
-        localStorage.removeItem(lsTokenKey);
-        sessionStorage.removeItem(ssSyncKey);
-      }
+      await persistToken(currentUser.uid, fcmToken, "web", force);
     } catch (error) {
       // CRITICAL: Never crash the host page
       console.warn("⚠️ FCM sync error (non-critical):", error);
@@ -125,21 +140,18 @@ export function FCMTokenManager() {
   useEffect(() => {
     if (!currentUser?.uid || !isStudent) return;
 
-    // Initial sync on mount (only registers if permission is already granted)
-    syncToken();
+    void syncToken();
 
-    // Immediately register token when user grants permission via the banner
     const handlePermissionGranted = () => {
-      syncToken(true);
+      void syncToken(true);
     };
     window.addEventListener(
       "itms:notification-permission-updated",
       handlePermissionGranted
     );
 
-    // Periodic refresh to keep token alive and catch rotations
     refreshTimerRef.current = setInterval(() => {
-      syncToken();
+      void syncToken();
     }, TOKEN_REFRESH_INTERVAL_MS);
 
     return () => {
@@ -152,7 +164,7 @@ export function FCMTokenManager() {
         refreshTimerRef.current = null;
       }
     };
-  }, [currentUser?.uid, isStudent]);
+  }, [currentUser?.uid, isStudent, isNativePush]);
 
   // ── Visibility-Based Re-Sync ─────────────────────────────────────────────
   useEffect(() => {
@@ -165,7 +177,7 @@ export function FCMTokenManager() {
         const timeSinceLastSync = Date.now() - lastSync;
 
         if (timeSinceLastSync > 60 * 60 * 1000) {
-          syncToken();
+          void syncToken();
         }
       }
     };
@@ -174,18 +186,65 @@ export function FCMTokenManager() {
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [currentUser?.uid, isStudent]);
+  }, [currentUser?.uid, isStudent, isNativePush]);
 
-  // ── Foreground Message Listener ──────────────────────────────────────────
+  // ── Foreground Message + Native Push Tap Listeners ───────────────────────
   useEffect(() => {
     if (!currentUser?.uid || !isStudent) return;
+
+    if (isNativePush) {
+      let cancelled = false;
+      let unsubscribeNative: (() => Promise<void>) | null = null;
+      const platform = Capacitor.getPlatform() === "ios" ? "ios" : "android";
+
+      void (async () => {
+        try {
+          unsubscribeNative = await subscribeNativePushEvents({
+            onTokenRefresh: (token) => {
+              if (!cancelled && currentUser?.uid) {
+                void persistToken(currentUser.uid, token, platform, true);
+              }
+            },
+            onForegroundMessage: (payload) => {
+              if (cancelled) return;
+              const eventType = payload.data?.type;
+              const isTripEvent =
+                eventType === "TRIP_STARTED" || eventType === "TRIP_ENDED";
+              if (isTripEvent) return;
+              if (payload.title || payload.body) {
+                addToastRef.current?.(payload.body || payload.title || "New notification", "info");
+              }
+            },
+            onNotificationTap: (payload) => {
+              if (cancelled) return;
+              const eventType = payload.data?.type;
+              if (eventType === "TRIP_STARTED" || eventType === "trip_started") {
+                routerRef.current.push("/student/track-bus");
+              } else if (eventType === "TRIP_ENDED" || eventType === "trip_ended") {
+                routerRef.current.push("/student");
+              } else {
+                routerRef.current.push("/student/notifications");
+              }
+            },
+          });
+          if (cancelled && unsubscribeNative) {
+            await unsubscribeNative();
+          }
+        } catch {
+          // Non-critical
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+        if (unsubscribeNative) void unsubscribeNative();
+      };
+    }
 
     let unsubscribe: (() => void) | null = null;
 
     try {
       unsubscribe = onForegroundMessage((payload) => {
-        console.log("📩 Foreground FCM message:", payload);
-
         const data = payload?.data || {};
         const title = payload?.notification?.title;
         const body = payload?.notification?.body;
@@ -209,7 +268,7 @@ export function FCMTokenManager() {
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [currentUser?.uid, isStudent]);
+  }, [currentUser?.uid, isStudent, isNativePush]);
 
   return null;
 }

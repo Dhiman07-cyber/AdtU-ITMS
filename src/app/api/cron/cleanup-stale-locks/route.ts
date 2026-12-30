@@ -16,7 +16,7 @@
  */
 
 import { emitEvent } from '@/domains/realtime/event-emitter';
-import { broadcastTripEvent, cleanupTrip } from '@/domains/trip';
+import { broadcastTripEvent, cleanupTrip, processTripNotifications } from '@/domains/trip';
 import { reconcilePickupCleanupBatch } from '@/domains/gps/services/reconcile-pickup-cleanup';
 import { metrics } from '@/lib/observability/metrics';
 import { invalidateBusTripSnapshot } from '@/lib/services/trip-snapshot-cache';
@@ -128,6 +128,14 @@ export async function GET(request: Request) {
             if (pickupCleanup.pending > 0) stats.errors.push('pickup_cleanup_pending');
         } catch {
             stats.errors.push('pickup_cleanup_lookup_error');
+        }
+
+        // Relay any pending/timed-out trip_notification_jobs (TRIP_STARTED / TRIP_ENDED FCM)
+        try {
+            await processTripNotifications();
+        } catch (notifErr) {
+            console.warn('Trip notification relay sweep did not complete:', notifErr instanceof Error ? notifErr.message : notifErr);
+            stats.errors.push('trip_notification_relay_error');
         }
 
         const elapsed = Date.now() - startTime;

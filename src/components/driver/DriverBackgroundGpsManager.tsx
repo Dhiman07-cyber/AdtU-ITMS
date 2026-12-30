@@ -2,6 +2,13 @@
 
 import { useAuth } from "@/contexts/auth-context";
 import { readDriverTrip } from "@/lib/driver-trip-client";
+import {
+  getNativeTrackingStatus,
+  isNativeDriverTrackingAvailable,
+  startNativeTripTracking,
+  stopNativeTripTracking,
+  syncNativeAuthToken,
+} from "@/lib/native/driver-tracking";
 import { getOrCreateDeviceId } from "@/lib/session-device-service";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef } from "react";
@@ -9,11 +16,13 @@ import { useCallback, useEffect, useRef } from "react";
 const ACTIVE_TRIP_STORAGE_KEY = "itms_active_driver_trip";
 const BROADCAST_INTERVAL_MS = 3000;
 const GEO_FRESH_MAX_AGE_MS = 15000;
+const NATIVE_TOKEN_SYNC_INTERVAL_MS = 25 * 60 * 1000; // 25 minutes
 
 export interface ActiveDriverTripSnapshot {
   tripId: string;
   busId: string;
   routeId: string;
+  busLabel?: string;
 }
 
 function readStoredTrip(): ActiveDriverTripSnapshot | null {
@@ -33,6 +42,7 @@ function readStoredTrip(): ActiveDriverTripSnapshot | null {
         tripId: parsed.tripId,
         busId: parsed.busId,
         routeId: typeof parsed.routeId === "string" ? parsed.routeId : "",
+        busLabel: typeof parsed.busLabel === "string" ? parsed.busLabel : undefined,
       };
     }
   } catch {
@@ -53,8 +63,10 @@ function clearStoredTrip(): void {
  * /driver/live-tracking (e.g. dashboard, profile, scan-pass, notifications)
  * or resumes after minimizing / switching apps.
  *
- * When the driver IS on /driver/live-tracking, that page owns GPS streaming
- * and this manager stays idle to avoid duplicate broadcasts.
+ * On Capacitor Android APK builds, delegates live background GPS ingestion to
+ * the native DriverLocationService foreground service (no duplicate WebView
+ * GPS broadcast). When on /driver/live-tracking, that page owns the live UI
+ * and foreground service lifecycle.
  */
 export function DriverBackgroundGpsManager() {
   const { currentUser, userData, loading: authLoading } = useAuth();
@@ -67,6 +79,8 @@ export function DriverBackgroundGpsManager() {
   const activeTripRef = useRef<ActiveDriverTripSnapshot | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const tickerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const nativeTokenSyncRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const nativeOwnsTrackingRef = useRef<boolean>(false);
   const inFlightRef = useRef<boolean>(false);
   const lastPositionRef = useRef<{
     lat: number;
@@ -77,7 +91,7 @@ export function DriverBackgroundGpsManager() {
     capturedAtMs: number;
   } | null>(null);
 
-  const stopTracking = useCallback(() => {
+  const stopWebTracking = useCallback(() => {
     if (tickerRef.current !== null) {
       clearInterval(tickerRef.current);
       tickerRef.current = null;
@@ -88,7 +102,15 @@ export function DriverBackgroundGpsManager() {
     }
   }, []);
 
+  const stopTokenSyncTimer = useCallback(() => {
+    if (nativeTokenSyncRef.current !== null) {
+      clearInterval(nativeTokenSyncRef.current);
+      nativeTokenSyncRef.current = null;
+    }
+  }, []);
+
   const broadcastOnce = useCallback(async () => {
+    if (nativeOwnsTrackingRef.current) return;
     const trip = activeTripRef.current;
     const pos = lastPositionRef.current;
     if (!trip || !pos || !currentUser || inFlightRef.current) return;
@@ -136,20 +158,20 @@ export function DriverBackgroundGpsManager() {
         });
       }
 
-      if (response.status === 403 || response.status === 404) {
-        // Trip is no longer active or driver no longer owns it — stop cleanly.
+      if (response.status === 403 || response.status === 404 || response.status === 409) {
         activeTripRef.current = null;
         clearStoredTrip();
-        stopTracking();
+        stopWebTracking();
       }
     } catch {
       // Transient network errors: next tick retries with latest GPS fix.
     } finally {
       inFlightRef.current = false;
     }
-  }, [currentUser, stopTracking]);
+  }, [currentUser, stopWebTracking]);
 
-  const startTracking = useCallback(() => {
+  const startWebTracking = useCallback(() => {
+    if (nativeOwnsTrackingRef.current) return;
     if (typeof window === "undefined" || !("geolocation" in navigator)) return;
     if (!activeTripRef.current) return;
 
@@ -158,11 +180,16 @@ export function DriverBackgroundGpsManager() {
         (position) => {
           const { latitude, longitude, accuracy, speed, heading } = position.coords;
           if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+          // Standardize speed to km/h (matching live-tracking/page.tsx and gps-pipeline.service.ts)
+          const speedKmh =
+            speed !== null && Number.isFinite(speed) && speed >= 0
+              ? Math.round(speed * 3.6 * 10) / 10
+              : 0;
           lastPositionRef.current = {
             lat: latitude,
             lng: longitude,
             accuracy: Number.isFinite(accuracy) ? accuracy : 0,
-            speed: speed !== null && Number.isFinite(speed) ? Math.max(0, speed) : 0,
+            speed: speedKmh,
             heading: heading !== null && Number.isFinite(heading) ? heading : 0,
             capturedAtMs: Date.now(),
           };
@@ -172,7 +199,7 @@ export function DriverBackgroundGpsManager() {
             try {
               localStorage.removeItem("itms_geo_permission_granted");
             } catch {}
-            stopTracking();
+            stopWebTracking();
           }
         },
         {
@@ -188,11 +215,55 @@ export function DriverBackgroundGpsManager() {
         void broadcastOnce();
       }, BROADCAST_INTERVAL_MS);
     }
-  }, [broadcastOnce, stopTracking]);
+  }, [broadcastOnce, stopWebTracking]);
+
+  const ensureNativeTrackingForTrip = useCallback(
+    async (trip: ActiveDriverTripSnapshot): Promise<boolean> => {
+      if (!currentUser || !isNativeDriverTrackingAvailable()) return false;
+
+      try {
+        const status = await getNativeTrackingStatus();
+        const idToken = await currentUser.getIdToken();
+        const refreshToken = currentUser.refreshToken || undefined;
+
+        if (status?.isTracking && status.activeTripId === trip.tripId) {
+          await syncNativeAuthToken(idToken, refreshToken);
+          return true;
+        }
+
+        const deviceId = getOrCreateDeviceId();
+        const res = await startNativeTripTracking({
+          apiOrigin: window.location.origin,
+          tripId: trip.tripId,
+          busId: trip.busId,
+          routeId: trip.routeId,
+          deviceId,
+          idToken,
+          refreshToken,
+          firebaseApiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "",
+          busLabel: trip.busLabel,
+        });
+        return Boolean(res.started);
+      } catch (err) {
+        console.warn("[DriverBackgroundGpsManager] Native foreground service start failed, using web fallback:", err);
+        return false;
+      }
+    },
+    [currentUser]
+  );
 
   useEffect(() => {
-    if (authLoading || !currentUser || userData?.role !== "driver" || isOnLiveTracking) {
-      stopTracking();
+    if (authLoading || !currentUser || userData?.role !== "driver") {
+      stopWebTracking();
+      stopTokenSyncTimer();
+      nativeOwnsTrackingRef.current = false;
+      return;
+    }
+
+    // When on /driver/live-tracking, that page directly owns GPS streaming & native service lifecycle
+    if (isOnLiveTracking) {
+      stopWebTracking();
+      stopTokenSyncTimer();
       return;
     }
 
@@ -221,12 +292,41 @@ export function DriverBackgroundGpsManager() {
       }
 
       if (cancelled) return;
+
       if (trip) {
         activeTripRef.current = trip;
-        startTracking();
+
+        if (isNativeDriverTrackingAvailable()) {
+          const startedNative = await ensureNativeTrackingForTrip(trip);
+          if (cancelled) return;
+          if (startedNative) {
+            nativeOwnsTrackingRef.current = true;
+            stopWebTracking();
+            if (nativeTokenSyncRef.current === null) {
+              nativeTokenSyncRef.current = setInterval(async () => {
+                try {
+                  const fresh = await currentUser.getIdToken();
+                  await syncNativeAuthToken(fresh, currentUser.refreshToken || undefined);
+                } catch {}
+              }, NATIVE_TOKEN_SYNC_INTERVAL_MS);
+            }
+            return;
+          }
+        }
+
+        nativeOwnsTrackingRef.current = false;
+        startWebTracking();
       } else {
         activeTripRef.current = null;
-        stopTracking();
+        nativeOwnsTrackingRef.current = false;
+        stopWebTracking();
+        stopTokenSyncTimer();
+        if (isNativeDriverTrackingAvailable()) {
+          const status = await getNativeTrackingStatus();
+          if (status?.isTracking) {
+            await stopNativeTripTracking();
+          }
+        }
       }
     };
 
@@ -237,10 +337,16 @@ export function DriverBackgroundGpsManager() {
     };
 
     const handleResume = () => {
-      if (document.visibilityState === "visible" && activeTripRef.current) {
-        startTracking();
-        void broadcastOnce();
+      if (document.visibilityState !== "visible" || !activeTripRef.current) return;
+      if (nativeOwnsTrackingRef.current) {
+        void currentUser
+          .getIdToken()
+          .then((tok) => syncNativeAuthToken(tok, currentUser.refreshToken || undefined))
+          .catch(() => {});
+        return;
       }
+      startWebTracking();
+      void broadcastOnce();
     };
 
     window.addEventListener("itms:driver-trip-updated", handleTripUpdated);
@@ -254,9 +360,20 @@ export function DriverBackgroundGpsManager() {
       document.removeEventListener("visibilitychange", handleResume);
       window.removeEventListener("focus", handleResume);
       window.removeEventListener("online", handleResume);
-      stopTracking();
+      stopWebTracking();
+      stopTokenSyncTimer();
     };
-  }, [authLoading, currentUser, userData?.role, isOnLiveTracking, startTracking, stopTracking, broadcastOnce]);
+  }, [
+    authLoading,
+    currentUser,
+    userData?.role,
+    isOnLiveTracking,
+    startWebTracking,
+    stopWebTracking,
+    stopTokenSyncTimer,
+    broadcastOnce,
+    ensureNativeTrackingForTrip,
+  ]);
 
   return null;
 }

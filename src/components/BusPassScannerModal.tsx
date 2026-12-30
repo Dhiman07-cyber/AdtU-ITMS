@@ -506,7 +506,11 @@ export default function BusPassScannerModal({ isOpen, onClose, onScanSuccess, th
                                     <>
                                         <video
                                             ref={videoRef}
-                                            className="w-full h-full object-cover"
+                                            autoPlay
+                                            playsInline
+                                            muted
+                                            poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1' fill='%23000000'/%3E%3C/svg%3E"
+                                            className="w-full h-full object-cover bg-black"
                                         />
                                         <canvas ref={canvasRef} className="hidden" />
 

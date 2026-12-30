@@ -20,7 +20,7 @@ interface MobileBottomNavProps {
 }
 
 function getActiveIndex(pathname: string | null, items: BottomNavItem[], rootHref: string): number {
-  if (!pathname) return 0;
+  if (!pathname) return -1;
   const allHrefs = items.map((i) => i.href);
   const idx = items.findIndex(
     (item) =>
@@ -29,7 +29,7 @@ function getActiveIndex(pathname: string | null, items: BottomNavItem[], rootHre
         pathname.startsWith(item.href) &&
         !allHrefs.some((h) => h !== item.href && h.startsWith(item.href) && pathname.startsWith(h)))
   );
-  return idx >= 0 ? idx : 0;
+  return idx;
 }
 
 export default function MobileBottomNav({
@@ -75,7 +75,7 @@ export default function MobileBottomNav({
 
     visualIndexRef.current = activeIndex;
     setVisualIndex(activeIndex);
-    if (pillRef.current) {
+    if (pillRef.current && activeIndex >= 0) {
       pillRef.current.style.transform = `translate3d(${activeIndex * 100}%, 0, 0)`;
     }
   }, [activeIndex, isScrubbing]);
@@ -200,14 +200,15 @@ export default function MobileBottomNav({
 
   return (
     <nav
-      className="fixed -bottom-[2px] left-0 right-0 md:hidden z-40 transition-transform duration-300 data-[hidden=true]:translate-y-full"
+      className="fixed bottom-0 left-0 right-0 md:hidden z-40 overscroll-none will-change-transform"
+      style={{ transform: "translate3d(0, 0, 0)" }}
       id={id}
       data-bottom-nav="true"
       aria-label="Mobile navigation"
     >
       <div
         className={cn(
-          "pb-[calc(env(safe-area-inset-bottom,0px)+2px)] border-t",
+          "pb-[env(safe-area-inset-bottom,0px)] border-t",
           isRose
             ? "bg-white dark:bg-[#0E0F12] border-rose-200/80 dark:border-white/10 shadow-[0_-4px_20px_rgba(244,63,94,0.08)] dark:shadow-lg"
             : "bg-white/95 dark:bg-[#0E0F12]/98 backdrop-blur-md border-gray-200/60 dark:border-white/10 shadow-lg"
@@ -227,11 +228,12 @@ export default function MobileBottomNav({
             aria-hidden="true"
             className={cn(
               "pointer-events-none absolute top-1.5 bottom-1.5 left-1.5 will-change-transform flex justify-center items-start pt-0.5",
-              !isScrubbing && "transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+              visualIndex < 0 ? "opacity-0" : "opacity-100",
+              !isScrubbing && "transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
             )}
             style={{
               width: `calc((100% - 0.75rem) / ${count})`,
-              transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
+              transform: `translate3d(${Math.max(0, activeIndex) * 100}%, 0, 0)`,
             }}
           >
             <div

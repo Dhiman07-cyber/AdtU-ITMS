@@ -11,7 +11,13 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Register first-party native plugins BEFORE super.onCreate() so Bridge.load() discovers them
+        registerPlugin(DriverTrackingPlugin.class);
         super.onCreate(savedInstanceState);
+
+        // Ensure Android 8+ notification channels (bus_alerts, announcements, driver_trip_tracking)
+        // exist immediately on boot so FCM notifications are never silently dropped by the OS.
+        NotificationChannels.ensureAll(this);
 
         final View contentView = findViewById(android.R.id.content);
         if (contentView != null) {

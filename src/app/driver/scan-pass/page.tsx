@@ -70,6 +70,7 @@ export default function DriverScanPassPage() {
   const isScanningRef = useRef<boolean>(false);
 
   const [isScanning, setIsScanning] = useState(false);
+  const [isVideoReady, setIsVideoReady] = useState(false);
   const [scannedStudents, setScannedStudents] = useState<ScanResult[]>([]);
   const [latestScanResult, setLatestScanResult] = useState<ScanResult | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -103,6 +104,7 @@ export default function DriverScanPassPage() {
   // Stop scanning function with complete cleanup
   const stopScanning = () => {
     isScanningRef.current = false;
+    setIsVideoReady(false);
 
     // Use ref to ensure we have the latest stream even if state is stale in closure
     const stream = cameraStreamRef.current;
@@ -559,11 +561,20 @@ export default function DriverScanPassPage() {
                       >
                         <video
                           ref={videoRef}
+                          autoPlay
                           playsInline
                           muted
-                          className="absolute inset-0 w-full h-full object-cover"
+                          poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1' fill='%23000000'/%3E%3C/svg%3E"
+                          onPlaying={() => setIsVideoReady(true)}
+                          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${isVideoReady ? 'opacity-100' : 'opacity-0'}`}
                           style={{ backgroundColor: '#000' }}
                         />
+                        {!isVideoReady && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black z-[1] gap-2">
+                            <Loader2 className="w-7 h-7 text-blue-400 animate-spin" />
+                            <span className="text-[11px] font-medium text-slate-300">Starting camera…</span>
+                          </div>
+                        )}
                         <canvas ref={canvasRef} className="hidden" />
 
                         {/* Corner Target Markers */}

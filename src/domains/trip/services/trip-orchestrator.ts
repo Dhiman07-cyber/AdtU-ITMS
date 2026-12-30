@@ -83,7 +83,7 @@ export async function startTrip(params: StartTripParams): Promise<StartTripOutpu
   const logCtx = { driverId: params.driverId, busId: params.busId };
 
   // Single preflight: fires buses + active_trips in parallel (replaces 3 serial DB calls)
-  const preflight = await tripStartPreflight(params.driverId, params.busId);
+  const preflight = await tripStartPreflight(params.driverId, params.busId, tripShift);
   if (!preflight.authorized) {
     const errorCode = preflight.errorCode ?? (preflight.conflict ? 'LOCKED_BY_OTHER' : 'VALIDATION_ERROR');
     const errorClass = preflight.conflict ? ErrorClass.TRIP_LOCK_CONFLICT : ErrorClass.TRIP_VALIDATION_FAILED;

@@ -355,11 +355,6 @@ function NotificationCardV2({
                       ? "Request"
                       : notification.type.charAt(0).toUpperCase() + notification.type.slice(1).toLowerCase()}
                 </span>
-                {displayLabel && (
-                  <Badge variant="outline" className={`h-5 text-[11px] font-medium px-2 ${themeClasses.badgeOutline}`}>
-                    {displayLabel}
-                  </Badge>
-                )}
                 <span className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                   <Clock className="h-3 w-3" />
                   {formatDate(notification.createdAt)}
@@ -468,64 +463,66 @@ function NotificationCardV2({
       >
         <DialogContent
           showCloseButton={false}
+          overlayClassName="z-[10000]"
           onWheel={(e) => e.stopPropagation()}
-          className="max-w-[95vw] sm:max-w-4xl p-0 border-2 border-white sm:border-0 rounded-2xl sm:rounded-[28px] overflow-hidden bg-white dark:bg-slate-950 shadow-[0_32px_128px_-16px_rgba(0,0,0,0.3)] animate-in zoom-in-95 duration-500 sm:top-[54%] !translate-y-[-50%] sm:mt-0"
+          className="z-[10001] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-2xl p-0 gap-0 border border-slate-200 dark:border-white/10 rounded-2xl overflow-hidden bg-white dark:bg-[#0f1219] shadow-2xl"
         >
-          <div className="relative flex flex-col max-h-[80vh] sm:max-h-[90vh]">
-            {/* Modal Header Wrap - Compact on mobile */}
-            <div className={`relative px-5 sm:px-8 pt-6 sm:pt-10 pb-3 sm:pb-6 bg-gradient-to-br from-${roleTheme.color}-500/5 to-transparent`}>
-
-
-              {/* Close Button - Single Instance, Top Right */}
+          <div className="relative flex flex-col max-h-[84dvh] sm:max-h-[88vh]">
+            {/* Clean Soft Modal Header */}
+            <div className="relative px-5 sm:px-6 pt-5 pb-4 bg-slate-50/90 dark:bg-white/[0.03] border-b border-slate-200/80 dark:border-white/10">
+              {/* Close Button */}
               <button
+                type="button"
                 onClick={() => setIsViewDialogOpen(false)}
-                className="absolute top-3 right-3 sm:top-5 sm:right-5 p-2 bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/20 rounded-full text-slate-500 dark:text-slate-400 transition-all duration-300 hover:rotate-90 hover:scale-110 active:scale-95 z-[60] group/close shadow-sm border border-black/5 dark:border-white/5"
+                aria-label="Close notification"
+                className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
               >
-                <X className="h-4 w-4 sm:h-5 sm:w-5 group-hover/close:text-red-500 transition-colors" />
+                <X className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
 
-              {/* Mobile: Row Layout for everything */}
-              <div className="flex flex-row items-center justify-between gap-2 sm:gap-4 mb-3 sm:mb-6 pr-8">
-                {/* Left: Icon + Badges */}
-                <div className="flex items-center gap-2 sm:gap-3">
-                  <div className={`w-8 h-8 sm:w-11 sm:h-11 rounded-lg sm:rounded-[16px] bg-gradient-to-br ${roleTheme.accent} shadow-lg ${roleTheme.glow} flex items-center justify-center text-white ring-1 sm:ring-4 ${themeClasses.ring}`}>
-                    <ThemeIcon className="h-3.5 w-3.5 sm:h-5 sm:w-5" />
+              {/* Icon + plain type label + date */}
+              <div className="flex items-center justify-between gap-3 pr-8">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-200/70 dark:bg-blue-500/15 dark:text-blue-400 dark:border-blue-500/30 flex items-center justify-center shrink-0">
+                    <ThemeIcon className="h-4 w-4 sm:h-5 sm:w-5" />
                   </div>
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <Badge className={`${themeClasses.badgeBg} text-white font-black px-1.5 sm:px-1.5 py-0.5 sm:py-0.5 text-[8px] sm:text-[8px] tracking-wider border-0 shadow-sm`}>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white">
                         {isFeedbackIssue ? "Issues" : isRenewalRequest ? "Request" : notification.type.charAt(0).toUpperCase() + notification.type.slice(1).toLowerCase()}
-                      </Badge>
+                      </span>
                       {!isEffectiveRead && (
-                        <Badge variant="default" className="bg-blue-600 text-[8px] sm:text-[8px] font-black px-1.5 py-0.5 uppercase animate-pulse shadow-sm">New</Badge>
+                        <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-500/20 px-1.5 py-0.5 rounded-full">
+                          New
+                        </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 text-[9px] sm:text-[10px] text-slate-400 font-bold">
-                      <Calendar className="h-3 w-3 sm:h-3 sm:w-3" />
-                      <span className="truncate max-w-[150px] sm:max-w-none">{formatFullDate(notification.createdAt)}</span>
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <Calendar className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{formatFullDate(notification.createdAt)}</span>
                     </div>
                   </div>
                 </div>
 
-                {/* Right: Sender Info - Hidden on mobile in the MODAL as requested */}
-                <div className={`hidden sm:flex items-center gap-2 bg-white dark:bg-slate-900 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl border border-slate-200/40 dark:border-slate-800/40 shadow-sm`}>
-                  <div className={`h-6 w-6 sm:h-8 sm:w-8 rounded-md sm:rounded-lg bg-gradient-to-br ${roleTheme.accent} flex items-center justify-center font-black text-white shadow-md text-[10px] sm:text-xs ring-1 sm:ring-2 ring-white dark:ring-slate-900`}>
-                    {notification.sender.userName.charAt(0)}
+                {/* Desktop sender chip */}
+                <div className="hidden sm:flex items-center gap-2 bg-white dark:bg-white/[0.04] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 shrink-0">
+                  <div className="h-7 w-7 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 flex items-center justify-center font-semibold text-xs">
+                    {notification.sender.userName.charAt(0).toUpperCase()}
                   </div>
-                  <div className="hidden sm:block">
-                    {isRenewalRequest ? (
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">Student name: {notification.sender.userName}</p>
-                    ) : (
-                      <>
-                        <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">{notification.sender.userName}</p>
-                        <p className={`text-[10px] text-${roleTheme.color}-600 dark:text-${roleTheme.color}-400 font-medium capitalize`}>{notification.sender.userRole}</p>
-                      </>
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-white leading-tight">
+                      {isRenewalRequest ? `Student: ${notification.sender.userName}` : notification.sender.userName}
+                    </p>
+                    {!isRenewalRequest && notification.sender.userRole && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 capitalize leading-tight">
+                        {notification.sender.userRole}
+                      </p>
                     )}
                   </div>
                 </div>
               </div>
 
-              <DialogTitle className="text-[19px] sm:text-2xl font-[900] text-slate-900 dark:text-white leading-[1.25] tracking-tight pr-10 sm:pr-0 mt-3 mb-1">
+              <DialogTitle className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-white leading-snug mt-4 pr-6">
                 {notification.title}
               </DialogTitle>
               <DialogDescription className="sr-only">
@@ -533,84 +530,70 @@ function NotificationCardV2({
               </DialogDescription>
             </div>
 
-            {/* Scrollable Content Area - Compact on mobile */}
+            {/* Scrollable Content Area */}
             <div
-              className="px-5 sm:px-8 py-5 sm:py-6 overflow-y-auto custom-scrollbar overscroll-none touch-pan-y flex-1 relative max-h-[420px] sm:max-h-[450px]"
+              className="px-5 sm:px-6 py-5 overflow-y-auto custom-scrollbar overscroll-contain touch-pan-y flex-1"
               onWheel={(e) => e.stopPropagation()}
             >
-              <div className="max-w-none relative z-10">
-                <div className="text-[15px] sm:text-[14px] text-slate-700 dark:text-slate-300 leading-[1.6] font-semibold tracking-tight whitespace-pre-wrap mb-4">
+              <div className="max-w-none">
+                <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
                   {isFeedbackIssue ? (
-                    <div className="space-y-5">
-                      {/* Premium Sender & Bus Cards */}
-                      <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                        <div className="relative group overflow-hidden rounded-[20px] bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800/50 p-3.5 transition-shadow hover:shadow-lg hover:shadow-blue-500/5">
-                          <div className="flex items-center gap-3">
-                            <div className="p-2 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                              <User className="h-4 w-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-[9px] font-black uppercase tracking-[0.15em] text-slate-400/80 mb-0.5">Reporter</p>
-                              <p className="text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{notification.metadata?.feedbackSenderName || 'Unknown'}</p>
-                            </div>
+                    <div className="space-y-4">
+                      {/* Reporter & Vehicle Metadata */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10 p-3 flex items-center gap-3">
+                          <div className="p-2 rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400 shrink-0">
+                            <User className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Reporter</p>
+                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{notification.metadata?.feedbackSenderName || 'Unknown'}</p>
                           </div>
                         </div>
 
-                        <div className="relative group overflow-hidden rounded-[20px] bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800/50 p-3.5 transition-shadow hover:shadow-lg hover:shadow-amber-500/5">
-                          <div className="flex items-center gap-3">
-                            <div className="p-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                              <Bus className="h-4 w-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-[9px] font-black uppercase tracking-[0.15em] text-slate-400/80 mb-0.5">Vehicle</p>
-                              <p className="text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                                {notification.metadata?.feedbackBusId ? (
-                                  `Bus-${notification.metadata.feedbackBusId.split('_')[1] || notification.metadata.feedbackBusId} ${notification.metadata.feedbackBusPlate ? `(${notification.metadata.feedbackBusPlate})` : ''}`
-                                ) : 'N/A'}
-                              </p>
-                            </div>
+                        <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10 p-3 flex items-center gap-3">
+                          <div className="p-2 rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400 shrink-0">
+                            <Bus className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Vehicle</p>
+                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                              {notification.metadata?.feedbackBusId ? (
+                                `Bus-${notification.metadata.feedbackBusId.split('_')[1] || notification.metadata.feedbackBusId} ${notification.metadata.feedbackBusPlate ? `(${notification.metadata.feedbackBusPlate})` : ''}`
+                              ) : 'N/A'}
+                            </p>
                           </div>
                         </div>
                       </div>
 
-                      {/* Content Section: Original Feedback */}
-                      <div className="relative overflow-hidden rounded-[24px] bg-gradient-to-br from-slate-50 to-white dark:from-slate-950 dark:to-slate-900/50 border border-slate-200/60 dark:border-slate-800/60 p-5 sm:p-6 shadow-sm">
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex items-center gap-2.5">
-                            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                              <MessageSquare className="h-4 w-4" />
-                            </div>
-                            <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400">Original Submission</span>
-                          </div>
-                          <div className="h-px flex-1 mx-4 bg-emerald-500/10" />
+                      {/* Original Feedback */}
+                      <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10 p-4 space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                          <MessageSquare className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>Original feedback</span>
                         </div>
-                        <div className="text-[14px] leading-relaxed text-slate-600 dark:text-slate-300 font-medium italic break-all">
-                          <span className="text-emerald-500/40 text-3xl font-sans mr-1 leading-none">"</span>
+                        <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-200 break-words">
                           {notification.metadata?.originalFeedback || (
                             notification.content.includes('Original Feedback from')
                               ? notification.content.split('---')[0].split('):\n\n')[1]?.replace(/^"|"$/g, '')
                               : notification.content
                           )}
-                          <span className="text-emerald-500/40 text-3xl font-sans ml-1 leading-none inline-block align-bottom">"</span>
-                        </div>
+                        </p>
                       </div>
 
-                      {/* Admin Note: Action/Instruction */}
-                      <div className="relative overflow-hidden rounded-[24px] bg-indigo-500/[0.03] dark:bg-indigo-500/[0.02] border-2 border-indigo-500/10 dark:border-indigo-500/10 p-5 sm:p-6 shadow-xl shadow-indigo-500/5">
-                        <div className="absolute top-0 left-0 w-1 h-full bg-indigo-500" />
-                        <div className="flex items-center gap-2.5 mb-4">
-                          <div className="p-2 rounded-lg bg-indigo-500 text-white shadow-lg shadow-indigo-500/20">
-                            <AlertCircle className="h-4 w-4" />
-                          </div>
-                          <span className="text-[10px] font-black uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">Resolution & Action</span>
+                      {/* Admin / Moderator Note */}
+                      <div className="rounded-xl bg-blue-50/60 dark:bg-blue-500/10 border border-blue-200/70 dark:border-blue-500/25 p-4 space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
+                          <AlertCircle className="h-4 w-4 shrink-0" />
+                          <span>Note</span>
                         </div>
-                        <div className="text-[14px] leading-relaxed text-slate-800 dark:text-slate-100 font-bold tracking-tight break-all">
+                        <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-100 break-words">
                           {notification.metadata?.adminNote || (
                             notification.content.includes("Administrator's Note:")
                               ? notification.content.split("Administrator's Note:")[1]?.trim()
                               : "Review required."
                           )}
-                        </div>
+                        </p>
                       </div>
                     </div>
                   ) : (
@@ -718,31 +701,23 @@ function NotificationCardV2({
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 sm:px-8 py-5 border-t border-slate-100 dark:border-slate-800/40 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
+            <div className="px-5 sm:px-6 py-4 border-t border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-3 w-full sm:w-auto">
                 {expiryDisplay && (
-                  <div className="flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-orange-50/80 dark:bg-orange-950/20 text-orange-600 dark:text-orange-400 border border-orange-100/50 dark:border-orange-900/30 w-full sm:w-auto shadow-sm">
-                    <Clock className="h-3.5 w-3.5" />
-                    <div className="flex flex-col">
-                      <span className="text-[10px] font-medium leading-none mb-0.5 opacity-70">Expires on</span>
-                      <span className="text-px[10px] font-black">{expiryDisplay}</span>
-                    </div>
-                  </div>
-                )}
-
-                {!isFeedbackIssue && (
-                  <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800/50 text-slate-500 border border-slate-200/50 dark:border-slate-700/50 w-full sm:w-auto shadow-sm">
-                    <div className={`h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]`} />
-                    <span />
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-orange-50 dark:bg-orange-950/20 text-orange-700 dark:text-orange-400 border border-orange-200/60 dark:border-orange-900/30 w-full sm:w-auto">
+                    <Clock className="h-3.5 w-3.5 shrink-0" />
+                    <span className="text-xs font-medium">
+                      Expires {expiryDisplay}
+                    </span>
                   </div>
                 )}
               </div>
 
               <Button
                 onClick={() => setIsViewDialogOpen(false)}
-                className={`w-full sm:w-auto h-10 px-6 bg-slate-900 dark:bg-slate-50 text-white dark:text-slate-900 font-semibold text-xs rounded-lg transition-colors`}
+                className="w-full sm:w-auto h-10 px-6 bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 font-medium text-xs rounded-xl transition-colors cursor-pointer"
               >
-                Close View
+                Close
               </Button>
             </div>
           </div >

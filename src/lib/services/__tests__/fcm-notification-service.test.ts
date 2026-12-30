@@ -171,8 +171,28 @@ describe('FCM Notification Service', () => {
         ['student-2', 'hash-of-second'],
         ['student-3', 'hash-of-third'],
       ]);
-      expect(mockMulticast.mock.calls[0][0].data.eventId).toBe('t1:TRIP_STARTED');
+      const multicastPayload = mockMulticast.mock.calls[0][0];
+      expect(multicastPayload.data.eventId).toBe('t1:TRIP_STARTED');
+      expect(multicastPayload.data.routeName).toBe('Morning');
+      expect(multicastPayload.android.notification.channelId).toBe('bus_alerts');
+      expect(multicastPayload.android.notification.tag).toBe('trip_t1_TRIP_STARTED');
+      expect(multicastPayload.apns.headers['apns-priority']).toBe('10');
       expect(mockSendTopic).not.toHaveBeenCalled();
+    });
+
+    it('never sends non-HTTPS http:// URLs in webpush.fcmOptions.link', async () => {
+      const prevUrl = process.env.NEXT_PUBLIC_APP_URL;
+      process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+      try {
+        mockTokens.mockResolvedValue([{ token: 'web-tok', studentId: 'student-1' }]);
+        mockMulticast.mockResolvedValue({ successCount: 1, failureCount: 0, responses: [{ success: true }] });
+        await notifyRoute({ routeId: 'route_6', tripId: 't-http', routeName: 'route_6', busId: 'bus_6' });
+        const payload = mockMulticast.mock.calls[0][0];
+        expect(payload.webpush.fcmOptions.link).toBe('/student/track-bus');
+      } finally {
+        if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+        else process.env.NEXT_PUBLIC_APP_URL = prevUrl;
+      }
     });
 
     it('uses topic fallback and preserves direct failures when no direct message was accepted', async () => {

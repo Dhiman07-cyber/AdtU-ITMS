@@ -488,9 +488,13 @@ export const AddModeratorSchema = z.object({
 export const UpdateModeratorSchema = z.object({
     fullName: z.string().max(200).optional(),
     name: z.string().max(200).optional(),
+    email: z.string().email().optional(),
     phone: z.string().max(20).optional(),
     phoneNumber: z.string().max(20).optional(),
     alternatePhone: z.string().max(20).optional(),
+    aadharNumber: z.string().max(20).optional(),
+    address: z.string().max(500).optional(),
+    employeeId: z.string().max(100).optional(),
     profilePhotoUrl: z.string().url().nullable().optional(),
     faculty: z.string().max(200).optional(),
     assignedFaculty: z.string().max(200).optional(),

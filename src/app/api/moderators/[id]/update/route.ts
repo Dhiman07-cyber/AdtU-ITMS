@@ -31,6 +31,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       email,
       phone,
       alternatePhone,
+      aadharNumber,
+      address,
       employeeId,
       profilePhotoUrl,
       faculty,
@@ -45,6 +47,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     if (email !== undefined) candidate.email = email;
     if (phone !== undefined) candidate.phone = phone;
     if (alternatePhone !== undefined) candidate.alternatePhone = alternatePhone;
+    if (aadharNumber !== undefined) candidate.aadharNumber = aadharNumber;
+    if (address !== undefined) candidate.address = address;
     if (employeeId !== undefined) candidate.employeeId = employeeId;
     if (profilePhotoUrl !== undefined) {
       if (profilePhotoUrl === '' || profilePhotoUrl === null) {

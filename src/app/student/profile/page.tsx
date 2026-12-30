@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { InfoRow } from "@/components/profile/ProfileComponents";
 import SessionStatusBanner from "@/components/student/SessionStatusBanner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -293,88 +294,101 @@ export default function StudentProfilePage() {
         }}
       />
       <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 pt-20 pb-4 md:pt-24 md:pb-6">
-        {/* Distinct Recognizable Top Profile Header Card */}
-        <div className="relative bg-gradient-to-br from-white via-[#FFF5EE] to-[#FFEBE1] dark:from-slate-900 dark:via-slate-800 dark:to-slate-900 rounded-2xl md:rounded-3xl shadow-[0_12px_36px_rgba(235,110,90,0.16)] dark:shadow-2xl overflow-hidden mb-4 md:mb-6 border-2 border-rose-200/90 dark:border-white/10">
-          <div className="relative px-4 py-6 md:px-6 md:py-8">
-            <div className="flex flex-col md:flex-row items-center gap-4 md:gap-6">
-              {/* Premium Profile Photo - Static */}
-              <div className="relative group">
-                <div className="relative h-24 w-24 md:h-32 md:w-32">
-                  <div className="absolute inset-[-2px] rounded-full bg-gradient-to-tr from-rose-200/60 via-pink-200/40 to-white/60 dark:from-white/60 dark:via-purple-200/40 dark:to-white/60 opacity-60" />
-
-                  {/* Profile photo ring */}
-                  <div className="relative w-full h-full rounded-full bg-white dark:bg-slate-800 border-[3px] border-rose-200/80 dark:border-white/30 p-1 flex items-center justify-center overflow-hidden z-10 shadow-lg">
-                    {studentData.profilePhotoUrl && !imageError && safeImageSrc(studentData.profilePhotoUrl, '') ? (
-                      <div className="w-full h-full rounded-full overflow-hidden ring-2 ring-rose-200/40 dark:ring-white/20">
-                        <img
-                          src={safeImageSrc(studentData.profilePhotoUrl, '')}
-                          alt={studentData.fullName || "Student"}
-                          loading="eager"
-                          fetchPriority="high"
-                          decoding="async"
-                          className="w-full h-full object-cover rounded-full"
-                          onError={() => {
-                            console.warn("Profile image failed to load");
-                            setImageError(true);
-                          }}
-                        />
-                      </div>
-                    ) : (
-                      <div className="w-full h-full rounded-full bg-rose-100/60 dark:bg-white/10 flex items-center justify-center">
-                        <User className="w-10 h-10 md:w-16 md:h-16 text-rose-500 dark:text-white/70" />
-                      </div>
-                    )}
-
-                    {/* Pending indicator */}
-                    {hasPendingProfileUpdate && (
-                      <div className="absolute inset-0 rounded-full bg-yellow-500/30 flex items-center justify-center">
-                        <span className="text-[8px] md:text-[10px] font-medium text-white bg-yellow-600 px-1.5 py-0.5 rounded-full">
-                          Pending
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Verified/Status badge - positioned more centered */}
-                  <div
-                    className={`absolute bottom-0 right-1 md:right-1.5 w-7 h-7 md:w-9 md:h-9 rounded-full border-[3px] md:border-4 border-white dark:border-blue-600 flex items-center justify-center shadow-xl z-20 ${
-                      sessionExpired
-                        ? "bg-gradient-to-br from-red-500 to-rose-600"
-                        : "bg-gradient-to-br from-emerald-400 to-teal-500"
-                    }`}
-                  >
-                    {sessionExpired ? (
-                      <AlertTriangle className="w-3 h-3 md:w-4 md:h-4 text-white" />
-                    ) : (
-                      <ShieldCheck className="w-3.5 h-3.5 md:w-4 md:h-4 text-white" />
-                    )}
-                  </div>
+        {/* Student ID Card */}
+        <Card className="mb-6 sm:mb-8 overflow-hidden border border-slate-200 dark:border-white/10 shadow-md bg-white dark:bg-gray-900 p-0 gap-0 rounded-2xl">
+          {/* Top Campus Header Strip (clear campus image in light & dark mode) */}
+          <div className="relative h-24 sm:h-28 bg-gradient-to-r from-sky-50 via-blue-50 to-white dark:from-slate-900 dark:via-blue-950/60 dark:to-slate-900 border-b border-slate-200/80 dark:border-white/10 overflow-hidden">
+            <img
+              src="/bg/theme-bg.png"
+              alt="University Campus"
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-55 dark:opacity-35"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-white/85 via-white/45 to-white/15 dark:from-slate-950/85 dark:via-slate-950/50 dark:to-slate-950/20" />
+            <div className="relative z-10 h-full px-4 sm:px-6 flex items-start justify-between pt-3 sm:pt-4 gap-2">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-blue-600/10 border border-blue-600/20 text-blue-700 dark:bg-white/15 dark:border-white/25 dark:text-white backdrop-blur-xs">
+                  <GraduationCap className="h-4 w-4" />
+                </div>
+                <div className="leading-tight">
+                  <p className="text-[11px] sm:text-xs font-bold tracking-wide text-slate-900 dark:text-white">
+                    ADTU ITMS
+                  </p>
+                  <p className="text-[10px] font-medium text-slate-600 dark:text-blue-100">
+                    Student ID Card
+                  </p>
                 </div>
               </div>
 
-              {/* Compact Name and Info */}
-              <div className="flex-1 text-center md:text-left">
-                <h1 className="text-xl md:text-3xl font-bold text-slate-900 dark:text-white mb-1 md:mb-2">
-                  {studentData.fullName || "Student Name"}
-                </h1>
-                <div className="flex flex-col md:flex-row flex-wrap items-center justify-center md:justify-start gap-2 mb-2 md:mb-3">
-                  <Badge className="bg-rose-100 text-rose-700 border-rose-200 dark:bg-white/20 dark:text-white dark:border-white/30 px-2 md:px-3 py-0.5 text-xs font-semibold">
-                    Student
-                  </Badge>
-                  <Badge className="bg-rose-100 text-rose-700 border-rose-200 dark:bg-white/20 dark:text-white dark:border-white/30 px-2 md:px-3 py-0.5 text-xs font-mono font-semibold">
-                    {studentData.enrollmentId || "No ID"}
-                  </Badge>
-                </div>
-                <p className="text-slate-600 dark:text-blue-100 text-xs md:text-base font-medium">
-                  {studentData.email || studentData.emailAddress}
-                </p>
-              </div>
+              <Badge className="bg-blue-600 hover:bg-blue-600 text-white border-0 text-[11px] font-semibold px-2.5 py-0.5 rounded-full shadow-xs shrink-0">
+                Student
+              </Badge>
             </div>
           </div>
-        </div>
+
+          {/* ID Body */}
+          <div className="px-5 sm:px-8 pb-6">
+            {/* Centered Circular Portrait overlapping banner + Name & Enrollment ID */}
+            <div className="flex flex-col items-center text-center -mt-12 sm:-mt-14 relative z-10">
+              <div className="relative h-24 w-24 sm:h-28 sm:w-28 rounded-full bg-white dark:bg-slate-800 border-4 border-white dark:border-gray-900 shadow-md overflow-hidden flex items-center justify-center">
+                {studentData.profilePhotoUrl && !imageError && safeImageSrc(studentData.profilePhotoUrl, '') ? (
+                  <img
+                    src={safeImageSrc(studentData.profilePhotoUrl, '')}
+                    alt={studentData.fullName || "Student"}
+                    loading="eager"
+                    fetchPriority="high"
+                    decoding="async"
+                    className="w-full h-full object-cover rounded-full"
+                    onError={() => {
+                      console.warn("Profile image failed to load");
+                      setImageError(true);
+                    }}
+                  />
+                ) : (
+                  <div className="w-full h-full rounded-full bg-blue-50 dark:bg-white/10 flex items-center justify-center">
+                    <User className="w-10 h-10 sm:w-12 sm:h-12 text-blue-600 dark:text-white/70" />
+                  </div>
+                )}
+
+                {/* Pending indicator */}
+                {hasPendingProfileUpdate && (
+                  <div className="absolute inset-0 rounded-full bg-amber-500/40 flex items-center justify-center">
+                    <span className="text-[10px] font-semibold text-white bg-amber-600 px-2 py-0.5 rounded-full">
+                      Pending
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <h1 className="mt-3 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-tight">
+                {studentData.fullName || "Student Name"}
+              </h1>
+              <span className="mt-1.5 text-xs font-mono font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 px-3 py-0.5 rounded-full">
+                {studentData.enrollmentId || "No ID"}
+              </span>
+            </div>
+          </div>
+
+          {/* ID Footer Strip */}
+          <div className="px-4 sm:px-6 py-2.5 bg-slate-50/90 dark:bg-white/[0.02] border-t border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-500 dark:text-slate-400 truncate">
+              DOB: <span className="font-semibold text-slate-700 dark:text-slate-200">{formatDate(studentData.dob || studentData.dateOfBirth)}</span>
+            </span>
+            <span className="text-slate-500 dark:text-slate-400 truncate">
+              {studentData.sessionStartYear && studentData.sessionEndYear ? (
+                <>
+                  Session: <span className="font-semibold text-slate-700 dark:text-slate-200">{studentData.sessionStartYear}-{studentData.sessionEndYear}</span>
+                </>
+              ) : (
+                <>
+                  Valid until: <span className="font-semibold text-slate-700 dark:text-slate-200">{formatDate(studentData.validUntil)}</span>
+                </>
+              )}
+            </span>
+          </div>
+        </Card>
 
         {/* Compact Session Status Banner */}
-        <div className="mb-3 md:mb-4">
+        <div className="mb-6 sm:mb-8">
           <SessionStatusBanner
             validUntil={studentData.validUntil}
             onRenewClick={() => {
@@ -383,255 +397,107 @@ export default function StudentProfilePage() {
           />
         </div>
 
-        {/* Compact Content Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 md:gap-4">
+        {/* Content Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8">
           {/* Left Column */}
-          <div className="lg:col-span-2 space-y-3 md:space-y-4">
-            {/* Compact Personal Information */}
-            <Card className="shadow-md hover:shadow-lg transition-shadow pt-0 bg-gradient-to-br from-orange-50/80 via-red-50/60 to-pink-50/80 dark:from-gray-900/90 dark:via-gray-800/90 dark:to-gray-900/90">
-              <CardHeader className="bg-gradient-to-r from-orange-500 via-red-500 to-pink-500 py-4 md:py-5 px-4 md:px-6 rounded-t-lg border-0">
-                <CardTitle className="flex items-center gap-2 text-sm md:text-base text-white">
-                  <User className="h-4 w-4 text-white" />
-                  Personal Information
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-3 md:p-4 !mt-0 !pt-0">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
-                  <div className="space-y-2 md:space-y-3">
-                    <div className="flex items-start gap-2">
-                      <Mail className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0 " />
-                      <div className="min-w-0 ">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Email
-                        </p>
-                        <p className="font-medium text-xs md:text-sm truncate">
-                          {studentData.email ||
-                            studentData.emailAddress ||
-                            "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Phone className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div>
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Phone
-                        </p>
-                        <p className="font-medium text-xs md:text-sm">
-                          {studentData.phoneNumber ||
-                            studentData.phone ||
-                            "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Calendar className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div>
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Date of Birth
-                        </p>
-                        <p className="font-medium text-xs md:text-sm">
-                          {formatDate(studentData.dob || studentData.dateOfBirth)}
-                        </p>
-                      </div>
-                    </div>
+          <div className="lg:col-span-2 space-y-6 sm:space-y-8">
+            {/* Personal Information */}
+            <Card className="group relative overflow-hidden border border-slate-200/80 dark:border-white/10 shadow-sm hover:shadow-md transition-shadow duration-200 bg-white dark:bg-gray-900 pt-0 gap-0 rounded-2xl">
+              <div className="bg-amber-50/70 dark:bg-amber-950/20 border-b border-amber-200/60 dark:border-amber-800/30 p-4 sm:p-5">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-amber-100/80 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
+                    <User className="h-4 w-4 sm:h-5 sm:w-5" />
                   </div>
-                  <div className="space-y-2 md:space-y-3">
-                    <div className="flex items-start gap-2">
-                      <User className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div>
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Gender
-                        </p>
-                        <p className="font-medium text-xs md:text-sm capitalize">
-                          {studentData.gender
-                            ? studentData.gender.charAt(0).toUpperCase() +
-                              studentData.gender.slice(1).toLowerCase()
-                            : "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Heart className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div>
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Blood Group
-                        </p>
-                        <p className="font-medium text-xs md:text-sm">
-                          {studentData.bloodGroup || "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Home className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Address
-                        </p>
-                        <p className="font-medium text-xs md:text-sm line-clamp-2">
-                          {studentData.address ||
-                            studentData.location ||
-                            "Not provided"}
-                        </p>
-                      </div>
-                    </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white">Personal information</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Basic personal details</p>
                   </div>
+                </div>
+              </div>
+              <CardContent className="p-4 sm:p-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1">
+                  <InfoRow label="Email" value={studentData.email || studentData.emailAddress || "Not provided"} icon={Mail} valueClassName="truncate" />
+                  <InfoRow label="Phone" value={studentData.phoneNumber || studentData.phone || "Not provided"} icon={Phone} />
+                  <InfoRow label="Date of birth" value={formatDate(studentData.dob || studentData.dateOfBirth)} icon={Calendar} />
+                  <InfoRow
+                    label="Gender"
+                    value={
+                      studentData.gender
+                        ? studentData.gender.charAt(0).toUpperCase() + studentData.gender.slice(1).toLowerCase()
+                        : "Not provided"
+                    }
+                    icon={User}
+                  />
+                  <InfoRow label="Blood group" value={studentData.bloodGroup || "Not provided"} icon={Heart} />
+                  <InfoRow label="Address" value={studentData.address || studentData.location || "Not provided"} icon={Home} valueClassName="line-clamp-2" />
                 </div>
               </CardContent>
             </Card>
 
-            {/* Compact Academic Information */}
-            <Card className="shadow-md hover:shadow-lg transition-shadow p-0 bg-gradient-to-br from-purple-50/80 via-pink-50/60 to-purple-50/80 dark:from-gray-900/90 dark:via-gray-800/90 dark:to-gray-900/90">
-              <CardHeader className="bg-gradient-to-r from-purple-600 via-pink-500 to-purple-600 py-4 md:py-5 px-4 md:px-6 m-0 rounded-t-lg border-0">
-                <CardTitle className="flex items-center gap-2 text-sm md:text-base text-white">
-                  <GraduationCap className="h-4 w-4 text-white" />
-                  Academic Information
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-3 md:p-4 !mt-0 !pt-0">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
-                  <div className="space-y-2 md:space-y-3">
-                    <div className="flex items-start gap-2">
-                      <Hash className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Enrollment ID
-                        </p>
-                        <p className="font-mono font-bold text-sm md:text-base">
-                          {studentData.enrollmentId || "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <GraduationCap className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Semester
-                        </p>
-                        <p className="font-medium text-xs md:text-sm">
-                          {studentData.semester || "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Clock className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Shift
-                        </p>
-                        <p className="font-medium text-xs md:text-sm">
-                          {studentData.shift || "Not set"}
-                        </p>
-                      </div>
-                    </div>
+            {/* Academic Information */}
+            <Card className="group relative overflow-hidden border border-slate-200/80 dark:border-white/10 shadow-sm hover:shadow-md transition-shadow duration-200 bg-white dark:bg-gray-900 pt-0 gap-0 rounded-2xl">
+              <div className="bg-sky-50/70 dark:bg-sky-950/20 border-b border-sky-200/60 dark:border-sky-800/30 p-4 sm:p-5">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-sky-100/80 text-sky-700 dark:bg-sky-500/15 dark:text-sky-400">
+                    <GraduationCap className="h-4 w-4 sm:h-5 sm:w-5" />
                   </div>
-                  <div className="space-y-2 md:space-y-3">
-                    <div className="flex items-start gap-2">
-                      <Building className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Faculty
-                        </p>
-                        <p className="font-medium text-xs md:text-sm break-words">
-                          {studentData.faculty || "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <BookOpen className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Department
-                        </p>
-                        <p className="font-medium text-xs md:text-sm break-words leading-snug">
-                          {studentData.department || "Not provided"}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Calendar className="h-3.5 w-3.5 md:h-4 md:w-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400">
-                          Session
-                        </p>
-                        <p className="font-medium text-xs md:text-sm">
-                          {studentData.sessionStartYear && studentData.sessionEndYear
-                            ? `${studentData.sessionStartYear}-${studentData.sessionEndYear}`
-                            : "Not set"}
-                        </p>
-                      </div>
-                    </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white">Academic information</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Enrollment and shift details</p>
                   </div>
+                </div>
+              </div>
+              <CardContent className="p-4 sm:p-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1">
+                  <InfoRow label="Enrollment ID" value={studentData.enrollmentId || "Not provided"} icon={Hash} valueClassName="font-mono" />
+                  <InfoRow label="Semester" value={studentData.semester || "Not provided"} icon={GraduationCap} />
+                  <InfoRow label="Shift" value={studentData.shift || "Not set"} icon={Clock} />
+                  <InfoRow label="Faculty" value={studentData.faculty || "Not provided"} icon={Building} valueClassName="break-words" />
+                  <InfoRow label="Department" value={studentData.department || "Not provided"} icon={BookOpen} valueClassName="break-words leading-snug" />
+                  <InfoRow
+                    label="Session"
+                    value={
+                      studentData.sessionStartYear && studentData.sessionEndYear
+                        ? `${studentData.sessionStartYear}-${studentData.sessionEndYear}`
+                        : "Not set"
+                    }
+                    icon={Calendar}
+                  />
                 </div>
               </CardContent>
             </Card>
           </div>
 
           {/* Right Column */}
-          <div className="space-y-3 md:space-y-4">
-            {/* Compact Payment Summary */}
-            <Card className="shadow-md hover:shadow-lg transition-shadow p-0 bg-gradient-to-br from-green-50/80 via-emerald-50/60 to-teal-50/80 dark:from-gray-900/90 dark:via-gray-800/90 dark:to-gray-900/90">
-              <CardHeader className="bg-gradient-to-r from-green-600 via-emerald-500 to-teal-600 py-4 md:py-5 px-4 md:px-6 m-0 rounded-t-lg border-0">
-                <CardTitle className="flex items-center gap-2 text-sm md:text-base text-white">
-                  <IndianRupee className="h-4 w-4 text-white" />
-                  Payment Summary
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-3 md:p-4 space-y-2.5 md:space-y-3 !mt-0 !pt-0">
-                <div className="text-center p-3 md:p-4 bg-green-50/70 dark:bg-green-950/20 rounded-xl border border-green-200/40 dark:border-green-900/30">
-                  <p className="text-[10px] md:text-xs text-gray-600 dark:text-gray-400 mb-1 font-medium">
-                    Amount Paid
-                  </p>
-                  <p className="text-2xl md:text-3xl font-black text-green-600 dark:text-green-400 tracking-tight">
-                    {formatCurrency(
-                      studentData.paymentAmount ||
-                        studentData.paymentInfo?.amountPaid ||
-                        0
-                    )}
-                  </p>
+          <div className="space-y-6 sm:space-y-8">
+            {/* Account Information */}
+            <Card className="group relative overflow-hidden border border-slate-200/80 dark:border-white/10 shadow-sm hover:shadow-md transition-shadow duration-200 bg-white dark:bg-gray-900 p-0 gap-0 rounded-2xl">
+              <div className="bg-slate-50/90 dark:bg-white/[0.03] border-b border-slate-200/80 dark:border-white/10 p-4 sm:p-5">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-blue-100/70 text-blue-700 dark:bg-blue-500/15 dark:text-blue-400">
+                    <Shield className="h-4 w-4 sm:h-5 sm:w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white">Account information</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Membership validity</p>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between py-1 border-b border-gray-100 dark:border-white/5">
-                  <span className="text-[11px] md:text-xs text-gray-600 dark:text-gray-400 font-medium">
-                    Status
-                  </span>
-                  <span className="text-xs md:text-sm font-semibold text-emerald-600 dark:text-emerald-400 capitalize">
-                    {studentData.paymentStatus || "Approved"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between py-1">
-                  <span className="text-[11px] md:text-xs text-gray-600 dark:text-gray-400 font-medium">
-                    Last paid on
-                  </span>
-                  <span className="font-medium text-xs md:text-sm text-gray-900 dark:text-white">
-                    {formatDate(studentData.paid_on) || "Not Assigned"}
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Compact Account Information */}
-            <Card className="shadow-md hover:shadow-lg transition-shadow p-0 bg-gradient-to-br from-indigo-50/80 via-blue-50/60 to-cyan-50/80 dark:from-gray-900/90 dark:via-gray-800/90 dark:to-gray-900/90">
-              <CardHeader className="bg-gradient-to-r from-indigo-600 via-blue-500 to-cyan-600 py-4 md:py-5 px-4 md:px-6 m-0 rounded-t-lg border-0">
-                <CardTitle className="flex items-center gap-2 text-sm md:text-base text-white">
-                  <Shield className="h-4 w-4 text-white" />
-                  Account Information
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-4 md:p-6 !mt-0 !pt-0">
+              </div>
+              <CardContent className="p-5 sm:p-6">
                 <div className="grid grid-cols-2 gap-4 md:gap-6">
                   <div>
-                    <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400 mb-1">
+                    <p className="text-[11px] sm:text-xs font-medium text-muted-foreground mb-1">
                       Status
                     </p>
-                    <p className="font-semibold text-xs md:text-sm text-emerald-600 dark:text-emerald-400 capitalize">
+                    <p className="text-xs sm:text-sm font-medium text-emerald-600 dark:text-emerald-400 capitalize">
                       {studentData.status || "Active"}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[10px] md:text-xs text-gray-500 dark:text-gray-400 mb-1">
-                      Valid Until
+                    <p className="text-[11px] sm:text-xs font-medium text-muted-foreground mb-1">
+                      Valid until
                     </p>
-                    <p className="font-medium text-xs md:text-sm text-gray-900 dark:text-white">
+                    <p className="text-xs sm:text-sm font-normal text-gray-900 dark:text-white">
                       {formatDate(studentData.validUntil)}
                     </p>
                   </div>

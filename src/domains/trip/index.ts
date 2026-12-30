@@ -4,7 +4,7 @@ export { encodeQRContract,parseQRPayload,validateQRContract } from './qr-contrac
 export type { QRContract } from './qr-contract';
 export { broadcastTripEvent } from './services/trip-broadcast.service';
 export { cleanupTrip, evictAllBusRuntimeState } from './services/trip-cleanup.service';
-export { dispatchTripNotification } from './services/trip-notification.service';
+export { dispatchTripNotification, processTripNotifications } from './services/trip-notification.service';
 export type {
 	CanOperateResult,EndTripOutput,EndTripParams,EndTripResult,HeartbeatParams,HeartbeatResult,StartTripOutput,StartTripParams,StartTripResult
 } from './services/trip-orchestrator';

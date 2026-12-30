@@ -77,6 +77,10 @@ export interface ModeratorProfile extends BaseProfile {
   yearsOfService?: string;
   altPhone?: string;
   dob?: Date | null;
+  aadharNumber?: string;
+  address?: string;
+  approvedBy?: string;
+  createdBy?: string;
   recentActions?: ActionLog[];
 }
 
@@ -88,6 +92,10 @@ export interface AdminProfile extends BaseProfile {
   yearsOfService?: string;
   altPhone?: string;
   dob?: Date | null;
+  aadharNumber?: string;
+  address?: string;
+  approvedBy?: string;
+  createdBy?: string;
   recentActions?: ActionLog[];
 }
 
@@ -593,7 +601,7 @@ async function fetchModeratorProfile(uid: string, token?: string): Promise<Moder
       fullName: data.fullName || data.name || 'Unknown',
       email: data.email || '',
       phone: data.phoneNumber || data.phone || '',
-      profilePhotoUrl: data.profilePhotoUrl || data.profilePicture,
+      profilePhotoUrl: data.profilePhotoUrl || data.profile_photo_url || data.profilePicture,
       createdAt,
       updatedAt,
       employeeId: data.employeeId || data.employee_id,
@@ -602,6 +610,10 @@ async function fetchModeratorProfile(uid: string, token?: string): Promise<Moder
       yearsOfService,
       altPhone: data.altPhone || data.alternatePhone || data.alt_phone,
       dob: toDate(data.dob),
+      aadharNumber: data.aadharNumber || data.aadhar_number,
+      address: data.address,
+      approvedBy: data.approvedBy || data.approved_by || data.createdBy || data.created_by,
+      createdBy: data.createdBy || data.created_by || data.approvedBy || data.approved_by,
       recentActions,
     };
   } catch (error) {
@@ -631,7 +643,7 @@ async function fetchAdminProfile(uid: string, token?: string): Promise<AdminProf
       fullName: data.fullName || data.name || 'Unknown',
       email: data.email || '',
       phone: data.phoneNumber || data.phone || '',
-      profilePhotoUrl: data.profilePhotoUrl || data.profilePicture,
+      profilePhotoUrl: data.profilePhotoUrl || data.profile_photo_url || data.profilePicture,
       createdAt: toDate(data.createdAt || data.created_at),
       updatedAt: toDate(data.updatedAt || data.updated_at),
       employeeId: data.employeeId || data.employee_id,
@@ -640,6 +652,10 @@ async function fetchAdminProfile(uid: string, token?: string): Promise<AdminProf
       yearsOfService,
       altPhone: data.altPhone || data.alternatePhone || data.alt_phone,
       dob: toDate(data.dob),
+      aadharNumber: data.aadharNumber || data.aadhar_number,
+      address: data.address,
+      approvedBy: data.approvedBy || data.approved_by || data.createdBy || data.created_by,
+      createdBy: data.createdBy || data.created_by || data.approvedBy || data.approved_by,
       recentActions,
     };
   } catch (error) {

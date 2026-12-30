@@ -8,6 +8,13 @@ import { useTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useAuth } from "@/contexts/auth-context";
 import { useToast } from "@/contexts/toast-context";
 import { WebSocketClient } from '@/domains/realtime/ws-client';
@@ -23,12 +30,27 @@ import {
   releaseDeviceSession
 } from "@/lib/session-device-service";
 import { formatBusDisplay, formatIdForDisplay } from "@/lib/utils";
+import { normalizeShift } from "@/lib/utils/shift-utils";
+import {
+  getNativeTrackingStatus,
+  isBackgroundTrackingReady,
+  isNativeDriverTrackingAvailable,
+  promptNativeLocationServices,
+  requestNativeBackgroundLocation,
+  requestNativeBatteryOptimizationExemption,
+  requestNativeNotificationPermission,
+  startNativeTripTracking,
+  stopNativeTripTracking,
+  subscribeNativeTrackingEvents,
+  syncNativeAuthToken,
+  type NativeDriverTrackingStatus,
+} from "@/lib/native/driver-tracking";
 import {
   BLOCK_DURATION_OPTIONS,
   DEFAULT_BLOCK_DURATION_HOURS,
   formatBlockRemaining,
 } from "@/lib/pickup-blocks";
-import { Activity, AlertCircle, Ban, Bus, Check, CheckCircle, Clock, Flag, Loader2, MapPin, Moon, Navigation, PlayCircle, Scan, StopCircle, Sun, Unlock, Users, X, XCircle } from "lucide-react";
+import { Activity, AlertCircle, Ban, BatteryCharging, Bus, Check, CheckCircle, Clock, Flag, Loader2, MapPin, Moon, Navigation, PlayCircle, Scan, ShieldCheck, StopCircle, Sun, Unlock, Users, X, XCircle } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -174,6 +196,10 @@ export default function DriverLiveTrackingPage() {
   const [expiredFix, setExpiredFix] = useState<number | null>(null);
   const latestOfflineCoordRef = useRef<QueuedGpsPoint | null>(null);
   const inFlightLocationAbortRef = useRef<AbortController | null>(null);
+  const nativeTrackingOwnedRef = useRef<boolean>(false);
+  const [nativeStatus, setNativeStatus] = useState<NativeDriverTrackingStatus | null>(null);
+  const [configuringNativeBg, setConfiguringNativeBg] = useState(false);
+  const isNativeTrackingCapable = isNativeDriverTrackingAvailable();
 
   // Active Trip View Mode: 'map' or 'cockpit' (summary)
   const [tripViewMode, setTripViewMode] = useState<'cockpit' | 'map'>('map');
@@ -284,10 +310,45 @@ export default function DriverLiveTrackingPage() {
   const [showStartTripModal, setShowStartTripModal] = useState(false);
   const [availableBuses, setAvailableBuses] = useState<any[]>([]);
   const [selectedBusId, setSelectedBusId] = useState<string>('');
-  const [selectedShift, setSelectedShift] = useState<'Morning' | 'Evening' | 'Both'>('Morning');
+  const [selectedShift, setSelectedShift] = useState<'Morning' | 'Evening' | 'Both'>(() => {
+    const istHour = Number(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        hour: 'numeric',
+        hour12: false,
+      }).format(new Date())
+    );
+    return (istHour % 24) < 12 ? 'Morning' : 'Evening';
+  });
   const [initiatingTrip, setInitiatingTrip] = useState(false);
   const tripMutationPending = useRef(false);
   const [fetchingBuses, setFetchingBuses] = useState(false);
+
+  // Authoritative shift assigned when the driver was created (falls back to bus shift)
+  const assignedDriverShift = useMemo(
+    () => normalizeShift(driverData?.shift || busData?.shift),
+    [driverData?.shift, busData?.shift]
+  );
+  const isDualShiftDriver = assignedDriverShift === 'Both';
+
+  // Keep selectedShift aligned with the driver's assigned shift
+  useEffect(() => {
+    if (assignedDriverShift === 'Morning' || assignedDriverShift === 'Evening') {
+      setSelectedShift(assignedDriverShift);
+    } else if (assignedDriverShift === 'Both') {
+      setSelectedShift((prev) => {
+        if (prev === 'Morning' || prev === 'Evening') return prev;
+        const istHour = Number(
+          new Intl.DateTimeFormat('en-US', {
+            timeZone: 'Asia/Kolkata',
+            hour: 'numeric',
+            hour12: false,
+          }).format(new Date())
+        );
+        return (istHour % 24) < 12 ? 'Morning' : 'Evening';
+      });
+    }
+  }, [assignedDriverShift]);
 
   // Fetch available buses for selection card
   const fetchAvailableBusesForSelection = useCallback(async () => {
@@ -444,6 +505,9 @@ export default function DriverLiveTrackingPage() {
 
   // Start location tracking with better error handling and fallback
   const startLocationTracking = useCallback(() => {
+    if (nativeTrackingOwnedRef.current) {
+      return;
+    }
     if (!navigator.geolocation) {
       addToast("Geolocation not supported by your browser", "error");
       return;
@@ -829,9 +893,11 @@ export default function DriverLiveTrackingPage() {
           if ((response.status === 401 || response.status === 403) && tripActiveRef.current) {
             tripActiveRef.current = false;
             tripIdRef.current = null;
+            nativeTrackingOwnedRef.current = false;
             setTripActive(false);
             setTripId(null);
             stopLocationTracking();
+            void stopNativeTripTracking();
           }
           return;
         }
@@ -848,9 +914,11 @@ export default function DriverLiveTrackingPage() {
           console.log("🔒 Active bus is locked by another driver!", result.lockInfo);
           setBusLockedByOther(true);
           setLockInfo(result.lockInfo || null);
+          nativeTrackingOwnedRef.current = false;
           setTripActive(false);
           setTripId(null);
           stopLocationTracking();
+          void stopNativeTripTracking();
           return; // Don't continue with trip check
         } else if (!result.busLockedByOther) {
           // Clear lock state if previously locked
@@ -880,9 +948,11 @@ export default function DriverLiveTrackingPage() {
           if (tripActiveRef.current) {
             tripActiveRef.current = false;
             tripIdRef.current = null;
+            nativeTrackingOwnedRef.current = false;
             setTripActive(false);
             setTripId(null);
             stopLocationTracking(); // Stop GPS when trip is inactive
+            void stopNativeTripTracking();
             console.log("ℹ️ No active trip found - state reset");
           }
         }
@@ -960,9 +1030,10 @@ export default function DriverLiveTrackingPage() {
       const resolvedBus = busData?.busId || busData?.id || driverData?.busId || selectedBusId;
       const resolvedRoute = routeData?.routeId || routeData?.id || busData?.routeId || busData?.route_id || '';
       if (tripActive && tripId && resolvedBus) {
+        const busLabel = formatBusDisplay(resolvedBus, busData?.busNumber || busData?.bus_number);
         localStorage.setItem(
           'itms_active_driver_trip',
-          JSON.stringify({ tripId, busId: resolvedBus, routeId: resolvedRoute })
+          JSON.stringify({ tripId, busId: resolvedBus, routeId: resolvedRoute, busLabel })
         );
         window.dispatchEvent(new Event('itms:driver-trip-updated'));
       } else if (manuallyEndedTripRef.current) {
@@ -970,7 +1041,7 @@ export default function DriverLiveTrackingPage() {
         window.dispatchEvent(new Event('itms:driver-trip-updated'));
       }
     } catch {}
-  }, [tripActive, tripId, busData?.busId, busData?.id, busData?.routeId, busData?.route_id, driverData?.busId, selectedBusId, routeData?.routeId, routeData?.id]);
+  }, [tripActive, tripId, busData?.busId, busData?.id, busData?.busNumber, busData?.bus_number, busData?.routeId, busData?.route_id, driverData?.busId, selectedBusId, routeData?.routeId, routeData?.id]);
 
   useEffect(() => {
     if (!targetBusId || !currentUser) return;
@@ -1182,6 +1253,7 @@ export default function DriverLiveTrackingPage() {
   // Stable across renders (empty deps): reads the latest inputs from broadcastInputsRef so the
   // broadcast interval never needs to be recreated to pick up new GPS positions.
   const broadcastLocation = useCallback(async () => {
+    if (nativeTrackingOwnedRef.current) return;
     const inputs = broadcastInputsRef.current;
     if (!inputs) return;
     const { currentLocation, accuracy, speed, busData, routeData, tripId, currentUser } = inputs;
@@ -1393,6 +1465,13 @@ export default function DriverLiveTrackingPage() {
 
         // Restart GPS watch if OS dropped it during screen off
         if (tripActiveRef.current) {
+          if (nativeTrackingOwnedRef.current && currentUser) {
+            void currentUser
+              .getIdToken()
+              .then((tok) => syncNativeAuthToken(tok, currentUser.refreshToken || undefined))
+              .catch(() => {});
+            return;
+          }
           if (watchIdRef.current === null || !isFreshBusFix(currentLocationRef.current?.capturedAt ?? 0)) {
             console.log("🔄 Re-starting location tracking after screen wake...");
             startLocationTracking();
@@ -1432,13 +1511,205 @@ export default function DriverLiveTrackingPage() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [broadcastLocation, startLocationTracking, flushOfflineQueue]);
+  }, [broadcastLocation, startLocationTracking, flushOfflineQueue, currentUser]);
 
   // CRIT-01: Auto-boarding removed. Boarding requires explicit manual driver confirmation
   // via handleMarkBoarded or digital QR pass verification. Automatic proximity-based
   // auto-pickup was falsely marking waiting students as boarded when buses drove past at speed.
 
-  // Start trip button click -> dev shows bus/shift picker; production starts directly with assigned bus/shift
+  // Keep native Android permission & GPS readiness status updated
+  const refreshNativeStatus = useCallback(async () => {
+    if (!isNativeTrackingCapable) return;
+    const status = await getNativeTrackingStatus();
+    if (status) setNativeStatus(status);
+  }, [isNativeTrackingCapable]);
+
+  useEffect(() => {
+    if (!isNativeTrackingCapable) return;
+    void refreshNativeStatus();
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshNativeStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+    };
+  }, [isNativeTrackingCapable, refreshNativeStatus]);
+
+  const handleConfigureNativeBackground = useCallback(async () => {
+    if (!isNativeTrackingCapable || configuringNativeBg) return;
+    setConfiguringNativeBg(true);
+    try {
+      let latest = (await getNativeTrackingStatus()) ?? nativeStatus;
+      if (latest && !latest.locationServicesEnabled) {
+        latest = (await promptNativeLocationServices()) ?? latest;
+      }
+      if (latest && latest.notifications !== 'granted') {
+        latest = (await requestNativeNotificationPermission()) ?? latest;
+      }
+      if (
+        latest &&
+        (latest.fineLocation || latest.coarseLocation) &&
+        latest.backgroundLocation !== 'granted' &&
+        latest.backgroundLocation !== 'not_required'
+      ) {
+        latest = (await requestNativeBackgroundLocation()) ?? latest;
+      }
+      if (latest && !latest.batteryOptimizationIgnored) {
+        latest = (await requestNativeBatteryOptimizationExemption()) ?? latest;
+      }
+      if (latest) {
+        setNativeStatus(latest);
+        if (isBackgroundTrackingReady(latest)) {
+          addToast('Background GPS protection is fully enabled.', 'success');
+        }
+      }
+    } finally {
+      setConfiguringNativeBg(false);
+    }
+  }, [isNativeTrackingCapable, configuringNativeBg, nativeStatus, addToast]);
+
+  // Native Android Foreground Service lifecycle owner while on /driver/live-tracking.
+  // Keeps GPS tracking + /api/location/update uploads alive when minimized or on phone calls.
+  useEffect(() => {
+    if (!isNativeTrackingCapable || !tripActive || !tripId || !currentUser) return;
+
+    const resolvedBus = busData?.busId || busData?.id || driverData?.busId || selectedBusId || resolvedBusIdRef.current;
+    if (!resolvedBus) return;
+
+    const resolvedRoute = routeData?.routeId || routeData?.id || busData?.routeId || busData?.route_id || 'unassigned';
+    const busLabel = formatBusDisplay(resolvedBus, busData?.busNumber || busData?.bus_number);
+
+    let cancelled = false;
+    let removeListeners: (() => Promise<void>) | null = null;
+    let tokenSyncTimer: ReturnType<typeof setInterval> | null = null;
+
+    (async () => {
+      try {
+        removeListeners = await subscribeNativeTrackingEvents({
+          onLocationUpdate: (ev) => {
+            if (cancelled) return;
+            setCurrentLocation({
+              lat: ev.lat,
+              lng: ev.lng,
+              accuracy: ev.accuracy,
+              heading: ev.heading,
+              capturedAt: ev.capturedAt,
+            });
+            setSpeed((prev) => (Math.abs(prev - ev.speed) > 0.5 ? ev.speed : prev));
+            setAccuracy((prev) => (Math.abs(prev - ev.accuracy) > 3 ? ev.accuracy : prev));
+          },
+          onUploadResult: (ev) => {
+            if (cancelled) return;
+            if (ev.accepted) {
+              recordAcceptedFix(ev.tripId, ev.capturedAt);
+              setIsNetworkOffline(false);
+            } else if (ev.networkError) {
+              setIsNetworkOffline(true);
+            } else if (ev.rejected) {
+              setGpsRejectedTrip(ev.tripId);
+            }
+          },
+          onTokenRefreshNeeded: () => {
+            if (cancelled) return;
+            void currentUser
+              .getIdToken(true)
+              .then((fresh) => syncNativeAuthToken(fresh, currentUser.refreshToken || undefined))
+              .catch(() => {});
+          },
+          onTrackingStopped: (ev) => {
+            if (cancelled) return;
+            nativeTrackingOwnedRef.current = false;
+            void refreshNativeStatus();
+            if (ev.reason === 'server_terminated') {
+              tripActiveRef.current = false;
+              tripIdRef.current = null;
+              setTripActive(false);
+              setTripId(null);
+              stopLocationTracking();
+              addToast('Trip session ended or moved to another device.', 'info');
+            }
+          },
+        });
+
+        if (cancelled) {
+          await removeListeners();
+          return;
+        }
+
+        const currentStatus = await getNativeTrackingStatus();
+        if (currentStatus && !currentStatus.locationServicesEnabled) {
+          await promptNativeLocationServices();
+        }
+
+        const idToken = await currentUser.getIdToken();
+        const deviceId = currentDeviceId.current || getOrCreateDeviceId();
+        const res = await startNativeTripTracking({
+          apiOrigin: window.location.origin,
+          tripId,
+          busId: resolvedBus,
+          routeId: resolvedRoute,
+          deviceId,
+          idToken,
+          refreshToken: currentUser.refreshToken || undefined,
+          firebaseApiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || '',
+          busLabel,
+        });
+
+        if (cancelled) return;
+
+        if (res.started) {
+          nativeTrackingOwnedRef.current = true;
+          if (res.status) setNativeStatus(res.status);
+          // Stop duplicate WebView GPS watcher & JS HTTP interval now that native service owns ingestion
+          stopLocationTracking();
+
+          tokenSyncTimer = setInterval(() => {
+            void currentUser
+              .getIdToken()
+              .then((fresh) => syncNativeAuthToken(fresh, currentUser.refreshToken || undefined))
+              .catch(() => {});
+          }, 25 * 60 * 1000);
+        }
+      } catch (err) {
+        console.warn('[Driver] Native foreground service start failed; keeping web GPS fallback:', err);
+        nativeTrackingOwnedRef.current = false;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (tokenSyncTimer) clearInterval(tokenSyncTimer);
+      if (removeListeners) void removeListeners();
+      // Intentionally do NOT stop DriverLocationService on unmount so GPS keeps running
+      // when navigating to dashboard/scan-pass or minimizing the app.
+    };
+  }, [
+    isNativeTrackingCapable,
+    tripActive,
+    tripId,
+    currentUser,
+    busData?.busId,
+    busData?.id,
+    busData?.busNumber,
+    busData?.bus_number,
+    busData?.routeId,
+    busData?.route_id,
+    driverData?.busId,
+    selectedBusId,
+    routeData?.routeId,
+    routeData?.id,
+    recordAcceptedFix,
+    refreshNativeStatus,
+    stopLocationTracking,
+    addToast,
+  ]);
+
+  // Start trip button click -> dev shows bus/shift picker; production starts directly with assigned or chosen shift
   const handleStartTrip = () => {
     if (loading || tripActive || initiatingTrip) return;
     if (!isProduction) {
@@ -1447,10 +1718,21 @@ export default function DriverLiveTrackingPage() {
       return;
     }
     const assignedBusId = busData?.busId || busData?.id || driverData?.busId || selectedBusId;
-    const rawShift = String(busData?.shift || '').toLowerCase();
-    const assignedShift: 'Morning' | 'Evening' | 'Both' =
-      rawShift === 'evening' ? 'Evening' : rawShift === 'both' ? 'Both' : 'Morning';
-    void handleConfirmInitiateTrip(assignedBusId, assignedShift);
+    const istHour = Number(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        hour: 'numeric',
+        hour12: false,
+      }).format(new Date())
+    );
+    const defaultTripShift: 'Morning' | 'Evening' = (istHour % 24) < 12 ? 'Morning' : 'Evening';
+    const shiftToStart: 'Morning' | 'Evening' =
+      assignedDriverShift === 'Morning' || assignedDriverShift === 'Evening'
+        ? assignedDriverShift
+        : selectedShift === 'Morning' || selectedShift === 'Evening'
+          ? selectedShift
+          : defaultTripShift;
+    void handleConfirmInitiateTrip(assignedBusId, shiftToStart);
   };
 
   // Confirm selection in small card -> initiates trip directly on live location page
@@ -1459,7 +1741,11 @@ export default function DriverLiveTrackingPage() {
     overrideShift?: 'Morning' | 'Evening' | 'Both'
   ) => {
     const busIdToStart = typeof overrideBusId === 'string' ? overrideBusId : selectedBusId;
-    const shiftToStart = overrideShift ?? selectedShift;
+    const lockedShift =
+      assignedDriverShift === 'Morning' || assignedDriverShift === 'Evening'
+        ? assignedDriverShift
+        : null;
+    const shiftToStart = overrideShift ?? lockedShift ?? (selectedShift === 'Both' ? 'Morning' : selectedShift);
     if (!currentUser || !busIdToStart || tripMutationPending.current) return;
     tripMutationPending.current = true;
 
@@ -1530,22 +1816,43 @@ export default function DriverLiveTrackingPage() {
     try {
       let confirmed = false;
       let rejection: string | undefined;
-      try {
-        const response = await authApiFetch(currentUser, '/api/driver/end-journey-v2', {
-          method: 'POST',
-          retries: 0,
-          body: JSON.stringify({ busId: targetBusId, tripId, deviceId }),
-        });
-        const result = await response.json();
-        confirmed = response.ok && result.success === true;
-        if (!response.ok && response.status < 500) rejection = result.error || 'Could not end the trip.';
-      } catch {
-        // Check authoritative state when the response may have been lost.
+
+      // Retry once on transient timeout/network/5xx because end-journey-v2 is atomic & idempotent
+      // (it returns success + alreadyEnded:true if the first request already committed).
+      for (let attempt = 0; attempt < 2 && !confirmed && !rejection; attempt++) {
+        try {
+          const response = await authApiFetch(currentUser, '/api/driver/end-journey-v2', {
+            method: 'POST',
+            retries: 0,
+            timeoutMs: 22000,
+            body: JSON.stringify({ busId: targetBusId, tripId, deviceId }),
+          });
+          const result = await response.json().catch(() => ({}));
+          if (response.ok && result.success === true) {
+            confirmed = true;
+          } else if (!response.ok && response.status < 500 && response.status !== 408 && response.status !== 429) {
+            rejection = result.error || 'Could not end the trip.';
+          } else if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+          }
+        } catch {
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+          }
+        }
       }
 
       if (rejection) throw new Error(rejection);
-      const current = confirmed ? null : await readDriverTrip(currentUser, deviceId);
-      if (current?.tripId === tripId) throw new Error('The trip is still active.');
+
+      let current: Awaited<ReturnType<typeof readDriverTrip>> = null;
+      if (!confirmed) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        current = await readDriverTrip(currentUser, deviceId);
+      }
+
+      if (current?.tripId === tripId) {
+        throw new Error('The trip is still active. Please check your connection and try again.');
+      }
       if (current) {
         // A successor exists, so restore that trip through the normal page initialization.
         window.location.reload();
@@ -1555,13 +1862,16 @@ export default function DriverLiveTrackingPage() {
       manuallyEndedTripRef.current = true;
       tripActiveRef.current = false;
       tripIdRef.current = null;
+      nativeTrackingOwnedRef.current = false;
       stopLocationTracking();
+      await stopNativeTripTracking();
       clearOfflineQueue();
       setTripActive(false);
       setTripId(null);
       setCurrentLocation(null);
       setWaitingFlags([]);
       setIsFullScreenMap(false);
+      void refreshNativeStatus();
       addToast(confirmed ? 'Trip ended.' : 'The trip is no longer active.', 'success');
     } catch (error) {
       addToast(error instanceof Error ? error.message : 'Could not confirm the end of the trip.', 'error');
@@ -1941,6 +2251,34 @@ export default function DriverLiveTrackingPage() {
                         </div>
                       </div>
                     </div>
+
+                    {isNativeTrackingCapable && nativeStatus && !isBackgroundTrackingReady(nativeStatus) && (
+                      <div
+                        role="status"
+                        className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                              Background tracking needs setup
+                            </p>
+                            <p className="text-[11px] text-amber-800/90 dark:text-amber-300/80 leading-snug">
+                              Allow background location & unrestricted battery so GPS keeps sharing during calls or when minimized.
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={configuringNativeBg}
+                          onClick={() => void handleConfigureNativeBackground()}
+                          className="shrink-0 h-9 px-3 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg cursor-pointer"
+                        >
+                          {configuringNativeBg ? 'Fixing...' : 'Fix'}
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Waiting Students Card */}
@@ -2226,11 +2564,36 @@ export default function DriverLiveTrackingPage() {
                   <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">Assigned Route</span>
                   <span className="text-sm font-bold text-gray-900 dark:text-white truncate max-w-[200px]">{routeData?.routeName || routeData?.route_name || 'Assigned route'}</span>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">Shift</span>
-                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-                    {busData?.shift || 'Scheduled'}
-                  </span>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-gray-500 dark:text-gray-400 font-medium shrink-0">Shift</span>
+                  {isDualShiftDriver ? (
+                    <Select
+                      value={selectedShift === 'Evening' ? 'Evening' : 'Morning'}
+                      onValueChange={(value) => setSelectedShift(value as 'Morning' | 'Evening')}
+                    >
+                      <SelectTrigger
+                        aria-label="Select trip shift"
+                        className="h-8 w-[148px] text-xs font-semibold rounded-lg bg-white dark:bg-zinc-900 border-gray-200 dark:border-zinc-700 text-gray-900 dark:text-white focus:ring-1 focus:ring-blue-500/40 focus:border-blue-500"
+                      >
+                        <SelectValue placeholder="Choose shift" />
+                      </SelectTrigger>
+                      <SelectContent
+                        align="end"
+                        className="z-[10002] bg-white dark:bg-zinc-900 border-gray-200 dark:border-zinc-800 rounded-xl"
+                      >
+                        <SelectItem value="Morning" className="text-xs cursor-pointer">
+                          Morning Shift
+                        </SelectItem>
+                        <SelectItem value="Evening" className="text-xs cursor-pointer">
+                          Evening Shift
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
+                      {assignedDriverShift ? `${assignedDriverShift} Shift` : (driverData?.shift || busData?.shift || 'Scheduled')}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -2243,9 +2606,54 @@ export default function DriverLiveTrackingPage() {
                 <span>{initiatingTrip ? 'Starting Trip...' : 'Start Trip'}</span>
               </Button>
 
-              <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-3 font-medium">
-                Keep this page visible and your screen on. Browser GPS can stop during calls, app switching, screen lock, or app closure.
-              </p>
+              {isNativeTrackingCapable && nativeStatus ? (
+                isBackgroundTrackingReady(nativeStatus) ? (
+                  <div className="mt-3 w-full rounded-xl bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/50 px-3 py-2 flex items-center justify-center gap-2 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>Background GPS active — keeps sharing when minimized or on calls.</span>
+                  </div>
+                ) : (
+                  <div className="mt-3 w-full rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 p-3 text-left space-y-2">
+                    <div className="flex items-start gap-2">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                          Enable Background GPS Protection
+                        </p>
+                        <p className="text-[11px] text-amber-800/90 dark:text-amber-300/80 leading-snug mt-0.5">
+                          Missing:{' '}
+                          {[
+                            !nativeStatus.locationServicesEnabled && 'Device GPS',
+                            nativeStatus.notifications !== 'granted' && 'Trip Notification',
+                            nativeStatus.backgroundLocation !== 'granted' &&
+                              nativeStatus.backgroundLocation !== 'not_required' &&
+                              'Background Location ("Allow all the time")',
+                            !nativeStatus.batteryOptimizationIgnored && 'Unrestricted Battery',
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
+                          .
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={configuringNativeBg}
+                      onClick={() => void handleConfigureNativeBackground()}
+                      className="w-full h-9 text-xs font-semibold rounded-lg border-amber-300 dark:border-amber-700 bg-white dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <BatteryCharging className="h-3.5 w-3.5" />
+                      <span>{configuringNativeBg ? 'Configuring permissions...' : 'Allow Background Tracking'}</span>
+                    </Button>
+                  </div>
+                )
+              ) : (
+                <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-3 font-medium">
+                  Keep this page visible and your screen on. Browser GPS can stop during calls, app switching, screen lock, or app closure.
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -2402,46 +2810,50 @@ export default function DriverLiveTrackingPage() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-gray-600 dark:text-gray-400 flex items-center gap-1.5">
                     <Clock className="h-4 w-4 text-emerald-600" />
-                    Select Shift
+                    {isDualShiftDriver ? 'Select Trip Shift' : 'Assigned Shift'}
                   </label>
 
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedShift('Morning')}
-                      className={`flex items-center justify-center gap-1.5 p-3 rounded-xl font-medium text-xs sm:text-sm border ${selectedShift === 'Morning'
-                          ? 'bg-amber-500 text-white border-amber-500 font-semibold'
-                          : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
-                        }`}
+                  {isDualShiftDriver ? (
+                    <Select
+                      value={selectedShift === 'Evening' ? 'Evening' : 'Morning'}
+                      onValueChange={(value) => setSelectedShift(value as 'Morning' | 'Evening')}
                     >
-                      <Sun className="h-4 w-4 shrink-0" />
-                      <span>Morning</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setSelectedShift('Evening')}
-                      className={`flex items-center justify-center gap-1.5 p-3 rounded-xl font-medium text-xs sm:text-sm border ${selectedShift === 'Evening'
-                          ? 'bg-indigo-600 text-white border-indigo-600 font-semibold'
-                          : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
-                        }`}
-                    >
-                      <Moon className="h-4 w-4 shrink-0" />
-                      <span>Evening</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setSelectedShift('Both')}
-                      className={`flex items-center justify-center gap-1.5 p-3 rounded-xl font-medium text-xs sm:text-sm border ${selectedShift === 'Both'
-                          ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
-                          : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
-                        }`}
-                    >
-                      <Users className="h-4 w-4 shrink-0" />
-                      <span>Both</span>
-                    </button>
-                  </div>
+                      <SelectTrigger
+                        aria-label="Select trip shift"
+                        className="w-full h-10 bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium text-gray-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      >
+                        <SelectValue placeholder="Choose shift" />
+                      </SelectTrigger>
+                      <SelectContent className="z-[10002] bg-white dark:bg-zinc-900 border-gray-200 dark:border-zinc-800 rounded-xl">
+                        <SelectItem value="Morning" className="text-sm cursor-pointer">
+                          <span className="flex items-center gap-2">
+                            <Sun className="h-4 w-4 text-amber-500" />
+                            Morning Shift
+                          </span>
+                        </SelectItem>
+                        <SelectItem value="Evening" className="text-sm cursor-pointer">
+                          <span className="flex items-center gap-2">
+                            <Moon className="h-4 w-4 text-indigo-500" />
+                            Evening Shift
+                          </span>
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <div className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-semibold text-gray-900 dark:text-white flex items-center justify-between">
+                      <span className="flex items-center gap-2">
+                        {assignedDriverShift === 'Evening' ? (
+                          <Moon className="h-4 w-4 text-indigo-500" />
+                        ) : (
+                          <Sun className="h-4 w-4 text-amber-500" />
+                        )}
+                        {assignedDriverShift ? `${assignedDriverShift} Shift` : (driverData?.shift || busData?.shift || 'Morning Shift')}
+                      </span>
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                        Assigned
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* ACTION BUTTONS */}

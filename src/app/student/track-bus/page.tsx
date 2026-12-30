@@ -35,7 +35,7 @@ import {
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const LiveTrackingBusMap = dynamic(() => import("@/components/maps/LiveTrackingBusMap"), {
   ssr: false,
@@ -124,9 +124,18 @@ function TrackBusLive() {
 
   const [showManualLocation, setShowManualLocation] = useState(false);
   const [isFullScreenMap, setIsFullScreenMap] = useState(false);
+  const [isOverlayMounted, setIsOverlayMounted] = useState(false);
   const [showQrCode, setShowQrCode] = useState(false); // Show student's QR code
   const [studentMapTheme, setStudentMapTheme] = useState<'light' | 'dark'>('dark');
   const [showHowItWorks, setShowHowItWorks] = useState(true);
+
+  const mapSlotRef = useRef<HTMLDivElement | null>(null);
+  const mapShellRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
+  const prevFullscreenRef = useRef(false);
 
   // Keep screen awake ONLY when actively tracking a live trip, waiting, or in full-screen map mode
   useScreenWakeLock(tripActive || isWaiting || isFullScreenMap);
@@ -141,18 +150,137 @@ function TrackBusLive() {
   const autoOpenedFullscreenRef = useRef(false);
   const fullscreenHistoryPushedRef = useRef(false);
 
-  // Auto-open full-screen once when an active trip is detected; exit when trip ends
+  const isInitialLoading = loading || (dataLoading && !busData);
+
+  // Auto-open full-screen once when an active trip is detected, after the card
+  // settles & paints so the transition feels intentional and fluid.
   useEffect(() => {
+    if (isInitialLoading || !busData) return;
+
     if (tripActive && !autoOpenedFullscreenRef.current) {
-      autoOpenedFullscreenRef.current = true;
-      setIsFullScreenMap(true);
-    } else if (!tripActive) {
+      const timer = window.setTimeout(() => {
+        if (!autoOpenedFullscreenRef.current) {
+          autoOpenedFullscreenRef.current = true;
+          setIsOverlayMounted(true);
+          setIsFullScreenMap(true);
+        }
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (!tripActive) {
       autoOpenedFullscreenRef.current = false;
       if (isFullScreenMap) {
         setIsFullScreenMap(false);
       }
     }
-  }, [tripActive, isFullScreenMap]);
+  }, [tripActive, isFullScreenMap, isInitialLoading, busData]);
+
+  const handleToggleFullScreen = useCallback(() => {
+    setIsFullScreenMap((prev) => {
+      const next = !prev;
+      if (next) setIsOverlayMounted(true);
+      return next;
+    });
+  }, []);
+
+  // Compositor-only GPU transform + opacity transition (zero clip-path, zero layout shift).
+  // Double-rAF on enter lets MapLibre finish its single WebGL resize BEFORE the visible
+  // slide + fade starts, keeping every visible frame locked at 60/120fps.
+  useLayoutEffect(() => {
+    const shell = mapShellRef.current;
+    const backdrop = backdropRef.current;
+    const wasFullScreen = prevFullscreenRef.current;
+    prevFullscreenRef.current = isFullScreenMap;
+
+    if (!shell || wasFullScreen === isFullScreenMap) return;
+
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    if (raf2Ref.current !== null) cancelAnimationFrame(raf2Ref.current);
+    if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (isFullScreenMap) {
+      setIsOverlayMounted(true);
+      if (prefersReducedMotion) {
+        shell.style.transition = '';
+        shell.style.transform = '';
+        shell.style.opacity = '1';
+        if (backdrop) backdrop.style.opacity = '1';
+        window.dispatchEvent(new Event('resize'));
+        return;
+      }
+
+      // Stage hidden start state synchronously before paint (while WebGL resizes once)
+      shell.style.transition = 'none';
+      shell.style.transform = 'translate3d(0, 22px, 0) scale(0.965)';
+      shell.style.opacity = '0';
+      if (backdrop) {
+        backdrop.style.transition = 'none';
+        backdrop.style.opacity = '0';
+      }
+
+      rafRef.current = requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+        raf2Ref.current = requestAnimationFrame(() => {
+          shell.style.transition =
+            'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+          shell.style.transform = 'translate3d(0, 0, 0) scale(1)';
+          shell.style.opacity = '1';
+          if (backdrop) {
+            backdrop.style.transition = 'opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+            backdrop.style.opacity = '1';
+          }
+        });
+      });
+    } else {
+      if (prefersReducedMotion) {
+        setIsOverlayMounted(false);
+        shell.style.transition = '';
+        shell.style.transform = '';
+        shell.style.opacity = '1';
+        if (backdrop) backdrop.style.opacity = '0';
+        window.dispatchEvent(new Event('resize'));
+        return;
+      }
+
+      // Fast, clean GPU fade + subtle drop out of fullscreen
+      shell.style.transition =
+        'transform 200ms cubic-bezier(0.4, 0, 1, 1), opacity 180ms cubic-bezier(0.4, 0, 1, 1)';
+      shell.style.transform = 'translate3d(0, 18px, 0) scale(0.975)';
+      shell.style.opacity = '0';
+      if (backdrop) {
+        backdrop.style.transition = 'opacity 180ms cubic-bezier(0.4, 0, 1, 1)';
+        backdrop.style.opacity = '0';
+      }
+
+      exitTimerRef.current = window.setTimeout(() => {
+        setIsOverlayMounted(false);
+        // Settle the inline card back in smoothly after the single exit resize
+        shell.style.transition = 'none';
+        shell.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        shell.style.opacity = '0';
+        rafRef.current = requestAnimationFrame(() => {
+          window.dispatchEvent(new Event('resize'));
+          raf2Ref.current = requestAnimationFrame(() => {
+            shell.style.transition = 'opacity 180ms ease-out';
+            shell.style.opacity = '1';
+          });
+        });
+      }, 210);
+    }
+  }, [isFullScreenMap]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (raf2Ref.current !== null) cancelAnimationFrame(raf2Ref.current);
+      if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+    };
+  }, []);
 
   // Phone back button exits full-screen instead of leaving the page
   useEffect(() => {
@@ -905,8 +1033,6 @@ function TrackBusLive() {
   };
 
 
-  const isInitialLoading = loading || (dataLoading && !busData);
-
   if (isInitialLoading) {
     return (
       <div className="flex-1 w-full max-w-full min-w-0 flex flex-col bg-[#FFF6F3] dark:bg-[#0a0f1f] text-slate-800 dark:text-white transition-colors duration-200">
@@ -1051,17 +1177,29 @@ function TrackBusLive() {
 
           {/* Optimized Map Layout */}
           <div className="flex flex-col lg:flex-row gap-6">
-            {/* Dimmer for Full Screen Mode */}
-            {isFullScreenMap && (
-              <div className="fixed inset-0 bg-black/80 z-40 transition-opacity duration-200 pointer-events-none" />
-            )}
+            {/* Dimmer for Full Screen Mode (stays mounted during exit fade) */}
+            <div
+              ref={backdropRef}
+              aria-hidden="true"
+              className={`fixed inset-0 bg-black/75 z-[9999] pointer-events-none transition-opacity duration-300 motion-reduce:transition-none ${
+                isOverlayMounted || isFullScreenMap ? 'opacity-100' : 'opacity-0 invisible'
+              }`}
+            />
 
-            {/* Map Section */}
-            <div className={`transition-all duration-300 ${isFullScreenMap ? "fixed inset-0 z-[10000] p-0" : "flex-1"}`}>
-              <div className={`relative overflow-hidden shadow-xl ring-1 ring-black/5 dark:ring-white/10 transition-all duration-300 ${isFullScreenMap
-                ? "h-[100dvh] w-screen rounded-none"
-                : "h-[420px] md:h-[550px] lg:h-full rounded-3xl md:rounded-[2rem]"
-                }`}>
+            {/* Reserved inline card slot prevents layout shift behind the fullscreen overlay */}
+            <div
+              ref={mapSlotRef}
+              className="relative flex-1 min-h-[420px] md:min-h-[550px] lg:min-h-0"
+            >
+              <div
+                ref={mapShellRef}
+                style={{ willChange: isOverlayMounted || isFullScreenMap ? 'transform, opacity' : undefined }}
+                className={
+                  isOverlayMounted || isFullScreenMap
+                    ? "fixed inset-0 z-[10000] h-[100dvh] w-screen overflow-hidden rounded-none shadow-2xl"
+                    : "relative h-[420px] md:h-[550px] lg:h-full w-full overflow-hidden rounded-3xl md:rounded-[2rem] shadow-xl ring-1 ring-black/5 dark:ring-white/10"
+                }
+              >
                 <LiveTrackingBusMap
                   busId={targetBusId}
                   busNumber={busData?.busNumber || busData?.bus_number || targetBusId}
@@ -1071,7 +1209,7 @@ function TrackBusLive() {
                   statusUnknown={tripActive === null}
                   lastFixLabel={busLocation && !hasFreshFix && fixTime > 0 ? new Date(fixTime).toLocaleTimeString() : undefined}
                   isFullScreen={isFullScreenMap}
-                  onToggleFullScreen={() => setIsFullScreenMap(!isFullScreenMap)}
+                  onToggleFullScreen={handleToggleFullScreen}
                   showStatsOnMobile={isFullScreenMap}
                   studentLocation={studentLocation}
                   onShowQrCode={() => setShowQrCode(true)}

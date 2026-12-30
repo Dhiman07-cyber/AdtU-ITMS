@@ -1,5 +1,6 @@
 import { getSupabaseServer } from '@/lib/supabase-server';
 import { getBusIdVariations, normalizeBusId } from '@/lib/utils';
+import { normalizeShift } from '@/lib/utils/shift-utils';
 
 type BusRow = { id: string; bus_number?: string | null; route_id?: string | null; route_name?: string | null; status?: string | null };
 
@@ -24,7 +25,11 @@ export interface TripPreflightResult {
  *   - buses: bus existence, status, route assignment
  *   - active_trips: current lock + conflict detection
  */
-export async function tripStartPreflight(driverId: string, busId: string): Promise<TripPreflightResult> {
+export async function tripStartPreflight(
+  driverId: string,
+  busId: string,
+  requestedShift?: string,
+): Promise<TripPreflightResult> {
   const supabase = getSupabaseServer();
   const busVariations = getBusIdVariations(busId);
 
@@ -57,7 +62,7 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
     busPromise,
     tripPromise,
     supabase.from('active_trips').select('trip_id, bus_id, expires_at').eq('driver_id', driverId).eq('status', 'active').limit(1).maybeSingle(),
-    supabase.from('driver_profiles').select('uid, bus_id, assigned_bus_id, status, is_reserved').eq('uid', driverId).maybeSingle(),
+    supabase.from('driver_profiles').select('uid, bus_id, assigned_bus_id, status, is_reserved, shift').eq('uid', driverId).maybeSingle(),
   ]);
 
   if (busResult.error || tripResult.error || driverTripResult?.error || driverProfileResult?.error) {
@@ -96,6 +101,27 @@ export async function tripStartPreflight(driverId: string, busId: string): Promi
     return {
       authorized: false,
       reason: `You are assigned to bus ${driverBusId}, but attempting to start a trip on bus ${busId}`,
+      errorCode: 'DRIVER_NOT_AUTHORIZED',
+      busData,
+      conflict: false,
+    };
+  }
+
+  // Enforce assigned driver shift when strictly single-shift (Morning or Evening).
+  // Drivers assigned to 'Both' (or 'Morning & Evening') may start Morning or Evening trips;
+  // reserved/relief drivers may cover any shift.
+  const driverAssignedShift = normalizeShift((driverProfile as { shift?: string | null }).shift);
+  const requestedNormalizedShift = requestedShift ? normalizeShift(requestedShift) : null;
+  if (
+    requestedNormalizedShift &&
+    driverAssignedShift &&
+    driverAssignedShift !== 'Both' &&
+    !driverProfile.is_reserved &&
+    requestedNormalizedShift !== driverAssignedShift
+  ) {
+    return {
+      authorized: false,
+      reason: `You are assigned to the ${driverAssignedShift} shift and cannot start a ${requestedNormalizedShift} shift trip.`,
       errorCode: 'DRIVER_NOT_AUTHORIZED',
       busData,
       conflict: false,

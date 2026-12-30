@@ -56,7 +56,7 @@ export function MobileActionFAB({ actions, ariaLabel = "Quick actions menu" }: M
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            className="fixed inset-0 bg-black/50 backdrop-blur-[2px] z-40 pointer-events-auto"
+            className="fixed inset-0 bg-slate-900/30 dark:bg-black/50 backdrop-blur-[2px] z-40 pointer-events-auto"
             onClick={() => setIsOpen(false)}
             aria-hidden="true"
           />
@@ -101,7 +101,7 @@ export function MobileActionFAB({ actions, ariaLabel = "Quick actions menu" }: M
                     whileTap={{ scale: 0.97 }}
                     className="focus:outline-none w-full flex justify-end cursor-pointer pointer-events-auto will-change-transform"
                   >
-                    <div className="flex items-center gap-2.5 w-[215px] py-2 px-3 rounded-full bg-slate-900/95 border border-slate-700/80 shadow-2xl backdrop-blur-md text-white hover:bg-slate-800 transition-colors select-none">
+                    <div className="flex items-center gap-2.5 w-[215px] py-2 px-3 rounded-full bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700/80 shadow-lg dark:shadow-2xl backdrop-blur-md text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors select-none">
                       <div className={cn(
                         "w-8 h-8 rounded-full flex items-center justify-center shadow-md shrink-0",
                         action.color || "bg-blue-600 text-white"
@@ -125,10 +125,10 @@ export function MobileActionFAB({ actions, ariaLabel = "Quick actions menu" }: M
           aria-expanded={isOpen}
           whileTap={{ scale: 0.92 }}
           className={cn(
-            "w-[52px] h-[52px] rounded-full flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition-all duration-200 focus:outline-none cursor-pointer pointer-events-auto",
+            "w-[52px] h-[52px] rounded-full flex items-center justify-center transition-all duration-200 focus:outline-none cursor-pointer pointer-events-auto",
             isOpen
-              ? "bg-rose-600 text-white rotate-90 shadow-rose-600/30"
-              : "bg-blue-600 text-white hover:bg-blue-500 shadow-blue-600/30 ring-2 ring-white/20"
+              ? "bg-rose-600 text-white rotate-90 shadow-[0_8px_24px_rgba(225,29,72,0.3)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] ring-2 ring-rose-200 dark:ring-white/20"
+              : "bg-blue-600 text-white hover:bg-blue-700 dark:hover:bg-blue-500 shadow-[0_8px_24px_rgba(37,99,235,0.35)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] ring-2 ring-white/90 dark:ring-white/20"
           )}
         >
           {isOpen ? (

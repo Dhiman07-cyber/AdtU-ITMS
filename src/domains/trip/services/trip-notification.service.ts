@@ -35,7 +35,7 @@ export async function processTripNotifications(target?: {
     try {
       const outcome = await notifyRoute({
         routeId: job.route_id,
-        routeName: target?.routeName || 'your route',
+        routeName: target?.routeName || job.route_id || 'your route',
         tripId: job.trip_id,
         busId: job.bus_id,
         shift: job.shift,

@@ -3060,7 +3060,7 @@ AS $function$
     FROM public.student_profiles s JOIN public.fcm_tokens f ON f.user_id=s.uid
     WHERE s.bus_id IN (p_bus_id, CASE WHEN left(p_bus_id,4)='bus_' THEN substring(p_bus_id FROM 5) ELSE 'bus_'||p_bus_id END)
       AND (LOWER(TRIM(s.status))='active' OR s.status IS NULL) AND (f.valid IS NOT FALSE)
-      AND (LOWER(TRIM(s.shift))=LOWER(TRIM(p_shift)) OR (LOWER(TRIM(p_shift))='both' AND LOWER(TRIM(s.shift)) IN ('morning', 'evening')))
+      AND (LOWER(TRIM(s.shift))=LOWER(TRIM(p_shift)) OR LOWER(TRIM(s.shift))='both' OR (LOWER(TRIM(p_shift))='both' AND LOWER(TRIM(s.shift)) IN ('morning', 'evening', 'both')))
 $function$;
 
 CREATE OR REPLACE FUNCTION public.guard_academic_policy_revision_mutation()

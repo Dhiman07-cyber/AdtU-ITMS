@@ -638,23 +638,22 @@ export default function InlineQRDisplay({
                           <QRCodeCanvas
                             value={secureToken}
                             size={195}
-                            level="M"
+                            level="H"
                             includeMargin={false}
                             imageSettings={{
-                              src: safeImageSrc(profilePhotoUrl, "/icons/icon-192x192.png"),
-                              height: 40,
-                              width: 40,
+                              src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1' fill='%23ffffff'/%3E%3C/svg%3E",
+                              height: 46,
+                              width: 46,
                               excavate: true,
-                              crossOrigin: "anonymous",
                             }}
                           />
                           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                            <div className="w-[42px] h-[42px] rounded-full overflow-hidden border-2 border-white shadow bg-white flex items-center justify-center">
+                            <div className="w-[46px] h-[46px] rounded-xl bg-white p-[3px] shadow-xs border border-white flex items-center justify-center">
                               <img
                                 src={safeImageSrc(profilePhotoUrl, "/icons/icon-192x192.png")}
                                 alt="Avatar"
                                 loading="eager"
-                                className="w-full h-full object-cover rounded-full"
+                                className="w-full h-full object-cover rounded-lg"
                               />
                             </div>
                           </div>

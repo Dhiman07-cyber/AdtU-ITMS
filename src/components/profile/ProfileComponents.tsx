@@ -24,9 +24,9 @@ export function InfoRow({ label, value, icon: Icon, valueClassName }: InfoRowPro
     <div className="py-2 border-b border-gray-100 dark:border-gray-800 last:border-0 hover:bg-gray-50/50 dark:hover:bg-gray-800/30 transition-colors">
       <div className="flex items-center gap-1.5 sm:gap-2 mb-1">
         {Icon && <Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-blue-500 dark:text-blue-400" />}
-        <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-muted-foreground">{label}</span>
+        <span className="text-[11px] sm:text-xs font-medium text-muted-foreground">{label}</span>
       </div>
-      <div className={`text-xs sm:text-sm font-semibold text-gray-900 dark:text-gray-100 pl-4 sm:pl-5 ${valueClassName || ''}`}>
+      <div className={`text-xs sm:text-sm font-normal text-gray-900 dark:text-gray-100 pl-4 sm:pl-5 ${valueClassName || ''}`}>
         {value || 'Not provided'}
       </div>
     </div>
@@ -83,11 +83,13 @@ interface QuickStat {
 interface ProfileHeaderCardProps {
   name: string;
   role: string;
+  roleLabel?: string;
   email: string;
   profilePhotoUrl?: string;
   roleBadgeColor?: string;
   bannerClassName?: string;
   bannerOverlayClassName?: string;
+  bannerImageSrc?: string;
   mobileGlowClassName?: string;
   mobileRoleBadgeClassName?: string;
   quickStats?: QuickStat[];
@@ -100,11 +102,13 @@ interface ProfileHeaderCardProps {
 export function ProfileHeaderCard({
   name,
   role,
+  roleLabel,
   email,
   profilePhotoUrl,
   roleBadgeColor = 'bg-blue-600',
   bannerClassName = 'bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600',
   bannerOverlayClassName = 'bg-gradient-to-r from-blue-700/90 via-purple-700/90 to-pink-700/90',
+  bannerImageSrc,
   mobileGlowClassName = 'bg-gradient-to-r from-blue-400/30 via-purple-400/30 to-pink-400/30',
   mobileRoleBadgeClassName = 'bg-purple-600 hover:bg-purple-700',
   quickStats = [],
@@ -113,6 +117,7 @@ export function ProfileHeaderCard({
   employeeId,
   shift,
 }: ProfileHeaderCardProps) {
+  const displayRole = roleLabel || (role.charAt(0).toUpperCase() + role.slice(1));
   const initials = name
     .split(' ')
     .map((n) => n[0])
@@ -125,7 +130,14 @@ export function ProfileHeaderCard({
       {/* Mobile Layout */}
       <div className="md:hidden block">
         {/* Banner Gradient - Cover Style */}
-        <div className={`h-24 relative -mx-6 -mt-6 ${bannerClassName}`}>
+        <div className={`h-24 relative -mx-6 -mt-6 overflow-hidden ${bannerClassName}`}>
+          {bannerImageSrc && (
+            <img
+              src={bannerImageSrc}
+              alt="University Campus"
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-45"
+            />
+          )}
           <div className={`absolute inset-0 ${bannerOverlayClassName}`} />
           <div className="absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-white/5" />
         </div>
@@ -152,7 +164,7 @@ export function ProfileHeaderCard({
             {/* Role Badge - Centered below avatar */}
             <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 z-10 w-full flex justify-center">
               <Badge className={`${mobileRoleBadgeClassName} text-white border-2 border-white dark:border-gray-900 shadow-md text-xs font-medium px-3 py-0.5 rounded-full whitespace-nowrap`}>
-                {role.charAt(0).toUpperCase() + role.slice(1)}
+                {displayRole}
               </Badge>
             </div>
           </div>
@@ -188,8 +200,17 @@ export function ProfileHeaderCard({
       </div>
 
       {/* Desktop Layout - Horizontal (Preserved) */}
-      <div className={`hidden md:block relative -m-6 mb-0 ${bannerClassName}`}>
+      <div className={`hidden md:block relative -m-6 mb-0 overflow-hidden ${bannerClassName}`}>
         <div className={`absolute inset-0 ${bannerOverlayClassName}`} />
+        {bannerImageSrc && (
+          <div className="absolute right-0 top-0 w-96 md:w-[480px] h-full pointer-events-none opacity-35 overflow-hidden [mask-image:linear-gradient(to_left,rgba(0,0,0,1)_0%,rgba(0,0,0,0.6)_45%,transparent_100%)]">
+            <img
+              src={bannerImageSrc}
+              alt="University Campus"
+              className="w-full h-full object-cover object-right"
+            />
+          </div>
+        )}
         <div className="relative p-6 pt-8 flex items-center gap-6">
           {/* Avatar */}
           <div className="relative ml-6">
@@ -219,7 +240,7 @@ export function ProfileHeaderCard({
             <p className="text-base text-white/90 mt-1">{email}</p>
             <div className="flex gap-2 mt-2">
               <Badge className="bg-white/20 text-white border-white/30 backdrop-blur-sm">
-                {role.charAt(0).toUpperCase() + role.slice(1)}
+                {displayRole}
               </Badge>
             </div>
           </div>

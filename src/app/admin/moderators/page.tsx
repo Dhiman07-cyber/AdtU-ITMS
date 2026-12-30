@@ -692,12 +692,6 @@ export default function ModeratorManagementHub() {
                   <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                   <span>Moderator Roster</span>
                 </CardTitle>
-                <Badge
-                  variant="outline"
-                  className="text-[10px] font-mono bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30"
-                >
-                  {filteredModerators.length} Staff
-                </Badge>
               </div>
 
               {/* Search Bar */}
@@ -921,17 +915,6 @@ export default function ModeratorManagementHub() {
                       <h3 className="text-sm font-black text-foreground">
                         {selectedModerator.name || selectedModerator.fullName}
                       </h3>
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "text-[10px] font-semibold px-2 py-0.2 rounded-full",
-                          (selectedModerator.status || "active").toLowerCase() === "active"
-                            ? "bg-emerald-500/10 text-emerald-500 dark:text-emerald-400 border-emerald-500/30"
-                            : "bg-rose-500/10 text-rose-500 dark:text-rose-400 border-rose-500/30"
-                        )}
-                      >
-                        {(selectedModerator.status || "active").toUpperCase()}
-                      </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {selectedModerator.email} • {selectedModerator.phone || "No phone"} •{" "}
@@ -1026,7 +1009,7 @@ export default function ModeratorManagementHub() {
               {/* Presets & Bulk Controls Bar */}
               <div className="px-4 py-2 bg-slate-100/70 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mr-1">
+                  <span className="text-[11px] font-bold text-muted-foreground tracking-wider mr-1">
                     Presets:
                   </span>
                   <button

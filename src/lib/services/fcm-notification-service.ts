@@ -28,10 +28,12 @@ export function formatDisplayRouteName(routeName?: string, routeId?: string): st
 }
 
 function resolveNotificationLink(pathOrUrl: string): string {
-  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
-  const base = (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '');
-  if (!base) return pathOrUrl;
   const normalizedPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  if (/^https:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  const base = (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '');
+  // Firebase FCM webpush.fcmOptions.link rejects non-HTTPS absolute URLs (e.g. http://localhost).
+  // Only prepend NEXT_PUBLIC_APP_URL when it is a valid HTTPS origin; otherwise keep a relative path.
+  if (!base || !/^https:\/\//i.test(base)) return normalizedPath;
   return `${base}${normalizedPath}`;
 }
 
@@ -193,8 +195,24 @@ export async function notifyRoute(params: {
           const batchResponse = await messaging.sendEachForMulticast({
             tokens: batch,
             notification: { title, body },
-            data: { type: eventType, eventId: `${tripId}:${eventType}`, routeId, busId, tripId, timestamp: new Date().toISOString() },
-            android: { priority: 'high', notification: { channelId: 'bus_alerts', sound: 'default' } },
+            data: {
+              type: eventType,
+              eventId: `${tripId}:${eventType}`,
+              routeId,
+              routeName: displayRouteName,
+              busId,
+              tripId,
+              ...(shift ? { shift } : {}),
+              timestamp: new Date().toISOString(),
+            },
+            android: {
+              priority: 'high',
+              notification: {
+                channelId: 'bus_alerts',
+                sound: 'default',
+                tag: `trip_${tripId}_${eventType}`,
+              },
+            },
             webpush: {
               headers: { Urgency: 'high' },
               notification: {
@@ -204,6 +222,15 @@ export async function notifyRoute(params: {
                 badge: '/icons/icon-72x72.png',
               },
               fcmOptions: { link },
+            },
+            apns: {
+              headers: { 'apns-priority': '10' },
+              payload: {
+                aps: {
+                  alert: { title, body },
+                  sound: 'default',
+                },
+              },
             },
           }).catch((batchErr: unknown) => {
             console.error('[notifyRoute] FCM multicast batch failed:', batchErr instanceof Error ? batchErr.message : batchErr, logCtx);

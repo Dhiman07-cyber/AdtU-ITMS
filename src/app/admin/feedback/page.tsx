@@ -530,7 +530,7 @@ export default function AdminFeedbackPage() {
                                         <div className="flex items-center gap-3">
                                             {/* Avatar */}
                                             <div className="relative">
-                                                <div className="h-12 w-12 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden border-2 border-white dark:border-gray-600 shadow-sm">
+                                                <div className="h-12 w-12 rounded-full bg-blue-600 flex items-center justify-center overflow-hidden border-2 border-white dark:border-gray-600 shadow-sm">
                                                     {item.profile_url ? (
                                                         <Image
                                                             src={item.profile_url}
@@ -566,47 +566,38 @@ export default function AdminFeedbackPage() {
 
                                         {/* Role Badge */}
                                         <Badge
-                                            className={`text-[9px] font-bold px-2 py-1 border-0 flex items-center justify-center text-center ${item.role === 'student'
-                                                ? 'bg-emerald-600 dark:bg-emerald-500 text-white'
-                                                : 'bg-amber-500 text-white'
+                                            className={`text-xs font-medium px-2.5 py-0.5 border-0 rounded-full shrink-0 ${item.role === 'student'
+                                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                                : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
                                                 }`}
                                         >
-                                            <div className="flex flex-col items-center leading-none gap-0.5">
-                                                <span>{item.role === 'student' ? '+ STUDENT' : '+ DRIVER'}</span>
-                                                <span>SUBMISSION</span>
-                                            </div>
+                                            {item.role === 'student' ? 'Student' : 'Driver'}
                                         </Badge>
                                     </div>
 
-                                    {/* Info Row: ID and Email */}
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                                        {/* Enrollment ID for students, Employee ID for drivers */}
-                                        <div className="flex items-center gap-2.5 bg-white dark:bg-[#0d1117] border border-slate-200/80 dark:border-gray-700/50 rounded-xl px-4 py-3">
-                                            {item.role === 'student' && (
-                                                <GraduationCap className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                                    {/* Compact Metadata Line */}
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-3">
+                                        <span className="inline-flex items-center gap-1.5 font-mono">
+                                            {item.role === 'student' ? (
+                                                <GraduationCap className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                            ) : (
+                                                <Truck className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                                             )}
-                                            <div>
-                                                <p className="text-[10px] text-slate-500 uppercase tracking-wider font-medium">
-                                                    {item.role === 'student' ? 'ENROLLMENT ID' : 'EMPLOYEE ID'}
-                                                </p>
-                                                <p className="text-sm text-slate-900 dark:text-white font-mono font-medium">{item.user_id}</p>
-                                            </div>
-                                        </div>
-
-                                        {/* Email */}
-                                        <div className="flex items-center gap-2.5 bg-white dark:bg-[#0d1117] border border-slate-200/80 dark:border-gray-700/50 rounded-xl px-4 py-3">
-                                            <Mail className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                                            <div>
-                                                <p className="text-[10px] text-slate-500 uppercase tracking-wider font-medium">REGISTERED EMAIL</p>
-                                                <p className="text-sm text-slate-900 dark:text-white font-medium truncate">{item.email}</p>
-                                            </div>
-                                        </div>
+                                            {item.user_id}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1.5 truncate max-w-full">
+                                            <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                            <span className="truncate">{item.email}</span>
+                                        </span>
                                     </div>
 
-                                    {/* Message Preview */}
-                                    <div className="mb-4">
-                                        <p className="text-sm text-slate-600 dark:text-gray-400 leading-relaxed italic break-all line-clamp-2">
-                                            "{truncateMessage(item.message)}"
+                                    {/* Actual Message Preview */}
+                                    <div className="mb-4 rounded-xl bg-white dark:bg-[#0d1117] border border-slate-200/80 dark:border-gray-700/60 px-4 py-3">
+                                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                            Message
+                                        </p>
+                                        <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed break-words line-clamp-3">
+                                            {truncateMessage(item.message)}
                                         </p>
                                     </div>
 
@@ -641,14 +632,12 @@ export default function AdminFeedbackPage() {
             {/* View Feedback Modal */}
             <Dialog open={viewModalOpen} onOpenChange={setViewModalOpen}>
                 <DialogContent
+                    overlayClassName="z-[10000]"
                     onWheel={(e) => e.stopPropagation()}
-                    className="max-w-[95vw] md:max-h-[95vh] sm:max-w-lg h-[90vh] sm:h-auto p-0 gap-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0A0C10] border-slate-200 dark:border-gray-800 shadow-2xl flex flex-col mt-4 md:mt-4"
+                    className="z-[10001] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-lg max-h-[88dvh] p-0 gap-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0A0C10] border border-slate-200 dark:border-gray-800 shadow-2xl flex flex-col"
                 >
                     {selectedFeedback && (
                         <>
-                            {/* Top Accent Line */}
-                            <div className={`h-1 w-full ${selectedFeedback.role === 'student' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-
                             {/* Header Section */}
                             <div className="px-6 pt-6 pb-2 relative">
                                 <div className="flex items-start gap-5">
@@ -683,9 +672,9 @@ export default function AdminFeedbackPage() {
                                         </DialogDescription>
 
                                         <div className="flex flex-wrap items-center gap-3">
-                                            <Badge className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border-0 uppercase tracking-wide ${selectedFeedback.role === 'student'
-                                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500 dark:text-black'
-                                                : 'bg-amber-100 text-amber-800 dark:bg-amber-500 dark:text-black'
+                                            <Badge className={`px-2.5 py-0.5 rounded-full text-xs font-medium border-0 ${selectedFeedback.role === 'student'
+                                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                                : 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
                                                 }`}>
                                                 {selectedFeedback.role === 'student' ? 'Student' : 'Driver'}
                                             </Badge>
@@ -765,29 +754,30 @@ export default function AdminFeedbackPage() {
 
             <Dialog open={forwardModalOpen} onOpenChange={setForwardModalOpen}>
                 <DialogContent
-                    className="max-w-[95vw] sm:max-w-md h-[75vh] sm:h-auto p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0d1117] border-slate-200 dark:border-gray-800 shadow-2xl flex flex-col mt-2 md:mt-2"
+                    overlayClassName="z-[10000]"
+                    className="z-[10001] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-md max-h-[85dvh] p-0 gap-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0d1117] border border-slate-200 dark:border-gray-800 shadow-2xl flex flex-col"
                 >
-                    <DialogHeader className="px-5 sm:px-6 pt-5 pb-3 border-b border-slate-200 dark:border-gray-800 bg-blue-50/70 dark:bg-gradient-to-br dark:from-blue-500/10 dark:to-transparent">
-                        <div className="flex items-center gap-3">
-                            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
-                                <Bell className="h-5 w-5 text-white" />
+                    <DialogHeader className="px-5 sm:px-6 pt-5 pb-4 border-b border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-[#11161f] text-left">
+                        <div className="flex items-center gap-3 pr-6">
+                            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-200/70 dark:bg-blue-500/15 dark:text-blue-400 dark:border-blue-500/30 flex items-center justify-center shrink-0">
+                                <Bell className="h-5 w-5" />
                             </div>
-                            <div>
-                                <DialogTitle className="text-base font-bold text-slate-900 dark:text-white">Send Notification</DialogTitle>
-                                <DialogDescription className="text-xs text-slate-500 dark:text-gray-400">
-                                    Notify Moderators and Drivers about this feedback
+                            <div className="text-left min-w-0">
+                                <DialogTitle className="text-base font-semibold text-slate-900 dark:text-white text-left">Send notification</DialogTitle>
+                                <DialogDescription className="text-xs text-slate-500 dark:text-slate-400 text-left mt-0.5">
+                                    Notify moderators and drivers about this feedback
                                 </DialogDescription>
                             </div>
                         </div>
                     </DialogHeader>
 
                     <div
-                        className="px-5 sm:px-6 py-6 sm:py-4 space-y-6 sm:space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar overscroll-contain touch-pan-y"
+                        className="px-5 sm:px-6 py-5 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar overscroll-contain touch-pan-y"
                     >
-                        {/* Recipient Selection (Premium ComboBox) */}
-                        <div className="space-y-3">
-                            <Label className="text-xs font-semibold text-slate-600 dark:text-gray-400 uppercase tracking-wider">
-                                Select Recipients
+                        {/* Recipient Selection (ComboBox) */}
+                        <div className="space-y-2">
+                            <Label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Select recipients
                             </Label>
 
                             <Popover open={openCombobox} onOpenChange={setOpenCombobox}>
@@ -840,7 +830,7 @@ export default function AdminFeedbackPage() {
                                                 </div>
                                             </CommandEmpty>
 
-                                            <CommandGroup heading={<span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-500/80 uppercase tracking-widest px-2 mb-2 block">Moderators</span>}>
+                                            <CommandGroup heading={<span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 px-2 mb-1 block">Moderators</span>}>
                                                 {moderators.map((mod) => (
                                                     <CommandItem
                                                         key={mod.id}
@@ -872,7 +862,7 @@ export default function AdminFeedbackPage() {
 
                                             <div className="h-px bg-slate-200 dark:bg-slate-800/50 my-2 mx-2" />
 
-                                            <CommandGroup heading={<span className="text-[10px] font-bold text-amber-600 dark:text-amber-500/80 uppercase tracking-widest px-2 mb-2 block">Drivers</span>}>
+                                            <CommandGroup heading={<span className="text-[11px] font-medium text-amber-600 dark:text-amber-400 px-2 mb-1 block">Drivers</span>}>
                                                 {drivers.map((driver) => (
                                                     <CommandItem
                                                         key={driver.id}
@@ -908,9 +898,9 @@ export default function AdminFeedbackPage() {
                         </div>
 
                         {/* Admin Message */}
-                        <div className="space-y-3">
-                            <Label className="text-xs font-semibold text-slate-600 dark:text-gray-400 uppercase tracking-wider">
-                                Your Message (Optional)
+                        <div className="space-y-2">
+                            <Label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                Your message (optional)
                             </Label>
                             <Textarea
                                 value={adminMessage}
@@ -937,9 +927,9 @@ export default function AdminFeedbackPage() {
                             <Button
                                 onClick={handleSendForward}
                                 disabled={sendingForward || selectedRecipients.length === 0}
-                                className={`flex-1 h-11 text-sm rounded-xl shadow-lg transition-all font-bold ${forwardingFeedback?.forwarded
+                                className={`flex-1 h-11 text-sm rounded-xl transition-colors font-medium ${forwardingFeedback?.forwarded
                                     ? 'bg-amber-500 text-black hover:bg-amber-500 opacity-100 cursor-default'
-                                    : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-blue-500/20'}`}
+                                    : 'bg-blue-600 hover:bg-blue-700 text-white disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 disabled:opacity-100'}`}
                             >
                                 {sendingForward ? (
                                     <>

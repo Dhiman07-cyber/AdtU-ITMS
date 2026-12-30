@@ -161,21 +161,21 @@ export default function StudentRoster({
     <div className="h-full flex flex-col min-h-0 overflow-hidden">
       {/* Filters - All in one line */}
       <div className="p-2.5 sm:p-3 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 w-full">
           {/* Search - Maximize width */}
           <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-400 pointer-events-none" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search students..."
-              className="pl-8 h-8 text-xs bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 w-full"
+              className="pl-8 h-9 sm:h-8 text-xs bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 w-full rounded-lg focus-visible:ring-1 focus-visible:ring-blue-500/40 focus-visible:border-blue-500 focus-visible:outline-none shadow-xs"
             />
           </div>
 
           {/* Stop Filter Dropdown - Compact */}
           <Select value={stopFilter} onValueChange={setStopFilter}>
-            <SelectTrigger className="h-8 w-[110px] sm:w-[130px] shrink-0 text-xs bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-foreground font-medium shadow-xs rounded-lg px-2.5">
+            <SelectTrigger className="h-9 sm:h-8 w-[124px] sm:w-[140px] shrink-0 text-xs bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-foreground font-medium shadow-xs rounded-lg px-2.5 focus:ring-1 focus:ring-blue-500/40 focus:border-blue-500 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500/40 focus-visible:border-blue-500">
               <SelectValue placeholder="All Stops" />
             </SelectTrigger>
             <SelectContent align="end" className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xl max-h-60 rounded-xl">

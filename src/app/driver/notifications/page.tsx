@@ -2,15 +2,17 @@
 
 import NotificationCardV2 from "@/components/NotificationCardV2";
 import NotificationFormV2 from "@/components/NotificationFormV2";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/auth-context";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useToast } from "@/contexts/toast-context";
-import { Bell,MapPin,MapPinOff,Megaphone,Plus,RefreshCw,Zap } from "lucide-react";
-import { useRouter } from 'next/navigation';
-import { useEffect,useMemo,useRef,useState } from "react";
+import { Bell, MapPin, MapPinOff, Megaphone, Plus, RefreshCw } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+type DriverTabType = "notifications" | "notice" | "pickup" | "dropoff";
 
 export default function DriverNotificationsPage() {
   const router = useRouter();
@@ -19,13 +21,11 @@ export default function DriverNotificationsPage() {
 
   const {
     notifications: allNotifications,
-    unreadCount,
     loading,
     markAsRead,
     markAllAsRead,
-    refresh
+    refresh,
   } = useNotifications();
-
 
   const markedRef = useRef<Set<string>>(new Set());
 
@@ -34,56 +34,77 @@ export default function DriverNotificationsPage() {
     if (loading || !currentUser) return;
 
     const unreadIds = allNotifications
-      .filter(n =>
-        !n.isRead &&
-        !n.isDeletedGlobally &&
-        n.sender.userId !== currentUser.uid &&
-        !markedRef.current.has(n.id)
+      .filter(
+        (n) =>
+          !n.isRead &&
+          !n.isDeletedGlobally &&
+          n.sender.userId !== currentUser.uid &&
+          !markedRef.current.has(n.id)
       )
-      .map(n => n.id);
+      .map((n) => n.id);
 
     if (unreadIds.length === 0) return;
 
-    unreadIds.forEach(id => markedRef.current.add(id));
+    unreadIds.forEach((id) => markedRef.current.add(id));
     void markAllAsRead(unreadIds).catch((err) => {
-      console.error('Error auto-marking notifications as read:', err);
+      console.error("Error auto-marking notifications as read:", err);
     });
   }, [loading, allNotifications, currentUser, markAllAsRead]);
 
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [activeSection, setActiveSection] = useState<'notifications' | 'notice' | 'pickup' | 'dropoff'>('notifications');
+  const [activeSection, setActiveSection] = useState<DriverTabType>("notifications");
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
     markedRef.current.clear();
     refresh();
-    addToast('Notifications refreshed', 'success');
+    addToast("Notifications refreshed", "success");
     setIsRefreshing(false);
   };
 
-  // Filter notifications by type for tabs
+  // Filter notifications by type for the 4 driver tabs
   const filteredNotifications = useMemo(() => {
-    if (activeSection === 'notifications') return allNotifications;
-    // Map internal Tab name to NotificationType
-    const sectionToType: Record<string, string> = {
-      'notice': 'notice',
-      'pickup': 'pickup',
-      'dropoff': 'dropoff'
-    };
-    return allNotifications.filter((n: any) => n.type === sectionToType[activeSection]);
+    if (activeSection === "notifications") return allNotifications;
+    return allNotifications.filter((n: any) => n.type === activeSection);
   }, [allNotifications, activeSection]);
 
   // Check authorization
   useEffect(() => {
-    if (!authLoading && userData && userData.role !== 'driver') {
+    if (!authLoading && userData && userData.role !== "driver") {
       router.push(`/${userData.role}`);
     }
   }, [userData, router, authLoading]);
 
+  const getTabIcon = (tab: DriverTabType) => {
+    switch (tab) {
+      case "notice":
+        return <Megaphone className="h-5 w-5" />;
+      case "pickup":
+        return <MapPin className="h-5 w-5" />;
+      case "dropoff":
+        return <MapPinOff className="h-5 w-5" />;
+      default:
+        return <Bell className="h-5 w-5" />;
+    }
+  };
+
+  const getEmptyLabel = (tab: DriverTabType) => {
+    switch (tab) {
+      case "notice":
+        return "notice";
+      case "pickup":
+        return "pickup";
+      case "dropoff":
+        return "dropoff";
+      default:
+        return "";
+    }
+  };
+
   if (authLoading && !currentUser) {
     return (
-      <div className="flex-1 min-h-screen p-6 max-w-5xl mx-auto space-y-6 animate-pulse">
+      <div className="min-h-screen p-6 max-w-6xl mx-auto space-y-6 animate-pulse pt-20">
         <div className="h-10 w-48 bg-slate-200 dark:bg-zinc-800 rounded-md" />
         <div className="h-64 bg-slate-100 dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800" />
       </div>
@@ -91,153 +112,137 @@ export default function DriverNotificationsPage() {
   }
 
   return (
-    <div className="flex-1 bg-gradient-to-br from-gray-50 via-blue-50/30 to-purple-50/30 dark:from-gray-950 dark:via-slate-900 dark:to-gray-950 pb-24 md:pb-12 text-gray-900 dark:text-gray-100 min-h-screen relative overflow-hidden">
-      {/* Static ambient gradient — zero blur filter, zero per-frame animation */}
-      <div
-        className="fixed inset-0 pointer-events-none"
-        style={{
-          background:
-            'radial-gradient(700px circle at 25% 0%, rgba(59,130,246,0.08), transparent 60%), radial-gradient(700px circle at 75% 100%, rgba(139,92,246,0.08), transparent 60%)',
-        }}
-      />
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 md:py-8 space-y-4 sm:space-y-6 relative z-10">
-        {/* Premium Header */}
-        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 p-1">
-          <div className="absolute inset-0 bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 opacity-50 blur-3xl" />
-          <div className="relative bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl rounded-3xl p-4 sm:p-8 md:p-10">
-            <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 sm:gap-6">
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold bg-gradient-to-r from-gray-900 to-gray-600 dark:from-white dark:to-gray-300 bg-clip-text text-transparent">
-                      Notifications
-                    </h1>
-                    <p className="text-[10px] sm:text-xs text-gray-600 dark:text-gray-400 mt-1 uppercase tracking-widest font-black">
-                      Official Broadcast Center
+    <div className="flex-1 w-full max-w-full min-w-0 min-h-screen flex flex-col bg-[#FFF6F3] dark:bg-[#0A0D16] text-slate-800 dark:text-white transition-colors duration-200">
+      <div className="max-w-6xl mx-auto px-3.5 sm:px-6 pt-3 sm:pt-5 pb-20 sm:pb-24 space-y-4 sm:space-y-6 w-full min-w-0">
+        {/* Clean Plain Header (matching student notifications layout with driver blue accents) */}
+        <div className="flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+            <div className="p-2 rounded-xl bg-blue-500/10 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 shrink-0">
+              <Bell className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight leading-tight">
+                Notifications
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-snug pr-1">
+                Manage notices, pickup alerts, and dropoff updates
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-stretch gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              onClick={() => setCreateDialogOpen(true)}
+              className="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg shadow-xs transition-colors active:scale-95 whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>Create</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              aria-label="Refresh notifications"
+              className="h-8 px-3 bg-white dark:bg-[#0c101d] hover:bg-slate-50 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/10 font-semibold text-xs rounded-lg transition-colors active:scale-95 whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 shrink-0 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+              <span>Refresh</span>
+            </Button>
+          </div>
+        </div>
+
+        <Tabs
+          defaultValue="notifications"
+          value={activeSection}
+          onValueChange={(value) => setActiveSection(value as DriverTabType)}
+          className="space-y-4"
+        >
+          {/* Clean 4-Tab Bar (preserving driver's 4 tabs) */}
+          <TabsList className="grid w-full grid-cols-4 gap-1.5 bg-white dark:bg-[#0c101d] border border-slate-200/80 dark:border-white/10 rounded-2xl p-1.5 shadow-sm h-auto">
+            {(
+              [
+                { value: "notifications", label: "All", Icon: Bell },
+                { value: "notice", label: "Notices", Icon: Megaphone },
+                { value: "pickup", label: "Pickup", Icon: MapPin },
+                { value: "dropoff", label: "Dropoff", Icon: MapPinOff },
+              ] as const
+            ).map(({ value, label, Icon }) => (
+              <TabsTrigger
+                key={value}
+                value={value}
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2.5 px-1 sm:px-3 rounded-xl font-semibold text-xs transition-colors duration-200 data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="text-[11px] sm:text-xs">{label}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+
+          <TabsContent value={activeSection} className="space-y-3">
+            {loading && allNotifications.length === 0 ? (
+              <div className="space-y-3 md:space-y-4">
+                {[1, 2, 3].map((i) => (
+                  <Card
+                    key={i}
+                    className="animate-pulse border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-[#0c101d]/80 p-4 rounded-2xl"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-full bg-slate-200 dark:bg-slate-800 shrink-0" />
+                      <div className="space-y-2 flex-1">
+                        <div className="h-4 w-48 bg-slate-200 dark:bg-slate-800 rounded" />
+                        <div className="h-3 w-full bg-slate-100 dark:bg-slate-900 rounded" />
+                      </div>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            ) : filteredNotifications.length === 0 ? (
+              <Card className="border border-slate-200/80 dark:border-white/10 shadow-sm dark:shadow-xl bg-white dark:bg-[#0c101d] rounded-2xl md:rounded-3xl overflow-hidden">
+                <CardContent className="py-14 sm:py-20 text-center space-y-4">
+                  <div className="inline-flex p-4 sm:p-5 bg-blue-50 dark:bg-white/5 rounded-3xl border border-blue-100 dark:border-white/10 shadow-sm">
+                    <div className="text-blue-600 dark:text-blue-400">
+                      {getTabIcon(activeSection)}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      {activeSection === "notifications"
+                        ? "No notifications"
+                        : `No ${getEmptyLabel(activeSection)} notifications`}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                      {activeSection === "notifications"
+                        ? "You're all caught up. Broadcast notices or view alerts here."
+                        : `You'll see ${getEmptyLabel(activeSection)} updates here as soon as they are posted.`}
                     </p>
                   </div>
-
-                  {/* Mobile Create Button - Same row as title */}
-                  <div className="sm:hidden">
-                    <Button
-                      onClick={() => setCreateDialogOpen(true)}
-                      className="h-10 px-4 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white font-black uppercase tracking-wider shadow-lg active:scale-95 transition-all text-[10px] rounded-xl"
-                    >
-                      <Plus className="h-4 w-4 mr-1.5" />
-                      Create
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 sm:gap-3 mt-3 sm:mt-4">
-                  <Badge className="px-3 sm:px-4 py-1.5 sm:py-2 text-[10px] sm:text-xs font-black bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 uppercase tracking-tight">
-                    <Bell className="h-3 w-3 mr-1" />
-                    Driver Access
-                  </Badge>
-                  {unreadCount > 0 && (
-                    <Badge variant="destructive" className="px-3 sm:px-4 py-1.5 sm:py-2 text-[10px] sm:text-xs font-black uppercase tracking-wider animate-pulse">
-                      <Zap className="h-3 w-3 mr-1" />
-                      {unreadCount} New
-                    </Badge>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3 w-full md:w-auto">
-                {/* Desktop Create Button */}
-                <div className="hidden sm:block">
-                  <Button
-                    onClick={() => setCreateDialogOpen(true)}
-                    className="h-12 px-8 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white font-black uppercase tracking-[0.15em] shadow-lg hover:shadow-blue-500/20 active:scale-95 transition-all text-xs rounded-xl"
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="space-y-4 md:space-y-6">
+                {filteredNotifications.map((notification) => (
+                  <div
+                    key={notification.id}
+                    style={{
+                      contentVisibility: "auto",
+                      containIntrinsicSize: "0 80px",
+                    }}
                   >
-                    <Plus className="h-5 w-5 mr-2" />
-                    New Broadcast
-                  </Button>
-                </div>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleRefresh}
-                  disabled={isRefreshing}
-                  className="h-10 sm:h-12 px-5 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-black text-[10px] sm:text-[11px] uppercase tracking-widest rounded-xl transition-all duration-300 active:scale-95 w-full sm:w-auto"
-                >
-                  <RefreshCw className={`mr-2 h-3.5 w-3.5 transition-transform duration-500 ${isRefreshing ? 'animate-spin' : 'rotate-0'}`} />
-                  Refresh
-                </Button>
+                    <NotificationCardV2
+                      notification={notification}
+                      onMarkAsRead={markAsRead}
+                      onRefresh={refresh}
+                    />
+                  </div>
+                ))}
               </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Tab Navigation */}
-        <div className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border border-gray-200/50 dark:border-gray-800/50 rounded-2xl p-1.5 shadow-sm">
-          <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-            {[
-              { id: 'notifications', label: 'All', icon: Bell },
-              { id: 'notice', label: 'Notices', icon: Megaphone },
-              { id: 'pickup', label: 'Pickup', icon: MapPin },
-              { id: 'dropoff', label: 'Dropoff', icon: MapPinOff },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const count = tab.id === 'notifications'
-                ? allNotifications.length
-                : allNotifications.filter(n => n.type === tab.id).length;
-
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveSection(tab.id as any)}
-                  className={`px-3 sm:px-4 py-2.5 rounded-xl font-black transition-all duration-300 flex items-center justify-center gap-2 ${activeSection === tab.id
-                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-md scale-[1.02]'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                >
-                  <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                  <span className="hidden sm:inline text-xs uppercase tracking-widest">{tab.label}</span>
-                  {count > 0 && (
-                    <span className={`text-[10px] ${activeSection === tab.id ? 'opacity-70' : 'text-slate-400'}`}>({count})</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Notifications List */}
-        <div className="space-y-4 md:space-y-6">
-          {loading && allNotifications.length === 0 ? (
-            <div className="space-y-4">
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="h-32 bg-white/40 dark:bg-slate-900/40 rounded-3xl border border-slate-200/50 dark:border-slate-800/50 animate-pulse" />
-              ))}
-            </div>
-          ) : filteredNotifications.length === 0 ? (
-            <Card className="bg-white/50 dark:bg-gray-900/50 border-gray-100 dark:border-gray-800 rounded-3xl py-24 text-center border-dashed">
-              <div className="flex flex-col items-center gap-4">
-                <div className="w-20 h-20 bg-gray-50 dark:bg-gray-800/50 rounded-full flex items-center justify-center border border-gray-100 dark:border-gray-700">
-                  <Bell className="h-8 w-8 text-gray-300 dark:text-gray-600" />
-                </div>
-                <div>
-                  <h3 className="text-xl font-black uppercase tracking-tight text-slate-400">All caught up!</h3>
-                  <p className="text-[11px] md:text-sm text-blue-100 mt-1 md:mt-0.5 font-medium max-w-[180px] md:max-w-none leading-tight">
-                    Stay updated with announcements and alerts
-                  </p>
-                </div>
-              </div>
-            </Card>
-          ) : (
-            filteredNotifications.map((notification) => (
-              <div key={notification.id} style={{ contentVisibility: 'auto', containIntrinsicSize: '0 80px' }}>
-                <NotificationCardV2
-                  notification={notification}
-                  onMarkAsRead={markAsRead}
-                  onRefresh={refresh}
-                />
-              </div>
-            ))
-          )}
-        </div>
+            )}
+          </TabsContent>
+        </Tabs>
 
         {/* Create Notification Form (Self-managed Modal) */}
         <NotificationFormV2

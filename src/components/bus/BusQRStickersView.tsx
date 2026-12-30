@@ -7,6 +7,13 @@ import QRCode from "qrcode";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useToast } from "@/contexts/toast-context";
 import { formatIdForDisplay, cn } from "@/lib/utils";
 import { buildZipBlob, ZipEntry } from "@/lib/zip-builder";
@@ -98,6 +105,7 @@ export default function BusQRStickersView() {
     useApiCollection("drivers");
 
   const [searchTerm, setSearchTerm] = useState("");
+  const [shiftFilter, setShiftFilter] = useState("all");
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -146,6 +154,7 @@ export default function BusQRStickersView() {
           busNumber,
           routeLabel,
           driverName,
+          shift: String(bus.shift || bus.assignedShift || "").toLowerCase().trim(),
         };
       })
       .sort((a, b) =>
@@ -155,15 +164,27 @@ export default function BusQRStickersView() {
 
   const filteredBuses = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return buses;
-    return buses.filter(
-      (b) =>
+    return buses.filter((b) => {
+      if (shiftFilter !== "all") {
+        if (shiftFilter === "morning" && b.shift !== "morning" && b.shift !== "both") {
+          return false;
+        }
+        if (shiftFilter === "evening" && b.shift !== "evening" && b.shift !== "both") {
+          return false;
+        }
+        if (shiftFilter === "both" && b.shift !== "both") {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
         b.displayId.toLowerCase().includes(q) ||
         b.busNumber.toLowerCase().includes(q) ||
         b.routeLabel.toLowerCase().includes(q) ||
         b.driverName.toLowerCase().includes(q)
-    );
-  }, [buses, searchTerm]);
+      );
+    });
+  }, [buses, searchTerm, shiftFilter]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -280,15 +301,28 @@ export default function BusQRStickersView() {
         </div>
       </div>
 
-      {/* Search Bar */}
-      <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-        <Input
-          placeholder="Search by bus ID, number, route, or driver..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          className="pl-9 h-9 text-xs bg-[#F5F7F9] dark:bg-[#12131A] border-[#D0D5DD] dark:border-white/10"
-        />
+      {/* Search Bar & Shift Filter */}
+      <div className="flex items-center gap-2.5 w-full">
+        <div className="relative flex-1 min-w-0">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+          <Input
+            placeholder="Search by bus ID, number, route, or driver..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="pl-9 h-9 text-xs w-full bg-[#F5F7F9] dark:bg-[#12131A] border-[#D0D5DD] dark:border-white/10"
+          />
+        </div>
+        <Select value={shiftFilter} onValueChange={setShiftFilter}>
+          <SelectTrigger className="h-9 w-[132px] sm:w-[150px] shrink-0 text-xs bg-[#F5F7F9] dark:bg-[#12131A] border-[#D0D5DD] dark:border-white/10 text-foreground font-medium rounded-lg">
+            <SelectValue placeholder="All Shifts" />
+          </SelectTrigger>
+          <SelectContent align="end" className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 rounded-xl">
+            <SelectItem value="all" className="text-xs cursor-pointer">All Shifts</SelectItem>
+            <SelectItem value="morning" className="text-xs cursor-pointer">Morning</SelectItem>
+            <SelectItem value="evening" className="text-xs cursor-pointer">Evening</SelectItem>
+            <SelectItem value="both" className="text-xs cursor-pointer">Both</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {/* Bus QR Grid */}

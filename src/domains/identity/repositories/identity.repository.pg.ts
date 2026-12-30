@@ -702,13 +702,21 @@ const MODERATOR_FIELD_MAP: Record<string, string> = {
   uid: 'uid',
   email: 'email',
   fullName: 'full_name',
+  name: 'full_name',
   phone: 'phone',
+  alternatePhone: 'alternate_phone',
+  altPhone: 'alternate_phone',
+  aadharNumber: 'aadhar_number',
+  dob: 'dob',
+  address: 'address',
+  joiningDate: 'joining_date',
   employeeId: 'employee_id',
   teamName: 'team_name',
   status: 'status',
   profilePhotoUrl: 'profile_photo_url',
   role: 'role',
   createdBy: 'created_by',
+  approvedBy: 'approved_by',
   faculty: 'faculty',
   permissions: 'permissions',
   permissionsUpdatedAt: 'permissions_updated_at',
@@ -723,7 +731,24 @@ const MODERATOR_COLUMNS = '*';
 const KNOWN_MODERATOR_FIELDS = new Set(Object.keys(MODERATOR_FIELD_MAP));
 
 const firestoreModeratorToRow = (data: Record<string, any>) => firestoreToRow(data, MODERATOR_FIELD_MAP);
-const rowToFirestoreModerator = (row: Record<string, any>) => rowToFirestore(row, MODERATOR_FIELD_MAP);
+const rowToFirestoreModerator = (row: Record<string, any>) => {
+  const mapped = rowToFirestore(row, MODERATOR_FIELD_MAP);
+  const altPhone = row.alternate_phone ?? row.alt_phone ?? row.altPhone;
+  if (altPhone != null && altPhone !== '') {
+    mapped.altPhone = altPhone;
+    mapped.alternatePhone = altPhone;
+  }
+  const dob = row.dob ?? row.date_of_birth;
+  if (dob != null && dob !== '') mapped.dob = dob;
+  const joiningDate = row.joining_date ?? row.join_date ?? row.joiningDate;
+  if (joiningDate != null && joiningDate !== '') mapped.joiningDate = joiningDate;
+  const approvedBy = row.approved_by ?? row.approvedBy ?? row.created_by ?? row.createdBy;
+  if (approvedBy != null && approvedBy !== '') {
+    mapped.approvedBy = approvedBy;
+    if (!mapped.createdBy) mapped.createdBy = approvedBy;
+  }
+  return mapped;
+};
 
 /** Find a moderator profile by UID */
 export async function pgFindModeratorById(uid: string): Promise<Record<string, any> | null> {

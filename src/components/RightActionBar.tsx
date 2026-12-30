@@ -14,6 +14,7 @@ import {
   Bus,
   Route as RouteIcon,
   PlusCircle,
+  Download,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -100,6 +101,18 @@ export default function RightActionBar() {
         href: `${base}/buses/qr-stickers`,
         colorClass: "text-cyan-400",
       },
+      ...(pathname === `${base}/buses`
+        ? [
+            {
+              id: "export-buses",
+              label: "Export",
+              icon: Download,
+              onClick: () =>
+                window.dispatchEvent(new CustomEvent("itms:buses-export")),
+              colorClass: "text-emerald-400",
+            },
+          ]
+        : []),
     ];
   } else if (isRoutesContext) {
     actions = [
@@ -124,6 +137,18 @@ export default function RightActionBar() {
         href: `${base}/smart-allocation?tab=buses`,
         colorClass: "text-teal-400",
       },
+      ...(pathname === `${base}/routes`
+        ? [
+            {
+              id: "export-routes",
+              label: "Export",
+              icon: Download,
+              onClick: () =>
+                window.dispatchEvent(new CustomEvent("itms:routes-export")),
+              colorClass: "text-emerald-400",
+            },
+          ]
+        : []),
     ];
   } else {
     actions = [

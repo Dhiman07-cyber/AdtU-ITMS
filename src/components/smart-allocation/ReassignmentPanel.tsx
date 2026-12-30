@@ -521,10 +521,11 @@ export default function ReassignmentPanel({
 
   return (
     <Dialog open={true} onOpenChange={onClose}>
-      <DialogContent 
+      <DialogContent
+        overlayClassName="z-[10000]"
         onPointerDownOutside={(e) => e.preventDefault()}
         onInteractOutside={(e) => e.preventDefault()}
-        className="max-w-2xl bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 p-0 shadow-2xl flex flex-col h-[90vh] overflow-hidden sm:max-h-[90vh] mt-5"
+        className="z-[10001] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-2xl bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 p-0 shadow-2xl flex flex-col h-[86dvh] sm:h-[90vh] max-h-[86dvh] sm:max-h-[90vh] overflow-hidden rounded-2xl"
       >
         {/* Header */}
         <DialogHeader className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-50 dark:from-blue-950/30 dark:via-indigo-950/30 dark:to-blue-950/30 flex-shrink-0">
@@ -706,13 +707,13 @@ export default function ReassignmentPanel({
                               {/* Progress Stats */}
                               <div className="grid grid-cols-2 gap-4 mb-3 px-1">
                                 <div>
-                                  <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-zinc-500 font-bold mb-1">Current Load</div>
+                                  <div className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold mb-1">Current load</div>
                                   <div className="text-sm font-medium text-slate-700 dark:text-zinc-300">
                                     {currentPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs">({baseShiftLoad}/{capacity})</span>
                                   </div>
                                 </div>
                                 <div className="text-right">
-                                  <div className="text-[10px] uppercase tracking-wider text-blue-600 dark:text-blue-400 font-bold mb-1">Projected</div>
+                                  <div className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold mb-1">Projected</div>
                                   <div className="text-sm font-bold text-slate-900 dark:text-white">
                                     {projectedPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs font-normal">({projectedShiftLoad}/{capacity})</span>
                                   </div>
@@ -729,7 +730,7 @@ export default function ReassignmentPanel({
 
                               {/* Students List */}
                               <div className="space-y-2">
-                                <div className="text-[10px] uppercase font-bold text-slate-500 dark:text-zinc-500 tracking-widest flex items-center gap-2 pl-1 mb-1">
+                                <div className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 flex items-center gap-2 pl-1 mb-1">
                                   <Users className="w-3 h-3" />
                                   Receiving {addedCount} student{addedCount > 1 ? "s" : ""}
                                 </div>
@@ -934,13 +935,13 @@ export default function ReassignmentPanel({
                             {/* Progress Stats */}
                             <div className="grid grid-cols-2 gap-4 mb-3 px-1">
                               <div>
-                                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-zinc-500 font-bold mb-1">Current Load</div>
+                                <div className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold mb-1">Current load</div>
                                 <div className="text-sm font-medium text-slate-700 dark:text-zinc-300">
                                   {currentPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs">({baseShiftLoad}/{capacity})</span>
                                 </div>
                               </div>
                               <div className="text-right">
-                                <div className="text-[10px] uppercase tracking-wider text-blue-600 dark:text-blue-400 font-bold mb-1">Projected</div>
+                                <div className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold mb-1">Projected</div>
                                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                                   {projectedPercent.toFixed(0)}% <span className="text-slate-500 dark:text-zinc-500 text-xs font-normal">({projectedShiftLoad}/{capacity})</span>
                                 </div>
@@ -974,9 +975,9 @@ export default function ReassignmentPanel({
                                       >
                                         <SelectValue />
                                       </SelectTrigger>
-                                      <SelectContent 
+                                      <SelectContent
                                         onDoubleClick={(e) => e.stopPropagation()}
-                                        className="bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100"
+                                        className="z-[10002] bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100"
                                       >
                                         <SelectItem value="Morning">Morning</SelectItem>
                                         <SelectItem value="Evening">Evening</SelectItem>
@@ -1010,9 +1011,9 @@ export default function ReassignmentPanel({
                                       >
                                         <SelectValue placeholder="Choose a destination stop..." />
                                       </SelectTrigger>
-                                      <SelectContent 
+                                      <SelectContent
                                         onDoubleClick={(e) => e.stopPropagation()}
-                                        className="bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100"
+                                        className="z-[10002] bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100"
                                       >
                                         {busStops.map(stop => (
                                           <SelectItem key={stop.id} value={stop.id} className="focus:bg-slate-100 dark:focus:bg-zinc-800 focus:text-slate-900 dark:focus:text-white cursor-pointer">
@@ -1037,7 +1038,6 @@ export default function ReassignmentPanel({
                                       }));
                                       setActiveStudentId(null);
                                       setBusStopSelections({});
-                                      toast.success(`Assigned to ${bus.busNumber} at ${selectedStop?.name}`);
                                     }}
                                     className="w-full bg-blue-600 hover:bg-blue-700 text-white h-9 shadow-lg shadow-blue-500/10 font-bold text-xs transition-all duration-300"
                                   >
@@ -1057,7 +1057,6 @@ export default function ReassignmentPanel({
                                       }
                                     }));
                                     setActiveStudentId(null);
-                                    toast.success(`Assigned to ${bus.busNumber}`);
                                   }}
                                   className="w-full bg-blue-600 hover:bg-blue-700 text-white h-9 shadow-lg shadow-blue-500/10 font-bold text-xs transition-all duration-300"
                                 >

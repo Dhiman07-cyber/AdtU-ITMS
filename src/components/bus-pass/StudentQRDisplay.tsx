@@ -389,23 +389,22 @@ export default function StudentQRDisplay({
                                                         <QRCodeCanvas
                                                             value={secureToken}
                                                             size={180}
-                                                            level="M"
+                                                            level="H"
                                                             includeMargin={false}
                                                             imageSettings={{
-                                                                src: "/icons/icon-192x192.png",
-                                                                height: 40,
-                                                                width: 40,
+                                                                src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1' fill='%23ffffff'/%3E%3C/svg%3E",
+                                                                height: 46,
+                                                                width: 46,
                                                                 excavate: true,
-                                                                crossOrigin: "anonymous",
                                                             }}
                                                         />
-                                                        {/* Circular Center Image Ring Overlay matching format */}
+                                                        {/* Clean white center box matching QR grid */}
                                                         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                                                            <div className="w-[42px] h-[42px] rounded-full overflow-hidden border-2 border-white shadow-md bg-white flex items-center justify-center">
+                                                            <div className="w-[46px] h-[46px] rounded-xl bg-white p-[3px] shadow-xs border border-white flex items-center justify-center">
                                                                 <img
                                                                     src="/icons/icon-192x192.png"
                                                                     alt="Identity"
-                                                                    className="w-full h-full object-cover rounded-full"
+                                                                    className="w-full h-full object-cover rounded-lg"
                                                                 />
                                                             </div>
                                                         </div>
