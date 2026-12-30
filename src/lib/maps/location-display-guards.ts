@@ -66,6 +66,27 @@ export function haversineMeters(a: { lat: number; lng: number }, b: { lat: numbe
     return R * c;
 }
 
+/**
+ * Returns the formatted distance to the closest active waiting student flag.
+ * Automatically shrinks if a closer student raises a flag.
+ */
+export function getNearestWaitingDistanceLabel(
+    busPos: { lat: number; lng: number } | null | undefined,
+    waitingStudents: Array<{ stop_lat?: number | null; stop_lng?: number | null; status?: string }>
+): string {
+    if (!isValidLatLng(busPos?.lat, busPos?.lng)) return '—';
+    let minMeters = Infinity;
+    for (const s of waitingStudents) {
+        if (s.status === 'boarded') continue;
+        if (isValidLatLng(s.stop_lat, s.stop_lng)) {
+            const d = haversineMeters({ lat: busPos!.lat, lng: busPos!.lng }, { lat: s.stop_lat!, lng: s.stop_lng! });
+            if (d < minMeters) minMeters = d;
+        }
+    }
+    if (!Number.isFinite(minMeters)) return 'No flags';
+    return minMeters < 1000 ? `${Math.round(minMeters)} m` : `${(minMeters / 1000).toFixed(1)} km`;
+}
+
 export function parseIsoMs(ts: string | undefined | null): number {
     if (!ts) return 0;
     const n = Date.parse(ts);

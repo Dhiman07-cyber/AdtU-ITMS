@@ -2,11 +2,24 @@
 
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/auth-context";
-import { Bell, MapPin, X } from "lucide-react";
+import { Bell, MapPin, ShieldCheck, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 const PERM_HANDLED_KEY = "itms_perm_banner_handled";
+const GEO_PERM_GRANTED_KEY = "itms_geo_permission_granted";
+
+function writeGeoGranted(granted: boolean): void {
+  try {
+    if (granted) {
+      localStorage.setItem(GEO_PERM_GRANTED_KEY, "true");
+    } else {
+      localStorage.removeItem(GEO_PERM_GRANTED_KEY);
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 function getHandledStorageKey(uid?: string): string {
   return uid ? `${PERM_HANDLED_KEY}_${uid}` : PERM_HANDLED_KEY;
@@ -59,8 +72,12 @@ export default function FloatingPermissionBanner() {
         const geoPermission = await navigator.permissions.query({
           name: "geolocation" as PermissionName,
         });
+        if (geoPermission.state === "granted") writeGeoGranted(true);
+        if (geoPermission.state === "denied") writeGeoGranted(false);
         setGeoState(geoPermission.state);
         geoPermission.onchange = () => {
+          if (geoPermission.state === "granted") writeGeoGranted(true);
+          if (geoPermission.state === "denied") writeGeoGranted(false);
           setGeoState(geoPermission.state);
         };
       } catch {
@@ -86,6 +103,23 @@ export default function FloatingPermissionBanner() {
     }
   }, [authLoading, currentUser?.uid, checkStatus]);
 
+  const handleDismiss = useCallback(() => {
+    if (currentUser?.uid) {
+      writeHandled(currentUser.uid);
+    }
+    setHandled(true);
+  }, [currentUser?.uid]);
+
+  // Close on Escape key for keyboard accessibility
+  useEffect(() => {
+    if (handled || !checked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !requesting) handleDismiss();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [handled, checked, requesting, handleDismiss]);
+
   // Don't render on public landing / login / legal pages
   const isPublicPage =
     pathname === "/" || pathname === "/login" || pathname?.startsWith("/(marketing)");
@@ -109,11 +143,6 @@ export default function FloatingPermissionBanner() {
     return null;
   }
 
-  const handleDismiss = () => {
-    writeHandled(currentUser.uid);
-    setHandled(true);
-  };
-
   const handleAllow = async () => {
     setRequesting(true);
     try {
@@ -133,8 +162,18 @@ export default function FloatingPermissionBanner() {
       if (needsLocation && "geolocation" in navigator) {
         await new Promise<void>((resolve) => {
           navigator.geolocation.getCurrentPosition(
-            () => resolve(),
-            () => resolve(),
+            () => {
+              writeGeoGranted(true);
+              resolve();
+            },
+            (err) => {
+              if (err.code === err.PERMISSION_DENIED) {
+                writeGeoGranted(false);
+              } else {
+                writeGeoGranted(true);
+              }
+              resolve();
+            },
             { enableHighAccuracy: false, timeout: 8000 }
           );
         });
@@ -147,65 +186,82 @@ export default function FloatingPermissionBanner() {
     }
   };
 
-  const title = isDriver ? "Allow location access" : "Enable bus alerts & location";
+  const title = isDriver ? "Enable Location Access" : "Stay Updated on Your Bus";
   const description = isDriver
-    ? "Used to share your live bus location during trips."
+    ? "Location access is required so students can track your live bus position accurately during active trips."
     : needsNotification && needsLocation
-      ? "Get notified when your bus starts and track nearby stops."
+      ? "Allow notifications and location access to receive trip alerts and see your distance from nearby stops."
       : needsNotification
-        ? "Get notified when your bus starts or ends a trip."
-        : "Used to show your distance from nearby bus stops.";
+        ? "Allow notifications to get instant alerts when your bus starts or ends a trip."
+        : "Allow location access to see your distance from nearby bus stops.";
 
   return (
     <div
       id="floating-permission-banner"
-      role="region"
-      aria-label="App permissions"
-      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-full sm:max-w-sm z-[9990] pointer-events-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="permission-dialog-title"
+      aria-describedby="permission-dialog-desc"
+      className="fixed inset-0 z-[10002] flex items-center justify-center p-4 sm:p-6 bg-slate-950/45 dark:bg-black/65 backdrop-blur-sm overflow-y-auto"
       suppressHydrationWarning
     >
-      <div className="relative rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-lg p-4 text-slate-900 dark:text-zinc-100">
+      <div className="relative w-full max-w-[min(92vw,26rem)] my-auto rounded-3xl bg-white dark:bg-[#111827] border border-amber-200/80 dark:border-amber-500/20 shadow-2xl shadow-slate-900/15 dark:shadow-black/50 overflow-hidden text-slate-900 dark:text-slate-100">
+        {/* Subtle caution-style top accent strip */}
+        <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-orange-400 to-blue-500 dark:from-amber-500 dark:via-orange-500 dark:to-indigo-500" />
+
         <button
           type="button"
           onClick={handleDismiss}
-          className="absolute top-3 right-3 p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+          disabled={requesting}
+          className="absolute top-4 right-4 p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
           aria-label="Dismiss permission prompt"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <div className="flex items-start gap-3 pr-6">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
-            {isDriver ? <MapPin className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+        <div className="p-6 sm:p-7 text-center flex flex-col items-center">
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-400/25 text-amber-600 dark:text-amber-400 shadow-sm">
+            {isDriver ? <MapPin className="h-7 w-7" /> : <Bell className="h-7 w-7" />}
           </div>
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold leading-snug">{title}</h3>
-            <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-              {description}
-            </p>
-          </div>
-        </div>
 
-        <div className="mt-3 flex items-center justify-end gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={handleDismiss}
-            disabled={requesting}
-            className="h-8 px-3 text-xs text-slate-600 dark:text-zinc-300"
+          <h2
+            id="permission-dialog-title"
+            className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white"
           >
-            Not now
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={handleAllow}
-            disabled={requesting}
-            className="h-8 px-3.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white"
+            {title}
+          </h2>
+
+          <p
+            id="permission-dialog-desc"
+            className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-[34ch]"
           >
-            {requesting ? "Requesting..." : "Allow"}
-          </Button>
+            {description}
+          </p>
+
+          <div className="mt-4 w-full rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-500/20 px-3.5 py-2.5 flex items-center justify-center gap-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>You can change this anytime in browser settings</span>
+          </div>
+
+          <div className="mt-6 w-full grid grid-cols-2 gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleDismiss}
+              disabled={requesting}
+              className="h-11 rounded-xl text-sm font-semibold border-slate-200 dark:border-white/15 bg-white dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10 cursor-pointer"
+            >
+              Not Now
+            </Button>
+            <Button
+              type="button"
+              onClick={handleAllow}
+              disabled={requesting}
+              className="h-11 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white shadow-md shadow-blue-600/20 dark:shadow-indigo-600/25 cursor-pointer"
+            >
+              {requesting ? "Requesting..." : "Allow Access"}
+            </Button>
+          </div>
         </div>
       </div>
     </div>

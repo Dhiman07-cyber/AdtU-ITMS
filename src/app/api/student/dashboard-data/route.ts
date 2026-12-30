@@ -257,20 +257,81 @@ export const GET = withSecurity(
                 };
             }
         } else {
-            // Bus is Off-Duty: resolve Primary Driver
+            // Bus is Off-Duty: resolve Primary Driver (shift-aware, then last trip history)
             let primaryDriverUid = bus?.primaryDriverUid || bus?.driverUID || bus?.primary_driver_uid || bus?.driver_uid;
 
-            // Fallback: look up driver_profiles assigned to this bus if buses.primary_driver_uid is unset
             if (!primaryDriverUid && canonicalBusId) {
                 const busVars = getBusIdVariations(canonicalBusId);
-                const { data: assignedDriver } = await supabase
-                    .from('driver_profiles')
-                    .select('uid')
-                    .or(`bus_id.in.(${busVars.join(',')}),assigned_bus_id.in.(${busVars.join(',')})`)
-                    .limit(1)
-                    .maybeSingle();
-                if (assignedDriver?.uid) {
-                    primaryDriverUid = assignedDriver.uid;
+                const queryVars = busVars.length > 0 ? busVars : [canonicalBusId];
+                const normalizedStudentShift = String(studentShift || '').trim().toLowerCase();
+
+                // Query driver_profiles cleanly without fragile .or() string interpolation
+                const [{ data: byBusId }, { data: byAssignedBusId }] = await Promise.all([
+                    supabase
+                        .from('driver_profiles')
+                        .select('uid, shift, status')
+                        .in('bus_id', queryVars),
+                    supabase
+                        .from('driver_profiles')
+                        .select('uid, shift, status')
+                        .in('assigned_bus_id', queryVars),
+                ]);
+
+                const candidateMap = new Map<string, { uid: string; shift: string; status: string }>();
+                for (const row of [...(byBusId || []), ...(byAssignedBusId || [])]) {
+                    if (row?.uid && !candidateMap.has(row.uid)) {
+                        candidateMap.set(row.uid, {
+                            uid: row.uid,
+                            shift: String(row.shift || '').trim().toLowerCase(),
+                            status: String(row.status || '').trim().toLowerCase(),
+                        });
+                    }
+                }
+                const activeCandidates = Array.from(candidateMap.values()).filter(
+                    (d) => d.status !== 'suspended' && d.status !== 'inactive'
+                );
+
+                // 1) Exact shift match (Morning -> Morning, Evening -> Evening)
+                const exactShiftMatches = normalizedStudentShift
+                    ? activeCandidates.filter((d) => d.shift === normalizedStudentShift)
+                    : [];
+                // 2) 'both' shift driver
+                const bothShiftMatches = activeCandidates.filter((d) => d.shift === 'both');
+
+                if (exactShiftMatches.length === 1 && bothShiftMatches.length === 0) {
+                    primaryDriverUid = exactShiftMatches[0].uid;
+                } else if (activeCandidates.length === 1) {
+                    primaryDriverUid = activeCandidates[0].uid;
+                } else if (exactShiftMatches.length === 1) {
+                    primaryDriverUid = exactShiftMatches[0].uid;
+                } else if (bothShiftMatches.length === 1 && exactShiftMatches.length === 0) {
+                    primaryDriverUid = bothShiftMatches[0].uid;
+                }
+
+                // 3) Fallback / tie-breaker: most recent driver from driver_trip_history
+                if (!primaryDriverUid) {
+                    const { data: recentTrips } = await supabase
+                        .from('driver_trip_history')
+                        .select('driver_id, shift')
+                        .in('bus_id', queryVars)
+                        .not('driver_id', 'is', null)
+                        .order('end_time', { ascending: false, nullsFirst: false })
+                        .order('start_time', { ascending: false })
+                        .limit(5);
+
+                    const shiftMatchedTrip = normalizedStudentShift
+                        ? (recentTrips || []).find(
+                              (t: any) =>
+                                  t.driver_id &&
+                                  isShiftCompatible(normalizedStudentShift, t.shift)
+                          )
+                        : null;
+                    const chosenTrip = shiftMatchedTrip || recentTrips?.[0];
+                    if (chosenTrip?.driver_id) {
+                        primaryDriverUid = chosenTrip.driver_id;
+                    } else if (activeCandidates.length > 0) {
+                        primaryDriverUid = activeCandidates[0].uid;
+                    }
                 }
             }
 

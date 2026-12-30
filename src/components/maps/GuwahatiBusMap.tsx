@@ -74,6 +74,7 @@ export default function GuwahatiBusMap({
   const [fatalMsg, setFatalMsg] = useState<string | null>(null);
   const [busOutOfBounds, setBusOutOfBounds] = useState(false);
   const { theme: globalTheme } = useTheme();
+  const resolvedGlobalTheme: "light" | "dark" = globalTheme === "light" ? "light" : "dark";
   const [mapTheme, setMapTheme] = useState<"light" | "dark">(() => {
     if (typeof window !== "undefined") {
       try {
@@ -82,14 +83,12 @@ export default function GuwahatiBusMap({
         if (document.documentElement.classList.contains("light")) return "light";
       } catch {}
     }
-    return globalTheme === "light" ? "light" : "dark";
+    return resolvedGlobalTheme;
   });
 
   useEffect(() => {
-    if (globalTheme === "light" || globalTheme === "dark") {
-      setMapTheme(globalTheme);
-    }
-  }, [globalTheme]);
+    setMapTheme(resolvedGlobalTheme);
+  }, [resolvedGlobalTheme]);
 
   useEffect(() => {
     onMapThemeChange?.(mapTheme);
@@ -103,16 +102,17 @@ export default function GuwahatiBusMap({
 
   const handleToggleTheme = () => setMapTheme(prev => prev === "dark" ? "light" : "dark");
 
-  // Reset fatal state when journey state changes to ensure fresh map mount
+  // Reset fatal state and inner map theme override when journey ends
   useEffect(() => {
     if (!journeyActive) {
       setBusOutOfBounds(false);
+      setMapTheme(resolvedGlobalTheme);
       if (fatal) {
         setFatal(false);
         setFatalMsg(null);
       }
     }
-  }, [journeyActive, fatal]);
+  }, [journeyActive, fatal, resolvedGlobalTheme]);
 
   const points: MapPoint[] = (() => {
     const list: MapPoint[] = [];
@@ -134,19 +134,19 @@ export default function GuwahatiBusMap({
       return (
         <div className={cn(
           "w-full h-full rounded-3xl flex items-center justify-center relative overflow-hidden border transition-colors",
-          mapTheme === "dark"
+          resolvedGlobalTheme === "dark"
             ? "bg-[#0c111d] border-white/10 text-white"
             : "bg-white/90 border-rose-100/80 shadow-lg text-slate-800"
         )}>
           <div className="flex flex-col items-center gap-3 p-6 animate-pulse motion-reduce:animate-none">
             <div className={cn(
               "w-12 h-12 rounded-2xl border",
-              mapTheme === "dark"
+              resolvedGlobalTheme === "dark"
                 ? "bg-white/[0.05] border-white/10"
                 : "bg-rose-50/90 border-rose-200/70"
             )} />
-            <div className={cn("h-4 w-36 rounded-md", mapTheme === "dark" ? "bg-white/10" : "bg-slate-200/80")} />
-            <div className={cn("h-3 w-52 rounded-md", mapTheme === "dark" ? "bg-white/5" : "bg-slate-100")} />
+            <div className={cn("h-4 w-36 rounded-md", resolvedGlobalTheme === "dark" ? "bg-white/10" : "bg-slate-200/80")} />
+            <div className={cn("h-3 w-52 rounded-md", resolvedGlobalTheme === "dark" ? "bg-white/5" : "bg-slate-100")} />
           </div>
         </div>
       );
@@ -155,7 +155,7 @@ export default function GuwahatiBusMap({
     return (
       <div className={cn(
         "w-full h-full rounded-3xl flex items-center justify-center relative overflow-hidden border transition-colors",
-        mapTheme === "dark"
+        resolvedGlobalTheme === "dark"
           ? "bg-[#0c111d] border-white/10 text-white"
           : "bg-white/95 border-rose-100/80 shadow-lg text-slate-800"
       )}>
@@ -165,19 +165,19 @@ export default function GuwahatiBusMap({
               aria-hidden="true"
               className={cn(
                 "absolute inset-0 rounded-full animate-[ping_2.6s_cubic-bezier(0,0,0.2,1)_infinite] opacity-45 motion-reduce:animate-none",
-                mapTheme === "dark" ? "bg-sky-400/25" : "bg-rose-400/25"
+                resolvedGlobalTheme === "dark" ? "bg-sky-400/25" : "bg-rose-400/25"
               )}
             />
             <span
               aria-hidden="true"
               className={cn(
                 "absolute inset-1 rounded-full animate-[ping_2.6s_cubic-bezier(0,0,0.2,1)_1.3s_infinite] opacity-35 motion-reduce:animate-none",
-                mapTheme === "dark" ? "bg-sky-400/20" : "bg-rose-400/20"
+                resolvedGlobalTheme === "dark" ? "bg-sky-400/20" : "bg-rose-400/20"
               )}
             />
             <div className={cn(
               "relative w-11 h-11 rounded-full flex items-center justify-center border shadow-sm",
-              mapTheme === "dark"
+              resolvedGlobalTheme === "dark"
                 ? "bg-[#131b2e] border-sky-400/30 text-sky-400"
                 : "bg-white border-rose-200 text-rose-600"
             )}>
@@ -185,10 +185,10 @@ export default function GuwahatiBusMap({
             </div>
           </div>
 
-          <h3 className={cn("text-lg font-bold mb-1.5 tracking-tight", mapTheme === "dark" ? "text-white" : "text-slate-900")}>
+          <h3 className={cn("text-lg font-bold mb-1.5 tracking-tight", resolvedGlobalTheme === "dark" ? "text-white" : "text-slate-900")}>
             No Active Journey
           </h3>
-          <p className={cn("text-xs font-medium leading-relaxed", mapTheme === "dark" ? "text-slate-400" : "text-slate-600")}>
+          <p className={cn("text-xs font-medium leading-relaxed", resolvedGlobalTheme === "dark" ? "text-slate-400" : "text-slate-600")}>
             Live tracking begins automatically when your bus starts its trip.
           </p>
         </div>

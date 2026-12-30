@@ -60,7 +60,7 @@ function parse(buffer: Buffer, offset = 0): { value: any; next: number } | null 
   const kind = String.fromCharCode(buffer[offset]);
   const line = buffer.toString('utf8', offset + 1, end);
   if (kind === '-') {
-    const isPermissionDenied = /^NOPERM\b|^ERR unknown command\b/i.test(line);
+    const isPermissionDenied = /^(?:NOPERM\b|ERR (?:unknown|disabled|forbidden|not allowed|not permitted)\b|ERR .*command.*(?:disabled|not allowed|not permitted))/i.test(line);
     return { value: new PickupRuntimeError('command_rejected', isPermissionDenied), next: end + 2 };
   }
   if (kind === '+' || kind === ':') return { value: kind === ':' ? Number(line) : line, next: end + 2 };
@@ -110,7 +110,7 @@ class PickupConnection {
     const options = { host: url.hostname, port: Number(url.port || 6379) };
     this.socket = url.protocol === 'rediss:' ? tls.connect({ ...options, servername: url.hostname }) : net.connect(options);
     this.ready = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => this.close('connect_timeout'), 3000);
+      const timer = setTimeout(() => this.close('connect_timeout'), 8000);
       this.socket.once('close', () => {
         clearTimeout(timer);
         reject(new PickupRuntimeError(this.closeReason));
@@ -173,7 +173,7 @@ class PickupConnection {
   private send(command: string[]): Promise<unknown> {
     if (this.closed) return Promise.reject(new PickupRuntimeError(this.closeReason));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.close('command_timeout'), 3000);
+      const timer = setTimeout(() => this.close('command_timeout'), 8000);
       this.pending.push({ resolve, reject, timer });
       this.socket.write(encode(command));
     });

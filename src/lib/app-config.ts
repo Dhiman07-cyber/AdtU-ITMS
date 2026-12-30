@@ -5,7 +5,6 @@ export const isProduction =
 
 export const APP_NAME = isProduction ? "ADTU-ITMS" : "ITMS-Dev";
 export const APP_ICON = "/adtu-itms-logo.png";
-export const APP_VERSION = "v2.4.0";
 
 export interface SystemConfig {
     appName: string;
@@ -60,7 +59,9 @@ export async function fetchSystemConfig(forceRefresh = false): Promise<SystemCon
 
     const promise = (async () => {
         try {
-            const res = await fetch('/api/settings/system-config');
+            const res = await fetch('/api/settings/system-config', {
+                cache: forceRefresh ? 'no-store' : 'default',
+            });
             if (!res.ok) throw new Error('Failed to fetch system config');
             const data = await res.json();
             cachedConfig = data.config;
@@ -85,4 +86,30 @@ export function getCachedSystemConfig(): SystemConfig | null {
         return cachedConfig;
     }
     return null;
+}
+
+export function invalidateSystemConfigCache(): void {
+    cachedConfig = null;
+    cacheTimestamp = 0;
+    inFlightConfigPromise = null;
+    if (typeof window !== 'undefined') {
+        try {
+            sessionStorage.removeItem(SS_CONFIG_KEY);
+        } catch {}
+    }
+}
+
+export function updateSystemConfigCache(patch: Partial<SystemConfig>): void {
+    if (!cachedConfig) {
+        invalidateSystemConfigCache();
+        return;
+    }
+    const next = { ...cachedConfig, ...patch };
+    cachedConfig = next;
+    cacheTimestamp = Date.now();
+    if (typeof window !== 'undefined') {
+        try {
+            sessionStorage.setItem(SS_CONFIG_KEY, JSON.stringify({ config: next, ts: cacheTimestamp }));
+        } catch {}
+    }
 }

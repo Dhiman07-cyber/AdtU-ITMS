@@ -18,6 +18,26 @@ interface LocationPermissionGateProps {
  * Completely prevents users from proceeding until native device location permission is granted.
  * Triggers the authentic browser/OS permission prompt on demand.
  */
+const GEO_PERM_GRANTED_KEY = 'itms_geo_permission_granted';
+
+function readGeoGranted(): boolean {
+  try {
+    return localStorage.getItem(GEO_PERM_GRANTED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeGeoGranted(granted: boolean): void {
+  try {
+    if (granted) {
+      localStorage.setItem(GEO_PERM_GRANTED_KEY, 'true');
+    } else {
+      localStorage.removeItem(GEO_PERM_GRANTED_KEY);
+    }
+  } catch {}
+}
+
 export default function LocationPermissionGate({
   role,
   children
@@ -42,15 +62,41 @@ export default function LocationPermissionGate({
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
         ]);
         if (result) {
-          setPermissionStatus(result.state);
-          result.onchange = () => {
+          if (result.state === 'granted') {
+            writeGeoGranted(true);
+            setPermissionStatus('granted');
+          } else if (result.state === 'denied') {
+            writeGeoGranted(false);
+            setPermissionStatus('denied');
+          } else if (readGeoGranted()) {
+            // Some browsers/WebViews report 'prompt' on reload even after permission was granted.
+            // Trust the prior grant and let live geolocation clear it if actually revoked.
+            setPermissionStatus('granted');
+          } else {
             setPermissionStatus(result.state);
+          }
+          result.onchange = () => {
+            if (result.state === 'granted') {
+              writeGeoGranted(true);
+              setPermissionStatus('granted');
+            } else if (result.state === 'denied') {
+              writeGeoGranted(false);
+              setPermissionStatus('denied');
+            } else {
+              setPermissionStatus(result.state);
+            }
           };
           return;
         }
       } catch {
         // Fallback for browsers with restricted permissions API
       }
+    }
+
+    // If permissions API is unavailable/timed out, trust a previously confirmed grant
+    if (readGeoGranted()) {
+      setPermissionStatus('granted');
+      return;
     }
 
     // Default to prompt if cannot be inspected directly
@@ -74,16 +120,19 @@ export default function LocationPermissionGate({
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setRequesting(false);
+        writeGeoGranted(true);
         setPermissionStatus('granted');
       },
       (error) => {
         setRequesting(false);
         if (error.code === error.PERMISSION_DENIED) {
+          writeGeoGranted(false);
           setPermissionStatus('denied');
           setErrorMessage('Location permission was denied. Please update your browser site permissions.');
         } else if (error.code === error.POSITION_UNAVAILABLE || error.code === error.TIMEOUT) {
           // Permission was granted by the browser, but hardware GPS fix is unavailable or timed out
           // (common on desktops/indoors). Allow entry so the tracking page can acquire GPS asynchronously.
+          writeGeoGranted(true);
           setPermissionStatus('granted');
         } else {
           setErrorMessage(error.message || 'Failed to obtain location.');

@@ -409,7 +409,7 @@ export default function StudentDashboard() {
                 {transportEntitled ? (
                   <div className="grid grid-cols-2 sm:flex sm:flex-row gap-2.5 sm:gap-3 w-full lg:w-auto mt-2 lg:mt-0 min-w-0">
                     <Link href="/student/track-bus" className="w-full sm:w-auto min-w-0">
-                      <Button className="w-full sm:w-auto group relative overflow-hidden bg-gradient-to-r from-rose-500 via-rose-600 to-rose-700 hover:from-rose-400 hover:to-rose-600 text-white font-semibold shadow-md shadow-rose-500/20 dark:from-blue-600 dark:to-sky-600 dark:hover:from-blue-500 dark:hover:to-sky-500 dark:shadow-none transform hover:-translate-y-0.5 transition-all duration-300 h-10 md:h-11 text-xs md:text-sm px-3 sm:px-4 rounded-xl cursor-pointer">
+                      <Button className="w-full sm:w-auto group relative overflow-hidden bg-gradient-to-r from-rose-500 via-rose-600 to-rose-700 hover:from-rose-400 hover:to-rose-600 text-white font-semibold shadow-md shadow-rose-500/20 dark:from-blue-600 dark:via-blue-600 dark:to-sky-600 dark:hover:from-blue-500 dark:hover:via-blue-500 dark:hover:to-sky-500 dark:shadow-none transform hover:-translate-y-0.5 transition-all duration-300 h-10 md:h-11 text-xs md:text-sm px-3 sm:px-4 rounded-xl cursor-pointer">
                         <span className="hidden dark:block absolute inset-0 bg-gradient-to-r from-white/0 via-white/30 to-white/0 translate-x-[-200%] group-hover:translate-x-[200%] transition-transform duration-700" />
                         <span className="relative flex items-center justify-center truncate">
                           <Navigation className="h-3.5 w-3.5 md:h-4 md:w-4 mr-1.5 md:mr-2 shrink-0" />
@@ -762,26 +762,21 @@ export default function StudentDashboard() {
                     </div>
                   </div>
 
-                  {/* Enhanced Divider */}
-                  <div className="relative my-4 sm:my-5">
-                    <div className="absolute inset-0 flex items-center">
-                      <div className="w-full border-t border-rose-100/80 dark:border-white/10"></div>
-                    </div>
-                    <div className="relative flex justify-start">
-                      <span className="bg-transparent pr-3 text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400">
-                        Route Details
-                      </span>
-                    </div>
+                  {/* Divider + Route Details label (line never passes through text) */}
+                  <div className="border-t border-rose-100/80 dark:border-white/10 mt-4 sm:mt-5 mb-2.5 sm:mb-3 pt-3 sm:pt-3.5">
+                    <span className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400">
+                      Route Details
+                    </span>
                   </div>
 
-                  {/* Clean 3-Column Route Strip: Stop | Dashed Line + Bus | ADTU Campus */}
+                  {/* Clean 3-Column Route Strip: Stop | Short Dashed Line + Bus | ADTU Campus */}
                   {(() => {
                     const studentStop = studentData?.stop || studentData?.stop_name || studentData?.stopName || 'Assigned Stop';
                     return (
                       <div className="w-full min-w-0 max-w-full">
                         <div className="flex items-start justify-between gap-2 sm:gap-4 p-3.5 sm:p-5 rounded-xl bg-rose-50/50 dark:bg-white/[0.03] border border-rose-200/60 dark:border-white/10">
-                          {/* Left: Stop Icon top, Name below */}
-                          <div className="flex flex-col items-start gap-1.5 min-w-0 shrink-0 max-w-[38%]">
+                          {/* Left: Stop Icon centered over name */}
+                          <div className="flex flex-col items-center text-center gap-1.5 min-w-0 shrink-0 max-w-[36%]">
                             <div className="p-2 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 shrink-0">
                               <MapPin className="h-4 w-4" />
                             </div>
@@ -790,17 +785,17 @@ export default function StudentDashboard() {
                             </p>
                           </div>
 
-                          {/* Middle: Dashed line + Bus Icon (aligned with icons) */}
-                          <div className="flex-1 flex items-center gap-1.5 sm:gap-2 mt-1 min-w-[48px]">
-                            <div className="flex-1 border-t-2 border-dashed border-rose-300 dark:border-white/20" />
+                          {/* Middle: Dynamic short dashed line + Bus Icon */}
+                          <div className="flex-1 flex items-center justify-center gap-1.5 sm:gap-2 mt-0.5 min-w-[72px] px-1">
+                            <div className="flex-1 min-w-[20px] max-w-[52px] sm:max-w-[80px] border-t-2 border-dashed border-rose-300 dark:border-white/20" />
                             <div className="p-1.5 sm:p-2 rounded-full bg-white dark:bg-gray-800 border border-rose-200/80 dark:border-white/15 text-rose-500 dark:text-blue-400 shadow-xs shrink-0">
                               <Bus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                             </div>
-                            <div className="flex-1 border-t-2 border-dashed border-rose-300 dark:border-white/20" />
+                            <div className="flex-1 min-w-[20px] max-w-[52px] sm:max-w-[80px] border-t-2 border-dashed border-rose-300 dark:border-white/20" />
                           </div>
 
-                          {/* Right: Campus Icon top, ADTU Campus below */}
-                          <div className="flex flex-col items-end gap-1.5 min-w-0 shrink-0 max-w-[38%] text-right">
+                          {/* Right: Campus Icon centered over ADTU Campus */}
+                          <div className="flex flex-col items-center text-center gap-1.5 min-w-0 shrink-0 max-w-[36%]">
                             <div className="p-2 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
                               <GraduationCap className="h-4 w-4" />
                             </div>

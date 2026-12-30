@@ -21,6 +21,10 @@ const FCMTokenManager = dynamic(
   () => import('@/components/FCMTokenManager').then((m) => ({ default: m.FCMTokenManager })),
   { ssr: false }
 );
+const DriverBackgroundGpsManager = dynamic(
+  () => import('@/components/driver/DriverBackgroundGpsManager').then((m) => ({ default: m.DriverBackgroundGpsManager })),
+  { ssr: false }
+);
 const FloatingPermissionBanner = dynamic(() => import('@/components/FloatingPermissionBanner'), { ssr: false });
 const MapRuntimeBootstrap = dynamic(() => import('@/components/maps/MapRuntimeBootstrap'), { ssr: false });
 const OfflineBanner = dynamic(() => import('@/components/OfflineBanner'), { ssr: false });
@@ -293,6 +297,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
             {/* FCM Token Manager - Students only */}
             {Boolean(currentUser) && userData?.role === 'student' && <FCMTokenManager />}
+
+            {/* Persistent GPS continuity - Drivers only (active when off /driver/live-tracking) */}
+            {Boolean(currentUser) && userData?.role === 'driver' && <DriverBackgroundGpsManager />}
           </div>
           </ResponsiveLayoutRoot>
         </SidebarContext.Provider>

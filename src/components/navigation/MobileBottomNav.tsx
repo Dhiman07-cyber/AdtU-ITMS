@@ -200,15 +200,14 @@ export default function MobileBottomNav({
 
   return (
     <nav
-      className="fixed bottom-0 left-0 right-0 md:hidden z-40 transition-transform duration-300 data-[hidden=true]:translate-y-full"
+      className="fixed -bottom-[2px] left-0 right-0 md:hidden z-40 transition-transform duration-300 data-[hidden=true]:translate-y-full"
       id={id}
       data-bottom-nav="true"
       aria-label="Mobile navigation"
-      style={{ bottom: 0 }}
     >
       <div
         className={cn(
-          "pb-[env(safe-area-inset-bottom,0px)] border-t",
+          "pb-[calc(env(safe-area-inset-bottom,0px)+2px)] border-t",
           isRose
             ? "bg-white dark:bg-[#0E0F12] border-rose-200/80 dark:border-white/10 shadow-[0_-4px_20px_rgba(244,63,94,0.08)] dark:shadow-lg"
             : "bg-white/95 dark:bg-[#0E0F12]/98 backdrop-blur-md border-gray-200/60 dark:border-white/10 shadow-lg"

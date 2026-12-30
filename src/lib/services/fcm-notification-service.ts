@@ -13,6 +13,20 @@ import type { TokenWithMeta } from '@/lib/services/fcm-token-service';
 export type TripEventType = 'TRIP_STARTED' | 'TRIP_ENDED';
 export type RouteTopicEventType = TripEventType | 'BUS_CHANGED';
 
+/**
+ * Formats raw DB route identifiers (e.g. "route_6", "route_x") into
+ * clean display labels ("Route-6", "Route-X") while preserving custom names.
+ */
+export function formatDisplayRouteName(routeName?: string, routeId?: string): string {
+  const raw = (routeName || routeId || '').trim();
+  if (!raw) return 'your route';
+  const match = /^route[_\s-]*(\w+)$/i.exec(raw);
+  if (match) {
+    return `Route-${match[1].toUpperCase()}`;
+  }
+  return raw.replace(/_/g, '-');
+}
+
 function resolveNotificationLink(pathOrUrl: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
   const base = (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '');
@@ -153,12 +167,12 @@ export async function notifyRoute(params: {
         directTokensCount = tokens.length;
         console.log(`[notifyRoute] Direct multicast: sending to ${tokens.length} token(s)`, logCtx);
 
-        const displayRouteName = routeName || routeId;
+        const displayRouteName = formatDisplayRouteName(routeName, routeId);
         const isStart = eventType === 'TRIP_STARTED';
-        const title = isStart ? 'Bus Journey Started!' : 'Trip Ended';
+        const title = isStart ? 'Bus Journey Started' : 'Trip Ended';
         const body = isStart
-          ? `Your bus for ${displayRouteName} has started its journey. Track it live now!`
-          : `Your bus trip for ${displayRouteName} has ended.`;
+          ? `Your bus for ${displayRouteName} is now on the move. Open the app to track it live.`
+          : `Your bus trip on ${displayRouteName} has concluded.`;
         const link = resolveNotificationLink(isStart ? '/student/track-bus' : '/student');
 
         const tokenMetaMap = new Map<string, string>();
@@ -279,19 +293,19 @@ export async function notifyRouteTopic(params: {
   const { routeId, tripId, routeName, busId, shift } = params;
   const eventType: RouteTopicEventType = params.eventType || 'TRIP_STARTED';
   const isStart = eventType === 'TRIP_STARTED';
-  const displayRouteName = routeName || routeId;
+  const displayRouteName = formatDisplayRouteName(routeName, routeId);
   const defaultTitle =
     eventType === 'BUS_CHANGED'
-      ? 'Bus Changed'
+      ? 'Bus Assignment Updated'
       : isStart
-        ? 'Bus Journey Started!'
+        ? 'Bus Journey Started'
         : 'Trip Ended';
   const defaultBody =
     eventType === 'BUS_CHANGED'
-      ? 'Your route bus assignment has changed.'
+      ? `The bus assigned to ${displayRouteName} has been updated. Check the app for details.`
       : isStart
-        ? `Your bus for ${displayRouteName} has started its journey. Track it live now!`
-        : `Your bus trip for ${displayRouteName} has ended.`;
+        ? `Your bus for ${displayRouteName} is now on the move. Open the app to track it live.`
+        : `Your bus trip on ${displayRouteName} has concluded.`;
   const link = resolveNotificationLink(params.link || (isStart ? '/student/track-bus' : '/student'));
 
   const data: Record<string, string> = {

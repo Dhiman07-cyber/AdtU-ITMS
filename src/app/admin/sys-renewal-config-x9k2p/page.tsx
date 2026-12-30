@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
 import { useUnsavedChangesWarning } from '@/hooks/useUnsavedChangesWarning';
+import { updateSystemConfigCache } from '@/lib/app-config';
 import { DeadlineConfig } from '@/lib/types/deadline-config';
 import { deriveAcademicLifecycle } from '@/lib/utils/deadline-computation';
 import {
@@ -308,7 +309,7 @@ export default function SystemRenewalConfigPage() {
         appName: 'AdtU Bus Services',
         busFee: 0,
         paymentExport: { startYear: new Date().getFullYear(), interval: 1 },
-        version: 'v2.4.0',
+        version: '',
         mapProvider: 'guwahati'
     });
     const [originalSystemConfig, setOriginalSystemConfig] = useState<{
@@ -321,7 +322,7 @@ export default function SystemRenewalConfigPage() {
         appName: 'AdtU Bus Services',
         busFee: 0,
         paymentExport: { startYear: new Date().getFullYear(), interval: 1 },
-        version: 'v2.4.0',
+        version: '',
         mapProvider: 'guwahati'
     });
 
@@ -677,7 +678,7 @@ export default function SystemRenewalConfigPage() {
                         startYear: config.paymentExport?.startYear || new Date().getFullYear(),
                         interval: config.paymentExport?.interval || 1
                     },
-                    version: config.version || 'v2.4.0',
+                    version: typeof config.version === 'string' ? config.version : '',
                     mapProvider: 'guwahati' as const
                 };
                 setSystemConfig(newSystemConfig);
@@ -763,6 +764,11 @@ export default function SystemRenewalConfigPage() {
 
                 if (!systemResponse.ok) throw new Error('Failed to save system configuration');
                 setOriginalSystemConfig({ ...systemConfig });
+                updateSystemConfigCache({
+                    appName: updatedSystemConfig.appName,
+                    version: updatedSystemConfig.version,
+                    paymentExport: updatedSystemConfig.paymentExport,
+                });
                 if (typeof window !== 'undefined') {
                     window.dispatchEvent(new CustomEvent('system-config-updated', { detail: { appName: updatedSystemConfig.appName, version: updatedSystemConfig.version } }));
                 }
@@ -1088,7 +1094,7 @@ export default function SystemRenewalConfigPage() {
                                                     value={systemConfig.version || ''}
                                                     originalValue={originalSystemConfig.version || ''}
                                                     onChange={(v) => setSystemConfig(prev => ({ ...prev, version: String(v) }))}
-                                                    placeholder="v2.4.0"
+                                                    placeholder="e.g. v1.0.0"
                                                 />
                                                 <p className="text-xs text-gray-500 mb-4">
                                                     This name appears in the navbar, page titles, and system emails.

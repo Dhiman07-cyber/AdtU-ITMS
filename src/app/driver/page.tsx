@@ -366,7 +366,7 @@ export default function DriverDashboard() {
                     disabled={busData?.status === 'inactive'}
                     className={`group relative overflow-hidden font-medium shadow-md transform transition-all duration-200 px-3 py-2.5 sm:px-5 sm:py-2.5 h-10 sm:h-11 rounded-xl border ${busData?.status === 'inactive'
                       ? 'bg-gray-500 text-gray-200 border-gray-400 cursor-not-allowed opacity-70'
-                      : 'bg-gradient-to-r from-rose-500 via-rose-600 to-rose-700 hover:from-rose-400 hover:to-rose-600 dark:bg-none dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white border-rose-400/30 dark:border-emerald-400/30 shadow-rose-500/20 dark:shadow-emerald-500/20 active:scale-95'
+                      : 'bg-gradient-to-r from-rose-500 via-rose-600 to-rose-700 hover:from-rose-400 hover:to-rose-600 dark:from-blue-600 dark:via-blue-600 dark:to-sky-600 dark:hover:from-blue-500 dark:hover:via-blue-500 dark:hover:to-sky-500 text-white border-rose-400/30 dark:border-transparent shadow-rose-500/20 dark:shadow-none active:scale-95'
                       }`}
                   >
                     <span className="relative flex items-center justify-center gap-1.5">
@@ -376,7 +376,7 @@ export default function DriverDashboard() {
                   </Button>
                 )}
                 <Link href="/driver/scan-pass" className="flex-1">
-                  <Button className="w-full group relative overflow-hidden bg-white hover:bg-rose-50 text-rose-600 border border-rose-200/70 dark:bg-blue-600 dark:hover:bg-blue-500 dark:text-white dark:border-blue-400/30 font-medium shadow-md transform active:scale-95 transition-all duration-200 px-3 py-2.5 sm:px-5 sm:py-2.5 h-10 sm:h-11 rounded-xl">
+                  <Button className="w-full group relative overflow-hidden bg-white hover:bg-rose-50 text-rose-600 border border-rose-200/70 dark:bg-gradient-to-r dark:from-cyan-500 dark:via-teal-600 dark:to-emerald-500 dark:hover:from-cyan-600 dark:hover:via-teal-700 dark:hover:to-emerald-600 dark:text-white dark:border-transparent dark:shadow-none font-medium shadow-md transform active:scale-95 transition-all duration-200 px-3 py-2.5 sm:px-5 sm:py-2.5 h-10 sm:h-11 rounded-xl">
                     <span className="relative flex items-center justify-center gap-1.5">
                       <QrCode className="h-4 w-4 shrink-0" />
                       <span className="text-xs sm:text-sm">Scan Pass</span>

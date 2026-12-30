@@ -190,23 +190,15 @@ export function FCMTokenManager() {
         const title = payload?.notification?.title;
         const body = payload?.notification?.body;
 
-        const isTrackingPage = pathname === "/student/track-bus";
         const isTripEvent =
           data.type === "TRIP_STARTED" || data.type === "TRIP_ENDED";
 
-        if (isTrackingPage && isTripEvent) {
-          console.log("🔇 Skipping FCM toast - user is on tracking page");
+        // Student is already inside the app — skip foreground trip start/end toasts.
+        if (isTripEvent) {
           return;
         }
 
-        if (data.type === "TRIP_STARTED") {
-          addToastRef.current?.(
-            body || "🚌 Your bus has started its journey! Track it live now.",
-            "success"
-          );
-        } else if (data.type === "TRIP_ENDED") {
-          addToastRef.current?.(body || "🏁 Your bus trip has ended.", "info");
-        } else if (title || body) {
+        if (title || body) {
           addToastRef.current?.(body || title || "New notification", "info");
         }
       });
@@ -217,7 +209,7 @@ export function FCMTokenManager() {
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [currentUser?.uid, isStudent, pathname]);
+  }, [currentUser?.uid, isStudent]);
 
   return null;
 }

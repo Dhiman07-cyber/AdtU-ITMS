@@ -3,6 +3,7 @@
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { formatBusDisplay } from "@/lib/utils";
+import { getNearestWaitingDistanceLabel } from "@/lib/maps/location-display-guards";
 import { Activity,Bell,Check,MapPin,Maximize2,Minimize2,Moon,ScanLine,StopCircle,Sun,Users,X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect,useRef,useState } from "react";
@@ -228,29 +229,55 @@ export default function GuwahatiDriverMap({
 
       {isFullScreen ? (
         <>
-          {/* Full Screen mode driver UI */}
+          {/* Full Screen mode driver UI (mapTheme-driven like student fullscreen map) */}
           <div className="absolute top-3 left-3 right-3 z-20 flex justify-between items-stretch pointer-events-none gap-2.5">
             {/* Left: Clean Bus Info Card */}
-            <div className="pointer-events-auto flex-1 min-w-0 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-2xl p-3 shadow-md border border-slate-200/80 dark:border-white/10 flex flex-col justify-between transition-colors">
-              <div className="border-b border-slate-100 dark:border-white/10 pb-2 flex items-center justify-between gap-2">
+            <div className={`pointer-events-auto flex-1 min-w-0 backdrop-blur-md rounded-2xl p-3 shadow-md border flex flex-col justify-between transition-colors ${
+              mapTheme === "dark"
+                ? "bg-zinc-900/95 border-white/10 text-white"
+                : "bg-white/95 border-slate-200/80 text-slate-900"
+            }`}>
+              <div className={`border-b pb-2 flex items-center justify-between gap-2 ${
+                mapTheme === "dark" ? "border-white/10" : "border-slate-100"
+              }`}>
                 <div className="min-w-0">
-                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-none mb-0.5">Bus</p>
-                  <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate leading-tight">
+                  <p className={`text-[10px] font-medium leading-none mb-0.5 ${
+                    mapTheme === "dark" ? "text-slate-400" : "text-slate-500"
+                  }`}>Bus</p>
+                  <p className={`text-sm sm:text-base font-bold truncate leading-tight ${
+                    mapTheme === "dark" ? "text-white" : "text-slate-900"
+                  }`}>
                     {formatBusDisplay(busId, busNumber)}
                   </p>
                 </div>
               </div>
 
               <div className="flex gap-2 mt-2">
-                <div className="flex-1 bg-slate-50 dark:bg-white/[0.04] px-2 py-1.5 rounded-lg border border-slate-100 dark:border-white/5 flex flex-col items-center justify-center text-center min-w-0">
-                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-tight">Route</p>
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight w-full">
-                    {routeName ? routeName.replace(/^route[_-]/i, 'Route-') : "Assigned route"}
+                <div className={`flex-1 px-2 py-1.5 rounded-lg border flex flex-col items-center justify-center text-center min-w-0 ${
+                  mapTheme === "dark"
+                    ? "bg-white/[0.06] border-white/10"
+                    : "bg-slate-50 border-slate-100"
+                }`}>
+                  <p className={`text-[10px] font-medium leading-tight ${
+                    mapTheme === "dark" ? "text-slate-400" : "text-slate-500"
+                  }`}>Nearest</p>
+                  <p className={`text-xs font-semibold truncate leading-tight w-full ${
+                    mapTheme === "dark" ? "text-slate-100" : "text-slate-900"
+                  }`}>
+                    {getNearestWaitingDistanceLabel(driverLocation, waitingStudents)}
                   </p>
                 </div>
-                <div className="flex-1 bg-blue-50 dark:bg-blue-500/10 px-2 py-1.5 rounded-lg border border-blue-100 dark:border-blue-500/20 flex flex-col items-center justify-center text-center min-w-0">
-                  <p className="text-[10px] font-medium text-blue-600 dark:text-blue-400 leading-tight">Speed</p>
-                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-300 leading-tight">
+                <div className={`flex-1 px-2 py-1.5 rounded-lg border flex flex-col items-center justify-center text-center min-w-0 ${
+                  mapTheme === "dark"
+                    ? "bg-blue-500/15 border-blue-400/20"
+                    : "bg-blue-50 border-blue-100"
+                }`}>
+                  <p className={`text-[10px] font-medium leading-tight ${
+                    mapTheme === "dark" ? "text-blue-400" : "text-blue-600"
+                  }`}>Speed</p>
+                  <p className={`text-xs font-semibold leading-tight ${
+                    mapTheme === "dark" ? "text-blue-300" : "text-blue-700"
+                  }`}>
                     {speed && speed > 1.5 ? `${Math.round(speed)} km/h` : "0 km/h"}
                   </p>
                 </div>
@@ -260,14 +287,24 @@ export default function GuwahatiDriverMap({
             {/* Right Buttons: Minimize, Waiting Students (height matches left card, balanced width) */}
             <div className="flex flex-col justify-between gap-2 pointer-events-auto shrink-0">
               {onToggleFullScreen && (
-                <button type="button" title="Toggle View Size" onClick={onToggleFullScreen} className="w-14 flex-1 min-h-[44px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 cursor-pointer">
+                <button type="button" title="Toggle View Size" onClick={onToggleFullScreen} className={`w-14 flex-1 min-h-[44px] backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                  mapTheme === "dark"
+                    ? "bg-zinc-900/95 border-white/10 text-slate-100 hover:bg-zinc-800"
+                    : "bg-white/95 border-slate-200/80 text-slate-700 hover:bg-slate-50"
+                }`}>
                   <Minimize2 className="w-4 h-4" />
                 </button>
               )}
-              <button type="button" title="Waiting Students" onClick={() => setPanelOpen(true)} className="w-14 flex-1 min-h-[44px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all relative text-slate-700 dark:text-slate-200 cursor-pointer">
+              <button type="button" title="Waiting Students" onClick={() => setPanelOpen(true)} className={`w-14 flex-1 min-h-[44px] backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all relative cursor-pointer ${
+                mapTheme === "dark"
+                  ? "bg-zinc-900/95 border-white/10 text-slate-100 hover:bg-zinc-800"
+                  : "bg-white/95 border-slate-200/80 text-slate-700 hover:bg-slate-50"
+              }`}>
                 <Bell className="w-4 h-4" />
                 {waitingStudents.filter((s) => s.status !== "acknowledged" && s.status !== "boarded").length > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-5 w-5 bg-emerald-500 text-white rounded-full text-[10px] items-center justify-center font-bold shadow-sm border border-white dark:border-zinc-900">
+                  <span className={`absolute -top-1 -right-1 flex h-5 w-5 bg-emerald-500 text-white rounded-full text-[10px] items-center justify-center font-bold shadow-sm border ${
+                    mapTheme === "dark" ? "border-zinc-900" : "border-white"
+                  }`}>
                     {waitingStudents.filter((s) => s.status !== "acknowledged" && s.status !== "boarded").length}
                   </span>
                 )}
@@ -276,10 +313,14 @@ export default function GuwahatiDriverMap({
           </div>
 
           <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-col pointer-events-none">
-            {/* Sub-bottom row: Theme + Summary (left) | Vertically stacked Recenter, +, - (right) */}
+            {/* Sub-bottom row: Theme + Summary (left) | Vertically stacked +, -, Recenter (right) */}
             <div className="flex justify-between items-end mb-2.5">
               <div className="flex flex-col gap-2 pointer-events-auto">
-                <button type="button" onClick={handleToggleTheme} title="Toggle map theme" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer">
+                <button type="button" onClick={handleToggleTheme} title="Toggle map theme" className={`w-10 h-10 backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                  mapTheme === "dark"
+                    ? "bg-zinc-900/95 border-white/10 hover:bg-zinc-800"
+                    : "bg-white/95 border-slate-200/80 hover:bg-slate-50"
+                }`}>
                   {mapTheme === "dark" ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-500" />}
                 </button>
                 {onSwitchToCockpit && (
@@ -288,16 +329,32 @@ export default function GuwahatiDriverMap({
                     onClick={onSwitchToCockpit}
                     title="Open summary"
                     aria-label="Open summary"
-                    className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className={`w-10 h-10 backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                      mapTheme === "dark"
+                        ? "bg-zinc-900/95 border-white/10 text-slate-100 hover:bg-zinc-800"
+                        : "bg-white/95 border-slate-200/80 text-slate-700 hover:bg-slate-50"
+                    }`}
                   >
                     <Activity className="w-4 h-4" />
                   </button>
                 )}
               </div>
               <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
-                <button type="button" onClick={() => mapRef.current?.zoomIn()} title="Zoom in" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 font-semibold text-lg cursor-pointer">+</button>
-                <button type="button" onClick={() => mapRef.current?.zoomOut()} title="Zoom out" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-slate-700 dark:text-slate-200 font-semibold text-lg cursor-pointer">−</button>
-                <button type="button" onClick={() => mapRef.current?.recenter()} title="Current location" className="w-10 h-10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 dark:border-white/10 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all text-blue-600 dark:text-blue-400 cursor-pointer">
+                <button type="button" onClick={() => mapRef.current?.zoomIn()} title="Zoom in" className={`w-10 h-10 backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all font-semibold text-lg cursor-pointer ${
+                  mapTheme === "dark"
+                    ? "bg-zinc-900/95 border-white/10 text-slate-100 hover:bg-zinc-800"
+                    : "bg-white/95 border-slate-200/80 text-slate-700 hover:bg-slate-50"
+                }`}>+</button>
+                <button type="button" onClick={() => mapRef.current?.zoomOut()} title="Zoom out" className={`w-10 h-10 backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all font-semibold text-lg cursor-pointer ${
+                  mapTheme === "dark"
+                    ? "bg-zinc-900/95 border-white/10 text-slate-100 hover:bg-zinc-800"
+                    : "bg-white/95 border-slate-200/80 text-slate-700 hover:bg-slate-50"
+                }`}>−</button>
+                <button type="button" onClick={() => mapRef.current?.recenter()} title="Current location" className={`w-10 h-10 backdrop-blur-md rounded-xl shadow-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                  mapTheme === "dark"
+                    ? "bg-zinc-900/95 border-white/10 text-blue-400 hover:bg-zinc-800"
+                    : "bg-white/95 border-slate-200/80 text-blue-600 hover:bg-slate-50"
+                }`}>
                   <MapPin className="w-4 h-4" />
                 </button>
               </div>

@@ -681,7 +681,7 @@ function TrackBusLive() {
       // Show toast when bus is within 100m (0.1 km) of the designated stop
       if (distance <= 0.1 && !hasShownArrivalToastRef.current && tripActive) {
         hasShownArrivalToastRef.current = true;
-        addToast("🚌 Your bus is near your pickup location.", "success");
+        addToast("Your bus is near your pickup location.", "success");
       }
 
       // Reset the toast flag when bus is more than 500m away (so it can show again on next approach)

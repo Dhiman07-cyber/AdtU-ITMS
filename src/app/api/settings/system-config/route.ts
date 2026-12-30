@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
             { config: publicSystemConfig, updatedAt: systemConfigResult.updatedAt },
             {
                 headers: {
-                    'Cache-Control': 'public, max-age=60, stale-while-revalidate=600',
+                    'Cache-Control': 'public, max-age=0, must-revalidate',
                 }
             }
         );

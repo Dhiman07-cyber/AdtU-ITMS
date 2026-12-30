@@ -1,9 +1,10 @@
 "use client";
 
-import { BUS_FIX_MAX_AGE_MS, getDriverGpsStatus, isFreshBusFix } from "@/lib/maps/location-display-guards";
+import { BUS_FIX_MAX_AGE_MS, getDriverGpsStatus, getNearestWaitingDistanceLabel, isFreshBusFix } from "@/lib/maps/location-display-guards";
 
 import ErrorBoundary from "@/components/ErrorBoundary";
 import LocationPermissionGate from "@/components/LocationPermissionGate";
+import { useTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,6 +12,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { useToast } from "@/contexts/toast-context";
 import { WebSocketClient } from '@/domains/realtime/ws-client';
 import { getClientWsUrl } from '@/domains/realtime';
+import { isProduction } from "@/lib/app-config";
 import { readDriverTrip, requestDriverTripStart } from "@/lib/driver-trip-client";
 import { authApiFetch } from "@/lib/secure-api-client";
 import {
@@ -182,7 +184,13 @@ export default function DriverLiveTrackingPage() {
   const [showEndTripConfirm, setShowEndTripConfirm] = useState(false);
   // Map Full Screen State - Automatically syncs with trip status
   const [isFullScreenMap, setIsFullScreenMap] = useState(false);
+  const { theme: appTheme } = useTheme();
   const [driverMapTheme, setDriverMapTheme] = useState<'light' | 'dark'>('dark');
+  const effectiveOverlayTheme: 'light' | 'dark' = isFullScreenMap
+    ? driverMapTheme
+    : appTheme === 'light'
+      ? 'light'
+      : 'dark';
   const fullscreenHistoryPushedRef = useRef(false);
 
   // Phone back button exits full-screen map to Summary instead of leaving the page
@@ -543,6 +551,7 @@ export default function DriverLiveTrackingPage() {
 
             // Handle specific errors
             if (error.code === 1) { // PERMISSION_DENIED
+              try { localStorage.removeItem('itms_geo_permission_granted'); } catch {}
               addToast("Location permission denied. Please allow location access.", "error");
             }
             else if (error.code === 2 || error.code === 3) { // POSITION_UNAVAILABLE or TIMEOUT
@@ -576,6 +585,7 @@ export default function DriverLiveTrackingPage() {
 
         if (error.code === error.PERMISSION_DENIED) {
           // Permission denied - show clear instructions
+          try { localStorage.removeItem('itms_geo_permission_granted'); } catch {}
           addToast("Location permission denied. Please enable location access in your browser.", "error");
         } else if (error.code === error.POSITION_UNAVAILABLE || error.code === error.TIMEOUT) {
           // Position unavailable or timeout - try lower accuracy fallback
@@ -941,6 +951,27 @@ export default function DriverLiveTrackingPage() {
   // ===================================================
   const targetBusId = busData?.busId || busData?.id || driverData?.busId || selectedBusId || resolvedBusIdRef.current;
 
+  // Keep localStorage synced with active trip so DriverBackgroundGpsManager continues
+  // streaming GPS coordinates when the driver visits dashboard or other pages.
+  // Only remove on explicit trip end (not on initial mount before trip restore completes).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const resolvedBus = busData?.busId || busData?.id || driverData?.busId || selectedBusId;
+      const resolvedRoute = routeData?.routeId || routeData?.id || busData?.routeId || busData?.route_id || '';
+      if (tripActive && tripId && resolvedBus) {
+        localStorage.setItem(
+          'itms_active_driver_trip',
+          JSON.stringify({ tripId, busId: resolvedBus, routeId: resolvedRoute })
+        );
+        window.dispatchEvent(new Event('itms:driver-trip-updated'));
+      } else if (manuallyEndedTripRef.current) {
+        localStorage.removeItem('itms_active_driver_trip');
+        window.dispatchEvent(new Event('itms:driver-trip-updated'));
+      }
+    } catch {}
+  }, [tripActive, tripId, busData?.busId, busData?.id, busData?.routeId, busData?.route_id, driverData?.busId, selectedBusId, routeData?.routeId, routeData?.id]);
+
   useEffect(() => {
     if (!targetBusId || !currentUser) return;
     const wsClient = wsClientReady ? wsClientRef.current : null;
@@ -1235,15 +1266,8 @@ export default function DriverLiveTrackingPage() {
         if (response.status >= 500 || response.status === 429) {
           setIsNetworkOffline(true);
         } else if (response.status === 400 || response.status === 422) {
-          if (gpsRejectedTrip !== tripId) {
-            try {
-              const errBody = await response.json();
-              const errMsg = errBody?.error || errBody?.message;
-              if (typeof errMsg === 'string' && errMsg.length > 0) {
-                addToast(errMsg, 'warning');
-              }
-            } catch {}
-          }
+          // Raw GPS validation rejections (e.g. accuracy exceeding threshold) are
+          // reflected via gpsRejectedTrip / gpsFailure UI state without spamming toasts.
         }
       } else {
         recordAcceptedFix(tripId, capturedAt);
@@ -1414,16 +1438,29 @@ export default function DriverLiveTrackingPage() {
   // via handleMarkBoarded or digital QR pass verification. Automatic proximity-based
   // auto-pickup was falsely marking waiting students as boarded when buses drove past at speed.
 
-  // Start trip button click -> opens selection card
+  // Start trip button click -> dev shows bus/shift picker; production starts directly with assigned bus/shift
   const handleStartTrip = () => {
-    if (loading || tripActive) return;
-    setShowStartTripModal(true);
-    fetchAvailableBusesForSelection();
+    if (loading || tripActive || initiatingTrip) return;
+    if (!isProduction) {
+      setShowStartTripModal(true);
+      fetchAvailableBusesForSelection();
+      return;
+    }
+    const assignedBusId = busData?.busId || busData?.id || driverData?.busId || selectedBusId;
+    const rawShift = String(busData?.shift || '').toLowerCase();
+    const assignedShift: 'Morning' | 'Evening' | 'Both' =
+      rawShift === 'evening' ? 'Evening' : rawShift === 'both' ? 'Both' : 'Morning';
+    void handleConfirmInitiateTrip(assignedBusId, assignedShift);
   };
 
   // Confirm selection in small card -> initiates trip directly on live location page
-  const handleConfirmInitiateTrip = async () => {
-    if (!currentUser || !selectedBusId || tripMutationPending.current) return;
+  const handleConfirmInitiateTrip = async (
+    overrideBusId?: string,
+    overrideShift?: 'Morning' | 'Evening' | 'Both'
+  ) => {
+    const busIdToStart = typeof overrideBusId === 'string' ? overrideBusId : selectedBusId;
+    const shiftToStart = overrideShift ?? selectedShift;
+    if (!currentUser || !busIdToStart || tripMutationPending.current) return;
     tripMutationPending.current = true;
 
     setInitiatingTrip(true);
@@ -1434,7 +1471,7 @@ export default function DriverLiveTrackingPage() {
         addToast(registration.error || 'Could not register this device.', 'error');
         return;
       }
-      const data = await requestDriverTripStart(currentUser, selectedBusId, selectedShift, getOrCreateDeviceId());
+      const data = await requestDriverTripStart(currentUser, busIdToStart, shiftToStart, getOrCreateDeviceId());
       manuallyEndedTripRef.current = false;
       tripIdRef.current = data.tripId;
       tripActiveRef.current = true;
@@ -1469,11 +1506,7 @@ export default function DriverLiveTrackingPage() {
 
       startLocationTracking();
 
-      if (!currentLocation || (currentLocation as any).isFallback) {
-        addToast(`🚀 Trip started! Waiting for authentic device GPS fix before broadcasting.`, 'warning');
-      } else {
-        addToast(`🚀 Trip started successfully for ${selectedShift} shift!`, 'success');
-      }
+      addToast(`Trip started successfully for ${shiftToStart} shift!`, 'success');
     } catch (error) {
       addToast(error instanceof Error ? error.message : 'Could not confirm the start.', 'error');
     } finally {
@@ -1891,9 +1924,9 @@ export default function DriverLiveTrackingPage() {
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-800 flex items-center gap-2.5 min-w-0">
                         <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
                         <div className="min-w-0">
-                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">Route</p>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">Nearest</p>
                           <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
-                            {routeData?.routeName || routeData?.route_name || 'Assigned route'}
+                            {getNearestWaitingDistanceLabel(currentLocation, formattedWaitingStudents)}
                           </p>
                         </div>
                       </div>
@@ -2203,11 +2236,11 @@ export default function DriverLiveTrackingPage() {
 
               <Button
                 onClick={handleStartTrip}
-                disabled={loading}
+                disabled={loading || initiatingTrip}
                 className="w-full py-3.5 h-auto text-base font-bold rounded-2xl bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20 active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center gap-2"
               >
-                <PlayCircle className="h-5 w-5" />
-                <span>Start Trip</span>
+                {initiatingTrip ? <Loader2 className="h-5 w-5 animate-spin" /> : <PlayCircle className="h-5 w-5" />}
+                <span>{initiatingTrip ? 'Starting Trip...' : 'Start Trip'}</span>
               </Button>
 
               <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-3 font-medium">
@@ -2241,31 +2274,51 @@ export default function DriverLiveTrackingPage() {
         <BusPassScannerModal
           isOpen={isScannerOpen}
           onClose={() => setIsScannerOpen(false)}
-          theme={driverMapTheme}
+          theme={effectiveOverlayTheme}
           onScanSuccess={(result) => {
             // Toast removed as per request
           }}
         />
 
-        {/* END TRIP CONFIRMATION MODAL */}
+        {/* END TRIP CONFIRMATION MODAL (follows map theme in fullscreen, app theme in cockpit) */}
         {showEndTripConfirm && (
-          <div className="fixed inset-0 z-[10003] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
-            <Card className="max-w-sm w-full border border-white/10 bg-[#0c101d] text-white rounded-3xl overflow-hidden shadow-2xl relative">
+          <div className={`fixed inset-0 z-[10003] flex items-center justify-center p-4 backdrop-blur-md animate-in fade-in duration-200 ${
+            effectiveOverlayTheme === 'dark' ? 'bg-black/70' : 'bg-slate-900/40'
+          }`}>
+            <Card className={`max-w-sm w-full border rounded-3xl overflow-hidden shadow-2xl relative ${
+              effectiveOverlayTheme === 'dark'
+                ? 'border-white/10 bg-[#0c101d] text-white'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}>
               <div className="p-6 text-center space-y-4">
-                <div className="w-16 h-16 mx-auto rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center">
+                <div className={`w-16 h-16 mx-auto rounded-2xl border flex items-center justify-center ${
+                  effectiveOverlayTheme === 'dark'
+                    ? 'bg-red-500/10 border-red-500/20 text-red-400'
+                    : 'bg-red-50 border-red-200 text-red-600'
+                }`}>
                   <StopCircle className="w-8 h-8" />
                 </div>
                 <div>
-                  <h3 className="text-xl font-black text-white">End Current Trip?</h3>
-                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                    This will finalize stop dwell proofs, stop live GPS broadcasting for <span className="text-white font-bold">Bus {formatIdForDisplay(busData?.busNumber || busData?.bus_number || 'N/A')}</span>, and release the bus session.
+                  <h3 className={`text-xl font-black ${
+                    effectiveOverlayTheme === 'dark' ? 'text-white' : 'text-slate-900'
+                  }`}>End Current Trip?</h3>
+                  <p className={`text-xs mt-1.5 leading-relaxed ${
+                    effectiveOverlayTheme === 'dark' ? 'text-slate-400' : 'text-slate-600'
+                  }`}>
+                    This will finalize stop dwell proofs, stop live GPS broadcasting for <span className={`font-bold ${
+                      effectiveOverlayTheme === 'dark' ? 'text-white' : 'text-slate-900'
+                    }`}>Bus {formatIdForDisplay(busData?.busNumber || busData?.bus_number || 'N/A')}</span>, and release the bus session.
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3 pt-2">
                   <Button
                     onClick={() => setShowEndTripConfirm(false)}
                     variant="outline"
-                    className="h-12 rounded-xl bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10 font-bold text-sm cursor-pointer"
+                    className={`h-12 rounded-xl font-bold text-sm cursor-pointer ${
+                      effectiveOverlayTheme === 'dark'
+                        ? 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
                   >
                     Cancel
                   </Button>
@@ -2285,8 +2338,8 @@ export default function DriverLiveTrackingPage() {
           </div>
         )}
 
-        {/* START TRIP SELECTION MODAL / CARD */}
-        {showStartTripModal && !tripActive && (
+        {/* START TRIP SELECTION MODAL / CARD (Development only) */}
+        {!isProduction && showStartTripModal && !tripActive && (
           <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/60">
             <Card className="w-full max-w-md bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-lg rounded-2xl overflow-hidden">
               <CardHeader className="bg-emerald-600 text-white p-4">
@@ -2404,7 +2457,7 @@ export default function DriverLiveTrackingPage() {
 
                   <Button
                     type="button"
-                    onClick={handleConfirmInitiateTrip}
+                    onClick={() => void handleConfirmInitiateTrip()}
                     disabled={initiatingTrip || !selectedBusId}
                     className="flex-1 py-5 rounded-xl font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
                   >
