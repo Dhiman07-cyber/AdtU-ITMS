@@ -195,35 +195,83 @@ jobs:
           retention-days: 30
 
       - name: Publish APK to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: COOL ITMS Android APK (${{ steps.meta.outputs.year }})
-          make_latest: 'true'
-          draft: false
-          prerelease: false
-          body: |
-            ## COOL ITMS — Android APK (${{ steps.meta.outputs.year }})
-
-            - **Download:** `COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk` (always updated to the latest build)
-            - **Snapshot:** `COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk`
-            - **Build type:** `${{ steps.pkg.outputs.build_type }}`
-            - **Native Google Sign-In:** `${{ steps.google_services.outputs.present == 'true' && 'configured' || 'pending google-services.json' }}`
-            - **Commit:** `${{ steps.meta.outputs.short_sha }}`
-            - **Target URL:** `${{ steps.meta.outputs.server_url }}`
-
-            ### Install on Android
-            1. Download **`COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk`** on your phone.
-            2. Open the downloaded file and allow **"Install from this source"** when prompted.
-            3. Launch **COOL ITMS** and grant Location / Notifications / Camera permissions as needed.
-
-            > Check `SHA256SUMS.txt` to verify download integrity.
-          files: |
-            dist-apk/COOL-ITMS-${{ steps.meta.outputs.year }}-latest.apk
-            dist-apk/COOL-ITMS-build-${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}.apk
-            dist-apk/SHA256SUMS.txt
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_NAME: COOL ITMS Android APK (${{ steps.meta.outputs.year }})
+          YEAR: ${{ steps.meta.outputs.year }}
+          RUN_NUMBER: ${{ github.run_number }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          BUILD_TYPE: ${{ steps.pkg.outputs.build_type }}
+          GOOGLE_SERVICES_PRESENT: ${{ steps.google_services.outputs.present }}
+          SERVER_URL: ${{ steps.meta.outputs.server_url }}
+        run: |
+          set -euo pipefail
+
+          if [ "$GOOGLE_SERVICES_PRESENT" = "true" ]; then
+            GS_STATUS="configured"
+          else
+            GS_STATUS="pending google-services.json"
+          fi
+
+          BODY_FILE="$(mktemp)"
+          trap 'rm -f "$BODY_FILE"' EXIT
+          cat > "$BODY_FILE" <<EOF
+          ## COOL ITMS — Android APK (${YEAR})
+
+          - **Download:** \`COOL-ITMS-${YEAR}-latest.apk\` (always updated to the latest build)
+          - **Snapshot:** \`COOL-ITMS-build-${RUN_NUMBER}-${SHORT_SHA}.apk\`
+          - **Build type:** \`${BUILD_TYPE}\`
+          - **Native Google Sign-In:** \`${GS_STATUS}\`
+          - **Commit:** \`${SHORT_SHA}\`
+          - **Target URL:** \`${SERVER_URL}\`
+
+          ### Install on Android
+          1. Download **\`COOL-ITMS-${YEAR}-latest.apk\`** on your phone.
+          2. Open the downloaded file and allow **"Install from this source"** when prompted.
+          3. Launch **COOL ITMS** and grant Location / Notifications / Camera permissions as needed.
+
+          > Check \`SHA256SUMS.txt\` to verify download integrity.
+          EOF
+
+          LATEST_APK="dist-apk/COOL-ITMS-${YEAR}-latest.apk"
+          SNAPSHOT_APK="dist-apk/COOL-ITMS-build-${RUN_NUMBER}-${SHORT_SHA}.apk"
+          CHECKSUMS="dist-apk/SHA256SUMS.txt"
+
+          retry() {
+            local max_attempts=3
+            local attempt=1
+            until "$@"; do
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              echo "Command failed (attempt $attempt/$max_attempts); retrying in $((attempt * 5))s..."
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+          }
+
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            echo "Updating existing release $TAG..."
+            retry gh release upload "$TAG" \
+              "$LATEST_APK" "$SNAPSHOT_APK" "$CHECKSUMS" \
+              --repo "$REPO" \
+              --clobber
+            retry gh release edit "$TAG" \
+              --repo "$REPO" \
+              --title "$RELEASE_NAME" \
+              --notes-file "$BODY_FILE" \
+              --latest
+          else
+            echo "Creating new release $TAG..."
+            retry gh release create "$TAG" \
+              "$LATEST_APK" "$SNAPSHOT_APK" "$CHECKSUMS" \
+              --repo "$REPO" \
+              --title "$RELEASE_NAME" \
+              --notes-file "$BODY_FILE" \
+              --latest
+          fi
 
       - name: Prune older build snapshot APKs (keep only latest snapshot)
         env:
